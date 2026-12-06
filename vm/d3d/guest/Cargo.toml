@@ -8,3 +8,7 @@ license.workspace = true
 [lib]
 name = "mn_d3d_guest"
 crate-type = ["rlib", "staticlib"]
+
+[features]
+default = []
+proxy = []

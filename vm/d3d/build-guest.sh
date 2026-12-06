@@ -16,7 +16,8 @@ I=${BUILD_DIR:-$ROOT/build}/dxmt-native/install/include-native
 DXMT_ROOT=${BUILD_DIR:-$ROOT/build}/wine-arm64-src/dxmt
 DXMT=$DXMT_ROOT/src
 . "$ROOT/dxmt/pins"
-PATH="$(sh "$ROOT/dxmt/toolchain.sh"):$(sh "$ROOT/dxmt/mtld3d-tools.sh"):$PATH"
+TOOLCHAIN_BIN=${MN_LLVM_MINGW:+${MN_LLVM_MINGW%/}/bin}
+PATH="${TOOLCHAIN_BIN:-$(sh "$ROOT/dxmt/toolchain.sh")}:$(sh "$ROOT/dxmt/mtld3d-tools.sh"):$PATH"
 for l in "$W/dxmt-guest-build/src/winemetal/winemetal.dll.a" "$W/dxmt-guest-build32/src/winemetal/winemetal.dll.a"; do
   [ -f "$l" ] || { echo "d3d-guest: no winemetal.dll import library $l: run vm/dxmt/build.sh" >&2; exit 1; }
 done
@@ -41,7 +42,7 @@ for a in "x86_64-windows x86_64-w64-mingw32 x86_64-pc-windows-msvc x86-64-v2 $W/
   "$cc-clang" -O2 -Wall -Werror -I"$G" -c -o "$obj/ifaces.o" "$G/ifaces.c"
   cargo "+$MTLD3D_RUST" rustc --offline --locked --release --manifest-path "$ROOT/Cargo.toml" \
     --target "$rust_target" --target-dir "$W/cargo-target-d3d-guest-win" -p mn-d3d-guest \
-    --crate-type staticlib \
+    --features proxy --crate-type staticlib \
     --config "target.'cfg(all())'.rustflags=[\"--remap-path-prefix=$HOME=~\"]" \
     -- -C lto=fat -C target-feature=-crt-static -C "target-cpu=$rust_cpu"
   GUESTLIB="$W/cargo-target-d3d-guest-win/$rust_target/release/mn_d3d_guest.lib"

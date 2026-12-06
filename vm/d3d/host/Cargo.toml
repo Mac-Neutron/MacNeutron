@@ -20,6 +20,7 @@ d3d-loopback = [
     "mn-metal-guest/wm-core",
     "mn-metal-guest/d3d-unix",
     "mn-metal-guest/d3d-loopback",
+    "mn-d3d-guest/proxy",
 ]
 
 [dependencies]

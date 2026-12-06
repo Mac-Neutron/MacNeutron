@@ -1,6 +1,8 @@
 //! Guest-side Direct3D format sizing and Win32 WSI helpers (`vm/d3d/guest`).
 
 pub mod formats;
+#[cfg(any(test, feature = "proxy"))]
+pub mod proxy;
 pub mod wsi;
 
 /// MSVC CRT symbols referenced by `std` on `*-pc-windows-msvc` when linked with `llvm-mingw`.
@@ -11,6 +13,16 @@ pub mod wsi;
 ))]
 #[unsafe(export_name = "_fltused")]
 pub static FLTUSED: i32 = 0;
+
+/// Dummy `type_info` vtable referenced by `std::panicking` (`__rust_panic_type_info`) on `-msvc`
+/// when linked against `llvm-mingw`'s CRT; `panic = "abort"` never dispatches through it.
+#[cfg(all(
+    windows,
+    target_env = "msvc",
+    any(target_arch = "x86", target_arch = "x86_64")
+))]
+#[unsafe(export_name = "??_7type_info@@6B@")]
+pub static TYPE_INFO_VFTABLE: [usize; 1] = [0];
 
 #[cfg(all(windows, target_env = "msvc", target_arch = "x86_64"))]
 core::arch::global_asm!(".globl __chkstk", "__chkstk:", "jmp ___chkstk_ms");
@@ -63,4 +75,7 @@ pub fn keep_ffi_exports() {
         ];
         core::hint::black_box(wsi_exports);
     }
+
+    #[cfg(feature = "proxy")]
+    proxy::keep_ffi_exports();
 }
