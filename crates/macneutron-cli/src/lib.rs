@@ -9,7 +9,8 @@ use macneutron_core::launcher::Launcher;
 use macneutron_core::launcher_log::LauncherLog;
 use macneutron_core::preflight::AppleScriptNotifier;
 use macneutron_core::runtime_installer::{
-    default_identity, default_running_executables, standard_runner, RuntimeInstallOutcome, RuntimeInstaller,
+    default_identity, default_running_executables, standard_runner, RuntimeInstallOutcome,
+    RuntimeInstaller,
 };
 use macneutron_core::tool_layout::ToolLayout;
 use macneutron_core::vm_setup::VMSetup;
@@ -22,7 +23,9 @@ pub const USAGE: &str = "usage: macneutron launch <verb> <target> [args...]\n   
 
 /// Runs one command line and returns its exit code.
 pub fn run(args: &[String], environment: &BTreeMap<String, String>, executable: &Path) -> i32 {
-    let Some((command, rest)) = args.split_first() else { return usage_error() };
+    let Some((command, rest)) = args.split_first() else {
+        return usage_error();
+    };
     match command.as_str() {
         "launch" => launch(rest, environment, executable),
         "install" => install(rest, executable),
@@ -48,9 +51,12 @@ fn launch(rest: &[String], environment: &BTreeMap<String, String>, executable: &
     let launcher = Arc::new(launcher);
     install_termination_handlers(launcher.clone(), environment.clone());
     let _ = LAUNCHING.set(launcher.clone());
-    let _sleep_guard = matches!(rest.first().map(String::as_str), Some("run" | "waitforexitandrun"))
-        .then(|| macneutron_core::sleep_assertion::DisplaySleepAssertion::acquire("MacNeutron game"))
-        .flatten();
+    let _sleep_guard = matches!(
+        rest.first().map(String::as_str),
+        Some("run" | "waitforexitandrun")
+    )
+    .then(|| macneutron_core::sleep_assertion::DisplaySleepAssertion::acquire("MacNeutron game"))
+    .flatten();
     launcher.launch(rest, environment)
 }
 
@@ -87,7 +93,10 @@ fn install(rest: &[String], executable: &Path) -> i32 {
     let force = args.iter().any(|a| a == "--force");
     args.retain(|a| a != "--force");
     // Both required: the checks assemble their own tool folders, never the installed one.
-    let (Some(dir), Some(wine_app)) = (option("--tool-dir", &mut args), option("--wine-app", &mut args)) else {
+    let (Some(dir), Some(wine_app)) = (
+        option("--tool-dir", &mut args),
+        option("--wine-app", &mut args),
+    ) else {
         return usage_error();
     };
     let steam_exe = option("--steam-exe", &mut args);
@@ -114,7 +123,10 @@ fn install(rest: &[String], executable: &Path) -> i32 {
     );
     match outcome {
         Ok((outcome, _)) => {
-            let label = ToolLayout::runtime_label(layout.runtime_version().as_deref(), layout.identity().as_deref());
+            let label = ToolLayout::runtime_label(
+                layout.runtime_version().as_deref(),
+                layout.identity().as_deref(),
+            );
             println!("{}", install_message(&outcome, &label));
             install_exit_code(&outcome)
         }
@@ -144,7 +156,9 @@ fn vm_setup(rest: &[String], executable: &Path) -> i32 {
     if args.first().map(String::as_str) == Some("--check-sources") {
         // the release: every pinned package still downloads from somewhere
         args.remove(0);
-        let Some(manifest) = option("--manifest", &mut args) else { return usage_error() };
+        let Some(manifest) = option("--manifest", &mut args) else {
+            return usage_error();
+        };
         if !args.is_empty() {
             return usage_error();
         }
@@ -161,20 +175,29 @@ fn vm_setup(rest: &[String], executable: &Path) -> i32 {
         return if missing.is_empty() { 0 } else { 1 };
     }
     // Both required: tests and the gate set up their own folders, never the installed one.
-    let (Some(manifest), Some(vm)) = (option("--manifest", &mut args), option("--vm", &mut args)) else {
+    let (Some(manifest), Some(vm)) = (option("--manifest", &mut args), option("--vm", &mut args))
+    else {
         return usage_error();
     };
-    let mkfs = option("--mkfs", &mut args).map(PathBuf::from).unwrap_or_else(|| {
-        executable.parent().unwrap_or(Path::new("/")).join("mkfs.erofs")
-    });
-    let min_free = option("--min-free-gb", &mut args).and_then(|text| text.parse::<i64>().ok()).unwrap_or(8);
+    let mkfs = option("--mkfs", &mut args)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            executable
+                .parent()
+                .unwrap_or(Path::new("/"))
+                .join("mkfs.erofs")
+        });
+    let min_free = option("--min-free-gb", &mut args)
+        .and_then(|text| text.parse::<i64>().ok())
+        .unwrap_or(8);
     if !args.is_empty() {
         return usage_error();
     }
     // The app quitting sends SIGTERM: tar and mkfs.erofs end with this process, not after it.
     install_setup_handlers();
     let fetch = macneutron_core::vm_downloads::standard_fetch();
-    let pause: macneutron_core::vm_downloads::Pause = std::sync::Arc::new(macneutron_core::vm_downloads::VMDownloads::backoff);
+    let pause: macneutron_core::vm_downloads::Pause =
+        std::sync::Arc::new(macneutron_core::vm_downloads::VMDownloads::backoff);
     let progress: &'static (dyn Fn(&str) + Sync) = {
         fn report(text: &str) {
             println!("{text}");
@@ -233,7 +256,9 @@ pub fn passthrough_target(path: &str) -> PathBuf {
         return url.to_path_buf();
     }
     let name = read_bundle_executable(url).unwrap_or_else(|| {
-        url.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+        url.file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default()
     });
     url.join("Contents/MacOS").join(name)
 }
@@ -241,7 +266,11 @@ pub fn passthrough_target(path: &str) -> PathBuf {
 fn read_bundle_executable(app: &Path) -> Option<String> {
     let text = std::fs::read(app.join("Contents/Info.plist")).ok()?;
     let value = plist::Value::from_reader(std::io::Cursor::new(text)).ok()?;
-    value.as_dictionary()?.get("CFBundleExecutable")?.as_string().map(|s| s.to_string())
+    value
+        .as_dictionary()?
+        .get("CFBundleExecutable")?
+        .as_string()
+        .map(|s| s.to_string())
 }
 
 /// arm64e, arm64, x86_64: what `arch -arm64e -arm64 -x86_64` does. Steam itself spawns tools preferring x86_64.
@@ -274,8 +303,10 @@ pub fn spawn(
         if status == 0 {
             status = libc::posix_spawn_file_actions_init(&mut actions);
         }
-        let mut types: Vec<libc::cpu_type_t> = PASSTHROUGH_ARCHITECTURES.iter().map(|a| a.0).collect();
-        let mut subtypes: Vec<libc::cpu_subtype_t> = PASSTHROUGH_ARCHITECTURES.iter().map(|a| a.1).collect();
+        let mut types: Vec<libc::cpu_type_t> =
+            PASSTHROUGH_ARCHITECTURES.iter().map(|a| a.0).collect();
+        let mut subtypes: Vec<libc::cpu_subtype_t> =
+            PASSTHROUGH_ARCHITECTURES.iter().map(|a| a.1).collect();
         let mut set: libc::size_t = 0;
         if status == 0 {
             status = libc::posix_spawnattr_setarchpref_np(
@@ -287,7 +318,8 @@ pub fn spawn(
             );
         }
         if status == 0 && replacing_this_process {
-            status = libc::posix_spawnattr_setflags(&mut attributes, libc::POSIX_SPAWN_SETEXEC as i16);
+            status =
+                libc::posix_spawnattr_setflags(&mut attributes, libc::POSIX_SPAWN_SETEXEC as i16);
         }
         if status == 0 {
             if let Some(output) = standard_output {
@@ -319,7 +351,14 @@ pub fn spawn(
         envp.push(std::ptr::null_mut());
         let mut pid: libc::pid_t = 0;
         if status == 0 {
-            status = libc::posix_spawn(&mut pid, path.as_ptr(), &actions, &attributes, argv.as_ptr(), envp.as_ptr());
+            status = libc::posix_spawn(
+                &mut pid,
+                path.as_ptr(),
+                &actions,
+                &attributes,
+                argv.as_ptr(),
+                envp.as_ptr(),
+            );
         }
         for pointer in argv.into_iter().chain(envp) {
             if !pointer.is_null() {
@@ -365,7 +404,11 @@ mod tests {
     /// A fresh temp directory whose path contains a space, like Steam's "Application Support".
     fn temp_dir() -> PathBuf {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let unique = format!("mn-cli-{}-{}-test", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed));
+        let unique = format!(
+            "mn-cli-{}-{}-test",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        );
         let path = std::env::temp_dir().join(unique);
         std::fs::create_dir_all(&path).unwrap();
         path
@@ -392,7 +435,10 @@ mod tests {
         let mut plist = plist::Dictionary::new();
         plist.insert("CFBundleExecutable".into(), plist::Value::from("wine"));
         plist.insert("CFBundleIdentifier".into(), plist::Value::from("test.wine"));
-        plist.insert("CFBundleShortVersionString".into(), plist::Value::from("test"));
+        plist.insert(
+            "CFBundleShortVersionString".into(),
+            plist::Value::from("test"),
+        );
         plist.insert("CFBundleVersion".into(), plist::Value::from("1"));
         plist::Value::Dictionary(plist)
             .to_file_xml(bundle.join("Contents/Info.plist"))
@@ -433,8 +479,15 @@ mod tests {
 
     #[test]
     fn option_parsing_removes_the_flag_and_value() {
-        let mut args = vec!["--tool-dir".to_string(), "/a b/tool".to_string(), "/Volumes/GPTK".to_string()];
-        assert_eq!(option("--tool-dir", &mut args).as_deref(), Some("/a b/tool"));
+        let mut args = vec![
+            "--tool-dir".to_string(),
+            "/a b/tool".to_string(),
+            "/Volumes/GPTK".to_string(),
+        ];
+        assert_eq!(
+            option("--tool-dir", &mut args).as_deref(),
+            Some("/a b/tool")
+        );
         assert_eq!(args, vec![String::from("/Volumes/GPTK")]);
         assert_eq!(option("--tarball", &mut args), None);
     }
@@ -446,7 +499,10 @@ mod tests {
         let source = make_signed_wine_app(&dir);
         let before = contents(&dir);
         assert_eq!(
-            run_with(&["install", "--wine-app", &source.to_string_lossy()], Path::new("/x")),
+            run_with(
+                &["install", "--wine-app", &source.to_string_lossy()],
+                Path::new("/x")
+            ),
             2
         );
         assert_eq!(contents(&dir), before);
@@ -456,7 +512,10 @@ mod tests {
     fn install_requires_wine_app() {
         let tool = temp_dir().join("tool dir");
         assert_eq!(
-            run_with(&["install", "--tool-dir", &tool.to_string_lossy()], Path::new("/x")),
+            run_with(
+                &["install", "--tool-dir", &tool.to_string_lossy()],
+                Path::new("/x")
+            ),
             2
         );
         assert!(!tool.exists());
@@ -489,7 +548,9 @@ mod tests {
         assert_eq!(install_exit_code(&RuntimeInstallOutcome::Installed), 0);
         assert_eq!(install_exit_code(&RuntimeInstallOutcome::Unchanged), 0);
         assert_eq!(
-            install_exit_code(&RuntimeInstallOutcome::Deferred("/t/wine.app/Contents/MacOS/wine".into())),
+            install_exit_code(&RuntimeInstallOutcome::Deferred(
+                "/t/wine.app/Contents/MacOS/wine".into()
+            )),
             3
         );
     }
@@ -497,10 +558,19 @@ mod tests {
     #[test]
     fn install_messages() {
         let label = "dev (0123456789ab)";
-        assert_eq!(install_message(&RuntimeInstallOutcome::Installed, label), "installed dev (0123456789ab)");
-        assert_eq!(install_message(&RuntimeInstallOutcome::Unchanged, label), "unchanged dev (0123456789ab)");
         assert_eq!(
-            install_message(&RuntimeInstallOutcome::Deferred("/t/wine.app/Contents/MacOS/wine".into()), label),
+            install_message(&RuntimeInstallOutcome::Installed, label),
+            "installed dev (0123456789ab)"
+        );
+        assert_eq!(
+            install_message(&RuntimeInstallOutcome::Unchanged, label),
+            "unchanged dev (0123456789ab)"
+        );
+        assert_eq!(
+            install_message(
+                &RuntimeInstallOutcome::Deferred("/t/wine.app/Contents/MacOS/wine".into()),
+                label
+            ),
             "deferred: /t/wine.app/Contents/MacOS/wine is running"
         );
     }
@@ -511,7 +581,10 @@ mod tests {
         let app = temp_dir().join("Gam\u{e9} Folder/My Game.app");
         write("#!/bin/sh\n", &app.join("Contents/MacOS/Game Binary"), true);
         let mut plist = plist::Dictionary::new();
-        plist.insert("CFBundleExecutable".into(), plist::Value::from("Game Binary"));
+        plist.insert(
+            "CFBundleExecutable".into(),
+            plist::Value::from("Game Binary"),
+        );
         plist::Value::Dictionary(plist)
             .to_file_xml(app.join("Contents/Info.plist"))
             .unwrap();
@@ -533,8 +606,14 @@ mod tests {
 
     #[test]
     fn plain_path_is_kept() {
-        assert_eq!(passthrough_target("/bin/echo").to_string_lossy(), "/bin/echo");
-        assert_eq!(passthrough_target("/no such/game").to_string_lossy(), "/no such/game");
+        assert_eq!(
+            passthrough_target("/bin/echo").to_string_lossy(),
+            "/bin/echo"
+        );
+        assert_eq!(
+            passthrough_target("/no such/game").to_string_lossy(),
+            "/no such/game"
+        );
     }
 
     #[test]
@@ -546,31 +625,51 @@ mod tests {
         );
         assert_eq!(
             PASSTHROUGH_ARCHITECTURES.map(|a| a.1),
-            [CPU_SUBTYPE_ARM64E, CPU_SUBTYPE_ARM64_ALL, CPU_SUBTYPE_X86_64_ALL]
+            [
+                CPU_SUBTYPE_ARM64E,
+                CPU_SUBTYPE_ARM64_ALL,
+                CPU_SUBTYPE_X86_64_ALL
+            ]
         );
     }
 
     #[test]
     fn spawn_runs_the_target_and_returns_its_pid() {
-        // /usr/bin/arch is universal (arm64e, x86_64); it prints the slice that runs (no newline unless to a terminal).
+        // /usr/bin/arch is universal (arm64e, x86_64); it prints the slice that runs (/usr/bin/arch may append a trailing newline).
         let out = temp_dir().join("arch out.txt");
-        let environment: BTreeMap<String, String> = [("PATH".to_string(), "/usr/bin:/bin".to_string())].into_iter().collect();
-        let pid = spawn(Path::new("/usr/bin/arch"), &[], &environment, false, Some(&out)).unwrap();
+        let environment: BTreeMap<String, String> =
+            [("PATH".to_string(), "/usr/bin:/bin".to_string())]
+                .into_iter()
+                .collect();
+        let pid = spawn(
+            Path::new("/usr/bin/arch"),
+            &[],
+            &environment,
+            false,
+            Some(&out),
+        )
+        .unwrap();
         let mut status: libc::c_int = 0;
         assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
         assert_eq!(status, 0);
-        assert_eq!(std::fs::read_to_string(&out).unwrap(), "arm64");
+        assert_eq!(std::fs::read_to_string(&out).unwrap().trim_end(), "arm64");
     }
 
     #[test]
     fn vm_setup_needs_a_manifest_and_a_folder() {
         // Never the real VM folder by default.
         assert_eq!(
-            run_with(&["vm-setup", "--manifest", "/nonexistent.json"], Path::new("/x")),
+            run_with(
+                &["vm-setup", "--manifest", "/nonexistent.json"],
+                Path::new("/x")
+            ),
             2
         );
         assert_eq!(
-            run_with(&["vm-setup", "--vm", &temp_dir().to_string_lossy()], Path::new("/x")),
+            run_with(
+                &["vm-setup", "--vm", &temp_dir().to_string_lossy()],
+                Path::new("/x")
+            ),
             2
         );
         // With both, it runs: a developer's folder (images saying `dev`) is left alone, and that's a success.
@@ -582,7 +681,13 @@ mod tests {
         write("{}", &manifest, false);
         assert_eq!(
             run_with(
-                &["vm-setup", "--manifest", &manifest.to_string_lossy(), "--vm", &link.to_string_lossy()],
+                &[
+                    "vm-setup",
+                    "--manifest",
+                    &manifest.to_string_lossy(),
+                    "--vm",
+                    &link.to_string_lossy()
+                ],
                 Path::new("/x"),
             ),
             0

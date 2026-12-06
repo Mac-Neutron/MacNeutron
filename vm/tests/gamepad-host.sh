@@ -1,9 +1,7 @@
 #!/bin/sh
-# Builds and runs the MacNeutron host gamepad unit & mock-pipe test suite under ASan + UBSan.
+# Runs the MacNeutron host Rust gamepad unit & mock-pipe test suite.
 set -eu
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-OUT=${BUILD_DIR:-$ROOT/build}/vm-work/obj
-mkdir -p "$OUT"
 
 if ! xcrun --find clang >/dev/null 2>&1; then
   if [ -d /Applications/Xcode.app/Contents/Developer ]; then
@@ -13,23 +11,18 @@ if ! xcrun --find clang >/dev/null 2>&1; then
   fi
 fi
 
-CFLAGS="-O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer"
+if ! command -v cargo >/dev/null 2>&1; then
+  if [ -x /opt/homebrew/opt/rustup/bin/cargo ]; then
+    PATH="/opt/homebrew/opt/rustup/bin:$PATH"
+  elif command -v rustup >/dev/null 2>&1; then
+    RUSTUP_PROXIES=$(dirname "$(readlink -f "$(command -v rustup)")")
+    [ -x "$RUSTUP_PROXIES/cargo" ] && PATH="$RUSTUP_PROXIES:$PATH"
+  elif [ -x "$HOME/.cargo/bin/cargo" ]; then
+    PATH="$HOME/.cargo/bin:$PATH"
+  elif [ -x "$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo" ]; then
+    PATH="$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH"
+  fi
+fi
 
-clang $CFLAGS -std=gnu2x -c -I"$ROOT/vm/host" -o "$OUT/gamepad-test.c.o" "$ROOT/vm/host/gamepad-test.c"
-clang $CFLAGS -c -I"$ROOT/vm/host" -o "$OUT/gamepad-test-gamepad.m.o" "$ROOT/vm/host/gamepad.m"
-clang $CFLAGS -c -I"$ROOT/vm/host" -o "$OUT/gamepad-test-rumble.m.o" "$ROOT/vm/host/gamepad_rumble.m"
-clang $CFLAGS -c -I"$ROOT/vm/host" -o "$OUT/gamepad-test-hid.m.o" "$ROOT/vm/host/gamepad_hid.m"
-
-clang $CFLAGS \
-  -o "$OUT/gamepad-test" \
-  "$OUT/gamepad-test.c.o" \
-  "$OUT/gamepad-test-gamepad.m.o" \
-  "$OUT/gamepad-test-rumble.m.o" \
-  "$OUT/gamepad-test-hid.m.o" \
-  -framework Foundation \
-  -framework GameController \
-  -framework CoreHaptics \
-  -framework IOKit \
-  -framework CoreFoundation
-
-"$OUT/gamepad-test"
+cd "$ROOT"
+cargo test --offline -p macneutron-vm gamepad::

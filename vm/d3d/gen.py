@@ -1077,7 +1077,7 @@ def emit_calls(calls):
                    f"{len(per_call[mid])}, {status}, {fields}, &tables}},")
     out += ["};", "const uint8_t mn_d3d_arena_call[MN_D3D_CALLS] = {"]
     out += [f"    [{mid}] = 1," for mid in sorted(calls) if calls[mid].arena] or ["    0,"]
-    out += ["};", ""]
+    out += ["};", "const uint32_t mn_d3d_calls_count = MN_D3D_CALLS;", ""]
     return "\n".join(out)
 
 
@@ -1175,7 +1175,7 @@ def emit_ifaces(model, rules):
     for n, k in index.items():
         iid = ", ".join(f"0x{b:02x}" for b in iid_bytes(model.interfaces[n].iid))
         out.append(f'    {{"{n}", {{{iid}}}, {len(fam[n])}, fam{k}, {index.get(model.interfaces[n].base, -1)}}},')
-    out += ["};", "", "int mn_d3d_iface_of(const void *iid) {", "    for (int i = 0; i < MN_D3D_IFACES; i++)",
+    out += ["};", "const uint32_t mn_d3d_ifaces_count = MN_D3D_IFACES;", "", "int mn_d3d_iface_of(const void *iid) {", "    for (int i = 0; i < MN_D3D_IFACES; i++)",
             "        if (!memcmp(mn_d3d_ifaces[i].iid, iid, 16)) return i;", "    return -1;", "}", ""]
     return "\n".join(out)
 
@@ -1233,7 +1233,8 @@ def emit_stubs(model, rules, calls):
     out.append("extern \"C\" const struct mn_d3d_export mn_d3d_export_names[MN_D3D_EXPORTS] = {")
     for e in exports:
         out.append(f'    {{"{e.dll.replace(".dll", "")}", "{e.name}"}},')
-    out += ["};", "extern \"C\" {", "void *mn_d3d_exports[MN_D3D_EXPORTS]; // mn_d3d_load's", "}", ""]
+    out += ["};", "extern \"C\" {", "void *mn_d3d_exports[MN_D3D_EXPORTS]; // mn_d3d_load's", "}",
+            'extern "C" const uint32_t mn_d3d_exports_count = MN_D3D_EXPORTS;', ""]
     ids = {}
     for mid in sorted(calls):
         c = calls[mid]

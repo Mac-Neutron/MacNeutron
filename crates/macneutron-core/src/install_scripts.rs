@@ -37,11 +37,19 @@ impl Run {
     /// The prefix's registry file that keeps `key`, and `key` (from its hive down) and `name` as Wine writes them
     /// there: what run-game.sh's mn_hasrun looks for, with fixed strings.
     pub fn file(&self) -> String {
-        if self.key.starts_with("HKEY_LOCAL_MACHINE\\") { "system.reg".to_string() } else { "user.reg".to_string() }
+        if self.key.starts_with("HKEY_LOCAL_MACHINE\\") {
+            "system.reg".to_string()
+        } else {
+            "user.reg".to_string()
+        }
     }
 
     pub fn file_key(&self) -> String {
-        let rest = self.key.split_once('\\').map(|(_, rest)| rest).unwrap_or("");
+        let rest = self
+            .key
+            .split_once('\\')
+            .map(|(_, rest)| rest)
+            .unwrap_or("");
         InstallScripts::wine_escaped(rest, "[]")
     }
 
@@ -94,18 +102,23 @@ impl InstallScripts {
     /// VM), whatever its manifest's `installdir` says.
     pub fn plan(steamapps: &Path, app_id: &str, game_folder: Option<&str>) -> InstallScripts {
         let mut result = InstallScripts::default();
-        let Some(mut game) = Manifest::new(steamapps, app_id) else { return result };
+        let Some(mut game) = Manifest::new(steamapps, app_id) else {
+            return result;
+        };
         if let Some(folder) = game_folder {
             game.installdir = folder.to_string();
         }
         let mut scripts: Vec<(Manifest, String)> = Vec::new();
-        let mut owners: std::collections::HashMap<String, Option<Manifest>> = std::collections::HashMap::new();
+        let mut owners: std::collections::HashMap<String, Option<Manifest>> =
+            std::collections::HashMap::new();
         for (depot, owner) in &game.shared {
             if !owners.contains_key(owner) {
                 owners.insert(owner.clone(), Manifest::new(steamapps, owner));
             }
             let Some(Some(app)) = owners.get(owner) else {
-                result.notes.push(format!("shared depot {depot}: app {owner} isn't installed in this library"));
+                result.notes.push(format!(
+                    "shared depot {depot}: app {owner} isn't installed in this library"
+                ));
                 continue;
             };
             if let Some(script) = app.scripts.iter().find(|(d, _)| d == depot) {
@@ -119,7 +132,8 @@ impl InstallScripts {
             result.add(path, app, steamapps, &mut blocks, &mut seen);
         }
         if !blocks.is_empty() {
-            result.registry = "Windows Registry Editor Version 5.00\n\n".to_string() + &blocks.join("\n");
+            result.registry =
+                "Windows Registry Editor Version 5.00\n\n".to_string() + &blocks.join("\n");
         }
         result
     }
@@ -142,15 +156,22 @@ impl InstallScripts {
         let mut text = match read_utf8_or_cp1252(&file) {
             Some(text) => text,
             None => {
-                self.notes.push(format!("{name}: unreadable (neither UTF-8 nor Windows-1252)"));
+                self.notes.push(format!(
+                    "{name}: unreadable (neither UTF-8 nor Windows-1252)"
+                ));
                 return;
             }
         };
         if text.starts_with('\u{FEFF}') {
             text.remove(0);
         }
-        let Some(root) = KeyValues::parse(&text).ok().and_then(|nodes| node_at(&nodes, &["InstallScript"])) else {
-            self.notes.push(format!("{name}: not an install script Steam's parser reads"));
+        let Some(root) = KeyValues::parse(&text)
+            .ok()
+            .and_then(|nodes| node_at(&nodes, &["InstallScript"]))
+        else {
+            self.notes.push(format!(
+                "{name}: not an install script Steam's parser reads"
+            ));
             return;
         };
         for section in root.children() {
@@ -165,8 +186,13 @@ impl InstallScripts {
                         self.run(entry, &name, &app.installdir, seen);
                     }
                 }
-                "firewall" => self.notes.push(format!("{name}: {}: not applied (Wine has no firewall)", section.key)),
-                _ => self.notes.push(format!("{name}: {}: not applied", section.key)),
+                "firewall" => self.notes.push(format!(
+                    "{name}: {}: not applied (Wine has no firewall)",
+                    section.key
+                )),
+                _ => self
+                    .notes
+                    .push(format!("{name}: {}: not applied", section.key)),
             }
         }
     }
@@ -179,13 +205,16 @@ impl InstallScripts {
         seen: &mut std::collections::HashSet<String>,
     ) {
         let at = format!("{script}: {}", entry.key);
-        let value = |key: &str| -> Option<String> { node_at(entry.children(), &[key]).and_then(|n| n.string_value()) };
+        let value = |key: &str| -> Option<String> {
+            node_at(entry.children(), &[key]).and_then(|n| n.string_value())
+        };
         let Some(has_run_key) = value("HasRunKey") else {
             self.notes.push(format!("{at}: no HasRunKey"));
             return;
         };
         let Some(key) = Self::registry_key(&has_run_key) else {
-            self.notes.push(format!("{at}: HasRunKey {has_run_key} isn't HKLM or HKCU"));
+            self.notes
+                .push(format!("{at}: HasRunKey {has_run_key} isn't HKLM or HKCU"));
             return;
         };
         if value("process 2").is_some() {
@@ -213,7 +242,10 @@ impl InstallScripts {
                         }
                     }
                     _ => {
-                        self.notes.push(format!("{at}: Requirement_OS {} isn't understood", requirement.key));
+                        self.notes.push(format!(
+                            "{at}: Requirement_OS {} isn't understood",
+                            requirement.key
+                        ));
                         return;
                     }
                 }
@@ -221,22 +253,34 @@ impl InstallScripts {
         }
         let (process, unknown) = Self::expand(&process1, installdir);
         let Some(process) = process else {
-            self.notes.push(format!("{at}: unknown token {}", unknown.unwrap_or_default()));
+            self.notes.push(format!(
+                "{at}: unknown token {}",
+                unknown.unwrap_or_default()
+            ));
             return;
         };
         let (command, unknown) = Self::expand(&value("command 1").unwrap_or_default(), installdir);
         let Some(command) = command else {
-            self.notes.push(format!("{at}: unknown token {}", unknown.unwrap_or_default()));
+            self.notes.push(format!(
+                "{at}: unknown token {}",
+                unknown.unwrap_or_default()
+            ));
             return;
         };
         let ext = ".".to_string()
-            + &process.rsplit_once('.').map(|(_, last)| last.to_lowercase()).unwrap_or_default();
+            + &process
+                .rsplit_once('.')
+                .map(|(_, last)| last.to_lowercase())
+                .unwrap_or_default();
         if ![".exe", ".cmd", ".bat", ".msi"].contains(&ext.as_str()) {
-            self.notes.push(format!("{at}: a {ext} isn't run (only .exe, .cmd, .bat and .msi)"));
+            self.notes.push(format!(
+                "{at}: a {ext} isn't run (only .exe, .cmd, .bat and .msi)"
+            ));
             return;
         }
         let Some(folder) = Self::folder(&process) else {
-            self.notes.push(format!("{at}: {process} isn't on C: or Z:"));
+            self.notes
+                .push(format!("{at}: {process} isn't on C: or Z:"));
             return;
         };
         let name = KeyValues::unescape(&entry.key);
@@ -244,7 +288,9 @@ impl InstallScripts {
         if !seen.insert(key.to_lowercase() + "\n" + &name.to_lowercase()) {
             return;
         }
-        let minimum = value("MinimumHasRunValue").and_then(|v| v.parse::<i64>().ok()).unwrap_or(1);
+        let minimum = value("MinimumHasRunValue")
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(1);
         self.runs.push(Run {
             key,
             name,
@@ -255,40 +301,60 @@ impl InstallScripts {
         });
     }
 
-    fn add_registry(&mut self, node: &KVNode, script: &str, installdir: &str, blocks: &mut Vec<String>) {
+    fn add_registry(
+        &mut self,
+        node: &KVNode,
+        script: &str,
+        installdir: &str,
+        blocks: &mut Vec<String>,
+    ) {
         let path = KeyValues::unescape(&node.key);
         if path.contains(['\n', '\r']) {
-            self.notes.push(format!("{script}: a key on several lines isn't applied"));
+            self.notes
+                .push(format!("{script}: a key on several lines isn't applied"));
             return;
         }
         let Some(key) = Self::registry_key(&path) else {
-            self.notes.push(format!("{script}: {path} isn't HKLM or HKCU"));
+            self.notes
+                .push(format!("{script}: {path} isn't HKLM or HKCU"));
             return;
         };
         let mut lines: Vec<String> = Vec::new();
         for value_type in node.children() {
             let kind = value_type.key.to_lowercase();
             if kind != "string" && kind != "dword" {
-                self.notes.push(format!("{script}: {path}: {} values aren't applied", value_type.key));
+                self.notes.push(format!(
+                    "{script}: {path}: {} values aren't applied",
+                    value_type.key
+                ));
                 continue;
             }
             for item in value_type.children() {
                 let at = format!("{script}: {path}: {}", item.key);
                 let Some(raw) = item.string_value() else {
-                    self.notes.push(format!("{at}: a language block isn't applied"));
+                    self.notes
+                        .push(format!("{at}: a language block isn't applied"));
                     continue;
                 };
                 let name = KeyValues::unescape(&item.key);
                 let (value, unknown) = Self::expand(&raw, installdir);
                 let Some(value) = value else {
-                    self.notes.push(format!("{at}: unknown token {}", unknown.unwrap_or_default()));
+                    self.notes.push(format!(
+                        "{at}: unknown token {}",
+                        unknown.unwrap_or_default()
+                    ));
                     continue;
                 };
                 if (name.clone() + &value).contains(['\n', '\r']) {
-                    self.notes.push(format!("{at}: a value on several lines isn't applied"));
+                    self.notes
+                        .push(format!("{at}: a value on several lines isn't applied"));
                     continue;
                 }
-                let left = if name == "(Default)" { "@".to_string() } else { Self::reg_quoted(&name) };
+                let left = if name == "(Default)" {
+                    "@".to_string()
+                } else {
+                    Self::reg_quoted(&name)
+                };
                 if kind == "string" {
                     lines.push(left + "=" + &Self::reg_quoted(&value));
                 } else if let Ok(number) = value.parse::<u32>() {
@@ -313,7 +379,8 @@ impl InstallScripts {
         match hive.to_uppercase().as_str() {
             "HKEY_CURRENT_USER" | "HKCU" => Some("HKEY_CURRENT_USER\\".to_string() + rest),
             "HKEY_LOCAL_MACHINE" | "HKLM" => {
-                if lower.starts_with("software\\wow6432node\\") || !lower.starts_with("software\\") {
+                if lower.starts_with("software\\wow6432node\\") || !lower.starts_with("software\\")
+                {
                     Some("HKEY_LOCAL_MACHINE\\".to_string() + rest)
                 } else {
                     Some(
@@ -330,13 +397,28 @@ impl InstallScripts {
     /// the game itself sees it (run-game.sh's EXE: the VM prefix has no S: drive).
     fn tokens(installdir: &str) -> Vec<(&'static str, String)> {
         vec![
-            ("%INSTALLDIR%", "Z:\\mnt\\games\\".to_string() + &installdir.replace('/', "\\")),
+            (
+                "%INSTALLDIR%",
+                "Z:\\mnt\\games\\".to_string() + &installdir.replace('/', "\\"),
+            ),
             ("%STEAMPATH%", "C:\\Program Files (x86)\\Steam".to_string()),
             ("%WinDir%", "C:\\windows".to_string()),
-            ("%APPDATA%", "C:\\users\\steamuser\\AppData\\Roaming".to_string()),
-            ("%LOCALAPPDATA%", "C:\\users\\steamuser\\AppData\\Local".to_string()),
-            ("%USER_MYDOCS%", "C:\\users\\steamuser\\Documents".to_string()),
-            ("%COMMON_MYDOCS%", "C:\\users\\Public\\Documents".to_string()),
+            (
+                "%APPDATA%",
+                "C:\\users\\steamuser\\AppData\\Roaming".to_string(),
+            ),
+            (
+                "%LOCALAPPDATA%",
+                "C:\\users\\steamuser\\AppData\\Local".to_string(),
+            ),
+            (
+                "%USER_MYDOCS%",
+                "C:\\users\\steamuser\\Documents".to_string(),
+            ),
+            (
+                "%COMMON_MYDOCS%",
+                "C:\\users\\Public\\Documents".to_string(),
+            ),
         ]
     }
 
@@ -363,7 +445,11 @@ impl InstallScripts {
         let rest = rest.replace('\\', "/");
         let prefix = folder.get(..2).unwrap_or("").to_lowercase();
         match prefix.as_str() {
-            "z:" => Some(if rest.is_empty() { "/".to_string() } else { rest }),
+            "z:" => Some(if rest.is_empty() {
+                "/".to_string()
+            } else {
+                rest
+            }),
             "c:" => Some("/home/mn/pfx/drive_c".to_string() + &rest),
             _ => None,
         }
@@ -424,7 +510,8 @@ impl InstallScripts {
         for (index, unit) in units.iter().enumerate() {
             let next = units.get(index + 1).copied();
             let is_next = |test: &dyn Fn(char) -> bool| -> bool {
-                next.map(|n| n < 128 && test(char::from_u32(n as u32).unwrap_or('\0'))).unwrap_or(false)
+                next.map(|n| n < 128 && test(char::from_u32(n as u32).unwrap_or('\0')))
+                    .unwrap_or(false)
             };
             if *unit > 127 {
                 if is_next(&|c| c.is_ascii_hexdigit()) {
@@ -469,8 +556,11 @@ struct Manifest {
 
 impl Manifest {
     fn new(steamapps: &Path, app_id: &str) -> Option<Manifest> {
-        let text = std::fs::read_to_string(steamapps.join(format!("appmanifest_{app_id}.acf"))).ok()?;
-        let state = KeyValues::parse(&text).ok().and_then(|nodes| node_at(&nodes, &["AppState"]))?;
+        let text =
+            std::fs::read_to_string(steamapps.join(format!("appmanifest_{app_id}.acf"))).ok()?;
+        let state = KeyValues::parse(&text)
+            .ok()
+            .and_then(|nodes| node_at(&nodes, &["AppState"]))?;
         let installdir = node_at(state.children(), &["installdir"])?.string_value()?;
         let pairs = |block: &str| -> Vec<(String, String)> {
             node_at(state.children(), &[block])
@@ -478,7 +568,9 @@ impl Manifest {
                     node.children()
                         .iter()
                         .filter_map(|child| {
-                            child.string_value().map(|value| (KeyValues::unescape(&child.key), value))
+                            child
+                                .string_value()
+                                .map(|value| (KeyValues::unescape(&child.key), value))
                         })
                         .collect()
                 })
@@ -486,7 +578,11 @@ impl Manifest {
         };
         let scripts = pairs("InstallScripts");
         let shared = pairs("SharedDepots");
-        Some(Manifest { installdir, scripts, shared })
+        Some(Manifest {
+            installdir,
+            scripts,
+            shared,
+        })
     }
 }
 
@@ -503,12 +599,14 @@ fn read_utf8_or_cp1252(path: &Path) -> Option<String> {
 /// five bytes the code page leaves undefined (0x81, 0x8D, 0x8F, 0x90, 0x9D), which Foundation's decoder refuses.
 fn cp1252_char(byte: u8) -> Option<char> {
     const HIGH: [u16; 32] = [
-        0x20AC, 0, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017D, 0,
-        0, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0, 0x017E,
-        0x0178,
+        0x20AC, 0, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039,
+        0x0152, 0, 0x017D, 0, 0, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC,
+        0x2122, 0x0161, 0x203A, 0x0153, 0, 0x017E, 0x0178,
     ];
     match byte {
-        0x80..=0x9F => Some(HIGH[(byte - 0x80) as usize]).filter(|&c| c != 0).and_then(|c| char::from_u32(c.into())),
+        0x80..=0x9F => Some(HIGH[(byte - 0x80) as usize])
+            .filter(|&c| c != 0)
+            .and_then(|c| char::from_u32(c.into())),
         _ => Some(char::from(byte)),
     }
 }
@@ -770,9 +868,15 @@ nlines"
     const KEY_MULTI_LINE: &str = r#""InstallScript" { "Registry" { "HKEY_CURRENT_USER\\Software\\a
 b" { "string" { "v" "1" } } } }"#;
 
-
-    fn game_manifest(app_id: &str, installdir: &str, scripts: &[(&str, &str)], shared: &[&str]) -> String {
-        let mut out = format!("\"AppState\"\n{{\n\t\"appid\"\t\t\"{app_id}\"\n\t\"installdir\"\t\t\"{installdir}\"\n");
+    fn game_manifest(
+        app_id: &str,
+        installdir: &str,
+        scripts: &[(&str, &str)],
+        shared: &[&str],
+    ) -> String {
+        let mut out = format!(
+            "\"AppState\"\n{{\n\t\"appid\"\t\t\"{app_id}\"\n\t\"installdir\"\t\t\"{installdir}\"\n"
+        );
         out += "\t\"InstallScripts\"\n\t{\n";
         for (depot, path) in scripts {
             out += &format!("\t\t\"{depot}\"\t\t\"{path}\"\n");
@@ -789,27 +893,71 @@ b" { "string" { "v" "1" } } } }"#;
     fn three_d_mark_library(shared: bool) -> std::path::PathBuf {
         let steamapps = make_temp_dir().join("steamapps");
         write(
-            &game_manifest("231350", "3DMark Demo", &[("223851", "installscript.vdf"), ("231351", "installscript_si.vdf")], &["228984", "228990", "229004"]),
+            &game_manifest(
+                "231350",
+                "3DMark Demo",
+                &[
+                    ("223851", "installscript.vdf"),
+                    ("231351", "installscript_si.vdf"),
+                ],
+                &["228984", "228990", "229004"],
+            ),
             &steamapps.join("appmanifest_231350.acf"),
             false,
         );
-        write(THREE_D_MARK_REGISTRY, &steamapps.join("common/3DMark Demo/installscript.vdf"), false);
-        write(SYSTEM_INFO, &steamapps.join("common/3DMark Demo/installscript_si.vdf"), false);
+        write(
+            THREE_D_MARK_REGISTRY,
+            &steamapps.join("common/3DMark Demo/installscript.vdf"),
+            false,
+        );
+        write(
+            SYSTEM_INFO,
+            &steamapps.join("common/3DMark Demo/installscript_si.vdf"),
+            false,
+        );
         if shared {
-            write(SHARED_MANIFEST, &steamapps.join("appmanifest_228980.acf"), false);
+            write(
+                SHARED_MANIFEST,
+                &steamapps.join("appmanifest_228980.acf"),
+                false,
+            );
             let redist = steamapps.join("common/Steamworks Shared/_CommonRedist");
-            write(VC2012, &redist.join("vcredist/2012/installscript.vdf"), false);
-            write(VC2019, &redist.join("vcredist/2019/installscript.vdf"), false);
-            write(DIRECT_X, &redist.join("DirectX/Jun2010/installscript.vdf"), false);
-            write(DOT_NET_452, &redist.join("DotNet/4.5.2/installscript.vdf"), false);
+            write(
+                VC2012,
+                &redist.join("vcredist/2012/installscript.vdf"),
+                false,
+            );
+            write(
+                VC2019,
+                &redist.join("vcredist/2019/installscript.vdf"),
+                false,
+            );
+            write(
+                DIRECT_X,
+                &redist.join("DirectX/Jun2010/installscript.vdf"),
+                false,
+            );
+            write(
+                DOT_NET_452,
+                &redist.join("DotNet/4.5.2/installscript.vdf"),
+                false,
+            );
         }
         steamapps
     }
 
     fn plan(script: &str) -> InstallScripts {
         let steamapps = make_temp_dir().join("steamapps");
-        write(&game_manifest("42", "Game", &[("43", "installscript.vdf")], &[]), &steamapps.join("appmanifest_42.acf"), false);
-        write(script, &steamapps.join("common/Game/installscript.vdf"), false);
+        write(
+            &game_manifest("42", "Game", &[("43", "installscript.vdf")], &[]),
+            &steamapps.join("appmanifest_42.acf"),
+            false,
+        );
+        write(
+            script,
+            &steamapps.join("common/Game/installscript.vdf"),
+            false,
+        );
         InstallScripts::plan(&steamapps, "42", None)
     }
 
@@ -818,7 +966,8 @@ b" { "string" { "v" "1" } } } }"#;
     }
 
     const REDIST: &str = r"Z:\mnt\games\Steamworks Shared\_CommonRedist";
-    const COMMON_REDIST_KEY: &str = r"HKEY_LOCAL_MACHINE\Software\Wow6432Node\Valve\Steam\Apps\CommonRedist";
+    const COMMON_REDIST_KEY: &str =
+        r"HKEY_LOCAL_MACHINE\Software\Wow6432Node\Valve\Steam\Apps\CommonRedist";
 
     #[test]
     fn three_d_marks_scripts_become_its_plan() {
@@ -826,11 +975,46 @@ b" { "string" { "v" "1" } } } }"#;
         let vc = "/mnt/games/Steamworks Shared/_CommonRedist/vcredist/2012";
         let vc_key = format!("{COMMON_REDIST_KEY}\\vcredist\\2012");
         let mut expected: Vec<Run> = Vec::new();
-        expected.push(Run { key: vc_key.clone(), name: "x86 Update 4".into(), minimum: 1, folder: vc.into(), process: format!("{REDIST}\\vcredist\\2012\\vcredist_x86.exe"), arguments: vec!["/quiet".into(), "/norestart".into()] });
-        expected.push(Run { key: vc_key, name: "x64 Update 4".into(), minimum: 1, folder: vc.into(), process: format!("{REDIST}\\vcredist\\2012\\vcredist_x64.exe"), arguments: vec!["/quiet".into(), "/norestart".into()] });
-        expected.push(Run { key: format!("{COMMON_REDIST_KEY}\\DirectX\\Jun2010"), name: "dxsetup".into(), minimum: 1, folder: "/mnt/games/Steamworks Shared/_CommonRedist/DirectX/Jun2010".into(), process: format!("{REDIST}\\DirectX\\Jun2010\\DXSETUP.exe"), arguments: vec!["/silent".into()] });
-        expected.push(Run { key: format!("{COMMON_REDIST_KEY}\\.NET\\4.5.2"), name: "4.5.2".into(), minimum: 1, folder: "/mnt/games/Steamworks Shared/_CommonRedist/DotNet/4.5.2".into(), process: format!("{REDIST}\\DotNet\\4.5.2\\Microsoft .NET Framework 4.5.2.cmd"), arguments: vec![] });
-        expected.push(Run { key: r"HKEY_CURRENT_USER\SOFTWARE\Valve\Steam\Apps\231350".into(), name: "FmSysInfo".into(), minimum: 1517, folder: "/mnt/games/3DMark Demo".into(), process: r"Z:\mnt\games\3DMark Demo\SystemInfoSetupAssistant.exe".into(), arguments: vec!["Futuremark_SystemInfo_5_93_1517.msi".into()] });
+        expected.push(Run {
+            key: vc_key.clone(),
+            name: "x86 Update 4".into(),
+            minimum: 1,
+            folder: vc.into(),
+            process: format!("{REDIST}\\vcredist\\2012\\vcredist_x86.exe"),
+            arguments: vec!["/quiet".into(), "/norestart".into()],
+        });
+        expected.push(Run {
+            key: vc_key,
+            name: "x64 Update 4".into(),
+            minimum: 1,
+            folder: vc.into(),
+            process: format!("{REDIST}\\vcredist\\2012\\vcredist_x64.exe"),
+            arguments: vec!["/quiet".into(), "/norestart".into()],
+        });
+        expected.push(Run {
+            key: format!("{COMMON_REDIST_KEY}\\DirectX\\Jun2010"),
+            name: "dxsetup".into(),
+            minimum: 1,
+            folder: "/mnt/games/Steamworks Shared/_CommonRedist/DirectX/Jun2010".into(),
+            process: format!("{REDIST}\\DirectX\\Jun2010\\DXSETUP.exe"),
+            arguments: vec!["/silent".into()],
+        });
+        expected.push(Run {
+            key: format!("{COMMON_REDIST_KEY}\\.NET\\4.5.2"),
+            name: "4.5.2".into(),
+            minimum: 1,
+            folder: "/mnt/games/Steamworks Shared/_CommonRedist/DotNet/4.5.2".into(),
+            process: format!("{REDIST}\\DotNet\\4.5.2\\Microsoft .NET Framework 4.5.2.cmd"),
+            arguments: vec![],
+        });
+        expected.push(Run {
+            key: r"HKEY_CURRENT_USER\SOFTWARE\Valve\Steam\Apps\231350".into(),
+            name: "FmSysInfo".into(),
+            minimum: 1517,
+            folder: "/mnt/games/3DMark Demo".into(),
+            process: r"Z:\mnt\games\3DMark Demo\SystemInfoSetupAssistant.exe".into(),
+            arguments: vec!["Futuremark_SystemInfo_5_93_1517.msi".into()],
+        });
         assert_eq!(result.runs, expected);
         assert_eq!(result.registry, "Windows Registry Editor Version 5.00\n\n[HKEY_LOCAL_MACHINE\\Software\\Wow6432Node\\Futuremark\\3DMark]\n\"Install_Path\"=\"Z:\\\\mnt\\\\games\\\\3DMark Demo\"\n");
         assert_eq!(result.notes, Vec::<String>::new());
@@ -845,14 +1029,34 @@ b" { "string" { "v" "1" } } } }"#;
             out += &format!("\"{}\"  \"HKEY_LOCAL_MACHINE\\\\Software\\\\T\"\n", keys[2]);
             out += &format!("\"{}\"  \"%INSTALLDIR%\\\\setup.exe\"\n", keys[3]);
             out += &format!("\"{}\"  \"/q\"\n", keys[4]);
-            out += &format!("\"{}\"\n{{\n\"Is64BitWindows\"  \"1\"\n}}\n}}\n}}\n}}\n", keys[5]);
+            out += &format!(
+                "\"{}\"\n{{\n\"Is64BitWindows\"  \"1\"\n}}\n}}\n}}\n}}\n",
+                keys[5]
+            );
             out
         };
-        let lower = plan(&build(&["installscript", "run process", "hasrunkey", "process 1", "command 1", "requirement_os"]));
-        let upper = plan(&build(&["InstallScript", "Run Process", "HasRunKey", "Process 1", "Command 1", "Requirement_OS"]));
+        let lower = plan(&build(&[
+            "installscript",
+            "run process",
+            "hasrunkey",
+            "process 1",
+            "command 1",
+            "requirement_os",
+        ]));
+        let upper = plan(&build(&[
+            "InstallScript",
+            "Run Process",
+            "HasRunKey",
+            "Process 1",
+            "Command 1",
+            "Requirement_OS",
+        ]));
         assert_eq!(lower.runs.len(), 1);
         assert_eq!(lower.runs, upper.runs);
-        assert_eq!(lower.runs.first().map(|r| r.process.as_str()), Some(r"Z:\mnt\games\Game\setup.exe"));
+        assert_eq!(
+            lower.runs.first().map(|r| r.process.as_str()),
+            Some(r"Z:\mnt\games\Game\setup.exe")
+        );
     }
 
     #[test]
@@ -860,13 +1064,22 @@ b" { "string" { "v" "1" } } } }"#;
         let entry = |name: &str, requirement: &str| -> String {
             format!("\"{name}\"\n{{\n\"HasRunKey\" \"HKEY_LOCAL_MACHINE\\\\Software\\\\T\"\n\"process 1\" \"%INSTALLDIR%\\\\{name}.exe\"\n\"Requirement_OS\"\n{{\n{requirement}\n}}\n}}\n")
         };
-        let script = run_script(&format!("{}{}{}{}",
+        let script = run_script(&format!(
+            "{}{}{}{}",
             entry("bits32", "\"Is64BitWindows\" \"0\""),
             entry("xp", "\"OSType\" \"Windows XP\""),
             entry("server", "\"IsServer\" \"1\""),
-            entry("ten", "\"OSType\" \"windows 10\"")));
+            entry("ten", "\"OSType\" \"windows 10\"")
+        ));
         let result = plan(&script);
-        assert_eq!(result.runs.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), vec!["ten"]);
+        assert_eq!(
+            result
+                .runs
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["ten"]
+        );
         assert_eq!(result.notes.len(), 1);
         assert!(result.notes[0].contains("IsServer"));
     }
@@ -876,8 +1089,19 @@ b" { "string" { "v" "1" } } } }"#;
         let entry = |exe: &str| -> String {
             format!("\"4.5.2\"\n{{\n\"hasrunkey\" \"HKEY_LOCAL_MACHINE\\\\Software\\\\T\"\n\"process 1\" \"%INSTALLDIR%\\\\{exe}\"\n}}\n")
         };
-        let result = plan(&run_script(&format!("{}{}", entry("first.exe"), entry("second.exe"))));
-        assert_eq!(result.runs.iter().map(|r| r.process.as_str()).collect::<Vec<_>>(), vec![r"Z:\mnt\games\Game\first.exe"]);
+        let result = plan(&run_script(&format!(
+            "{}{}",
+            entry("first.exe"),
+            entry("second.exe")
+        )));
+        assert_eq!(
+            result
+                .runs
+                .iter()
+                .map(|r| r.process.as_str())
+                .collect::<Vec<_>>(),
+            vec![r"Z:\mnt\games\Game\first.exe"]
+        );
     }
 
     #[test]
@@ -885,16 +1109,38 @@ b" { "string" { "v" "1" } } } }"#;
         let result = plan(UNSUPPORTED);
         assert_eq!(result.runs, Vec::<Run>::new());
         assert_eq!(result.registry, "");
-        for word in ["Firewall", "Run Process On Uninstall", "HasRunKey", "process 2", "%ROOTDRIVE%", ".ps1", "language"] {
-            assert!(result.notes.iter().any(|n| n.contains(word)), "no note for {word}: {:?}", result.notes);
+        for word in [
+            "Firewall",
+            "Run Process On Uninstall",
+            "HasRunKey",
+            "process 2",
+            "%ROOTDRIVE%",
+            ".ps1",
+            "language",
+        ] {
+            assert!(
+                result.notes.iter().any(|n| n.contains(word)),
+                "no note for {word}: {:?}",
+                result.notes
+            );
         }
     }
 
     #[test]
     fn missing_manifests_and_scripts_are_skipped() {
-        assert_eq!(InstallScripts::plan(&make_temp_dir(), "231350", None), InstallScripts::default());
+        assert_eq!(
+            InstallScripts::plan(&make_temp_dir(), "231350", None),
+            InstallScripts::default()
+        );
         let alone = InstallScripts::plan(&three_d_mark_library(false), "231350", None);
-        assert_eq!(alone.runs.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), vec!["FmSysInfo"]);
+        assert_eq!(
+            alone
+                .runs
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["FmSysInfo"]
+        );
         assert!(alone.registry.contains("Install_Path"));
         assert_eq!(alone.notes.len(), 3);
         assert!(alone.notes.iter().all(|n| n.contains("228980")));
@@ -909,9 +1155,16 @@ b" { "string" { "v" "1" } } } }"#;
     #[test]
     fn a_bom_and_crlf_script_is_read() {
         let steamapps = three_d_mark_library(true);
-        write(&format!("\u{FEFF}{}", SYSTEM_INFO.replace('\n', "\r\n")), &steamapps.join("common/3DMark Demo/installscript_si.vdf"), false);
+        write(
+            &format!("\u{FEFF}{}", SYSTEM_INFO.replace('\n', "\r\n")),
+            &steamapps.join("common/3DMark Demo/installscript_si.vdf"),
+            false,
+        );
         let result = InstallScripts::plan(&steamapps, "231350", None);
-        assert_eq!(result.runs.last().map(|r| r.name.as_str()), Some("FmSysInfo"));
+        assert_eq!(
+            result.runs.last().map(|r| r.name.as_str()),
+            Some("FmSysInfo")
+        );
         assert_eq!(result.notes, Vec::<String>::new());
     }
 
@@ -929,8 +1182,14 @@ b" { "string" { "v" "1" } } } }"#;
 
     #[test]
     fn windows_command_lines_split_as_windows_does() {
-        assert_eq!(InstallScripts::arguments("/quiet /norestart"), vec!["/quiet", "/norestart"]);
-        assert_eq!(InstallScripts::arguments(r#"install "a b" c"#), vec!["install", "a b", "c"]);
+        assert_eq!(
+            InstallScripts::arguments("/quiet /norestart"),
+            vec!["/quiet", "/norestart"]
+        );
+        assert_eq!(
+            InstallScripts::arguments(r#"install "a b" c"#),
+            vec!["install", "a b", "c"]
+        );
         assert_eq!(InstallScripts::arguments(r#"a\"b"#), vec![r#"a"b"#]);
         assert_eq!(InstallScripts::arguments(r#"a\\"b c""#), vec![r#"a\b c"#]);
         assert_eq!(InstallScripts::arguments(r#"""""#), vec![""]);
@@ -964,16 +1223,18 @@ b" { "string" { "v" "1" } } } }"#;
 
     #[test]
     fn the_shell_quotes_every_word() {
-        let mut plan = InstallScripts::default();
-        plan.registry = "Windows Registry Editor Version 5.00\n\n[X]\n".to_string();
-        plan.runs = vec![Run {
-            key: r"HKEY_CURRENT_USER\Software\T".to_string(),
-            name: "n".to_string(),
-            minimum: 1,
-            folder: "/mnt/games/Jeu d'été".to_string(),
-            process: r"Z:\mnt\games\Jeu d'été\setup.exe".to_string(),
-            arguments: vec!["/S".to_string(), "it's".to_string()],
-        }];
+        let mut plan = InstallScripts {
+            registry: "Windows Registry Editor Version 5.00\n\n[X]\n".to_string(),
+            runs: vec![Run {
+                key: r"HKEY_CURRENT_USER\Software\T".to_string(),
+                name: "n".to_string(),
+                minimum: 1,
+                folder: "/mnt/games/Jeu d'été".to_string(),
+                process: r"Z:\mnt\games\Jeu d'été\setup.exe".to_string(),
+                arguments: vec!["/S".to_string(), "it's".to_string()],
+            }],
+            ..Default::default()
+        };
         assert_eq!(
             plan.shell(),
             "mn_install_script() {\n  mn_run 'HKEY_CURRENT_USER\\Software\\T' 'n' '1' 'user.reg' 'Software\\\\T' '\"n\"' '/mnt/games/Jeu d'\\''été' 'Z:\\mnt\\games\\Jeu d'\\''été\\setup.exe' '/S' 'it'\\''s'\n}\n"
@@ -985,13 +1246,19 @@ b" { "string" { "v" "1" } } } }"#;
 
     #[test]
     fn the_registry_goes_as_a_utf16_file() {
-        let mut plan = InstallScripts::default();
-        plan.registry = "Windows Registry Editor Version 5.00\n\n[X]\n\"v\"=\"Jeu d'été\"\n".to_string();
+        let plan = InstallScripts {
+            registry: "Windows Registry Editor Version 5.00\n\n[X]\n\"v\"=\"Jeu d'été\"\n"
+                .to_string(),
+            ..Default::default()
+        };
         let file = plan.registry_file();
         assert_eq!(&file[..2], &[0xFF, 0xFE]);
         let body: Vec<u16> = file[2..]
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(u16::from_le_bytes)
             .collect();
         assert_eq!(String::from_utf16(&body).unwrap(), plan.registry);
     }
@@ -1024,10 +1291,21 @@ b" { "string" { "v" "1" } } } }"#;
 
     #[test]
     fn a_bare_program_runs_from_system32() {
-        let result = plan(&run_script(r#""msi" { "HasRunKey" "HKEY_CURRENT_USER\\Software\\T" "process 1" "msiexec.exe" "command 1" "/i x.msi" }"#));
-        assert_eq!(result.runs.first().map(|r| r.folder.as_str()), Some("/home/mn/pfx/drive_c/windows/system32"));
-        assert_eq!(result.runs.first().map(|r| r.process.as_str()), Some("msiexec.exe"));
-        assert_eq!(result.runs.first().map(|r| r.arguments.clone()), Some(vec!["/i".to_string(), "x.msi".to_string()]));
+        let result = plan(&run_script(
+            r#""msi" { "HasRunKey" "HKEY_CURRENT_USER\\Software\\T" "process 1" "msiexec.exe" "command 1" "/i x.msi" }"#,
+        ));
+        assert_eq!(
+            result.runs.first().map(|r| r.folder.as_str()),
+            Some("/home/mn/pfx/drive_c/windows/system32")
+        );
+        assert_eq!(
+            result.runs.first().map(|r| r.process.as_str()),
+            Some("msiexec.exe")
+        );
+        assert_eq!(
+            result.runs.first().map(|r| r.arguments.clone()),
+            Some(vec!["/i".to_string(), "x.msi".to_string()])
+        );
     }
 
     #[test]
@@ -1039,13 +1317,21 @@ b" { "string" { "v" "1" } } } }"#;
             false,
         );
         write(
-            &run_script(r#""s" { "HasRunKey" "HKEY_CURRENT_USER\\Software\\T" "process 1" "%INSTALLDIR%\\setup.exe" }"#),
+            &run_script(
+                r#""s" { "HasRunKey" "HKEY_CURRENT_USER\\Software\\T" "process 1" "%INSTALLDIR%\\setup.exe" }"#,
+            ),
             &steamapps.join("common/Game/installscript.vdf"),
             false,
         );
         let result = InstallScripts::plan(&steamapps, "42", Some("Game"));
-        assert_eq!(result.runs.first().map(|r| r.process.as_str()), Some(r"Z:\mnt\games\Game\setup.exe"));
-        assert_eq!(result.runs.first().map(|r| r.folder.as_str()), Some("/mnt/games/Game"));
+        assert_eq!(
+            result.runs.first().map(|r| r.process.as_str()),
+            Some(r"Z:\mnt\games\Game\setup.exe")
+        );
+        assert_eq!(
+            result.runs.first().map(|r| r.folder.as_str()),
+            Some("/mnt/games/Game")
+        );
     }
 
     #[test]
@@ -1073,7 +1359,11 @@ b" { "string" { "v" "1" } } } }"#;
         assert!(result.registry.contains(r#""v"="Café""#));
         assert_eq!(result.notes, Vec::<String>::new());
         std::fs::write(&file, [0x22u8, 0x81, 0x22]).unwrap();
-        assert!(InstallScripts::plan(&steamapps, "42", None).notes.first().map(|n| n.contains("unreadable")).unwrap_or(false));
+        assert!(InstallScripts::plan(&steamapps, "42", None)
+            .notes
+            .first()
+            .map(|n| n.contains("unreadable"))
+            .unwrap_or(false));
     }
 
     #[test]

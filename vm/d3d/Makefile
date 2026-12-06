@@ -7,7 +7,31 @@ NT := $(ROOT)/vm/dxmt-native/tests
 WM := $(ROOT)/vm/metal/wm
 DXMT := $(or $(BUILD_DIR),$(ROOT)/build)/wine-arm64-src/dxmt/src
 CFLAGS ?= -O1 -g -Wall -Wextra -std=gnu2x -fsanitize=address,undefined
-INC := -DDXMT_GUEST_VM -I$(I) -I$(DXMT)/winemetal -I$(DXMT)/airconv -I$(ROOT)/vm/metal -I$(WM) -I$(WM)/tests -I$(GEN)
+INC := -DDXMT_GUEST_VM -DMN_WM_GUEST -I$(I) -I$(DXMT)/winemetal -I$(DXMT)/airconv -I$(ROOT)/vm/metal -I$(WM) -I$(WM)/tests -I$(GEN)
+
+RUSTUP_PROXIES := $(shell r=$$(command -v rustup) && dirname "$$(readlink -f "$$r")")
+ifneq ($(RUSTUP_PROXIES),)
+export PATH := $(PATH):$(RUSTUP_PROXIES)
+endif
+CARGO ?= $(or $(shell command -v cargo),$(RUSTUP_PROXIES)/cargo)
+CARGO_TARGET := $(W)/cargo-target-metal
+LIBHOST := $(CARGO_TARGET)/release/libmn_metal_host.a
+HOST_SRCS := $(wildcard $(ROOT)/vm/metal/host/Cargo.toml $(ROOT)/vm/metal/host/src/*.rs $(ROOT)/vm/metal/host/src/wm/*.rs)
+CARGO_TARGET_D3D := $(W)/cargo-target-d3d
+LIBD3DHOST := $(CARGO_TARGET_D3D)/release/libmn_d3d_host.a
+D3D_HOST_SRCS := $(wildcard $(ROOT)/vm/d3d/host/Cargo.toml $(ROOT)/vm/d3d/host/src/*.rs $(ROOT)/vm/d3d/host/src/dispatch/*.rs) $(HOST_SRCS)
+
+$(LIBHOST): $(HOST_SRCS) $(ROOT)/Cargo.lock
+	mkdir -p $(CARGO_TARGET)
+	$(CARGO) build --offline --locked --release --manifest-path $(ROOT)/Cargo.toml --target-dir $(CARGO_TARGET) -p mn-metal-host --no-default-features
+
+$(LIBD3DHOST): $(D3D_HOST_SRCS) $(ROOT)/Cargo.lock
+	mkdir -p $(CARGO_TARGET_D3D)
+	$(CARGO) build --offline --locked --release --manifest-path $(ROOT)/Cargo.toml --target-dir $(CARGO_TARGET_D3D) -p mn-d3d-host --no-default-features
+
+$(GEN)/objc_try_call.o: $(WM)/host/objc_try_call.m $(WM)/host/dispatch.h
+	mkdir -p $(GEN)
+	$(CC) $(CFLAGS) -c -o $@ $<
 
 $(GEN)/calls.c: gen.py rules.txt
 	python3 -W error::ResourceWarning gen.py --headers $(I) --rules rules.txt --out $(GEN) calls
@@ -36,11 +60,10 @@ stubs: $(GEN)/stubs.o
 .PHONY: stubs
 
 LOOP_SRC := $(addprefix $(WM)/, calls.c cmdlist.c marshal.c slots.c guest/ghandles.c guest/galloc.c guest/winemetal.c \
-  host/htable.c host/invoke.m host/memory.m host/events.m host/present.m host/loader.c tests/loopback.c \
-  tests/sequence.c tests/galloc-cases.c)
-$(GEN)/roundtrip: tests/roundtrip.c $(GEN)/calls.c $(LOOP_SRC) $(WM)/calls.h $(WM)/marshal.c $(WM)/marshal.h
-	$(CC) $(CFLAGS) $(INC) -o $@ tests/roundtrip.c $(GEN)/calls.c $(GEN)/roundtrip-cases.c $(LOOP_SRC) \
-	  -framework AppKit -framework Metal -framework QuartzCore -lpthread
+  tests/loopback.c tests/sequence.c tests/galloc-cases.c)
+$(GEN)/roundtrip: tests/roundtrip.c $(GEN)/calls.c $(LOOP_SRC) $(WM)/calls.h $(WM)/marshal.c $(WM)/marshal.h $(GEN)/objc_try_call.o $(LIBHOST)
+	$(CC) $(CFLAGS) $(INC) -o $@ tests/roundtrip.c $(GEN)/calls.c $(GEN)/roundtrip-cases.c $(LOOP_SRC) $(GEN)/objc_try_call.o $(LIBHOST) \
+	  -framework AppKit -framework Foundation -framework Metal -framework QuartzCore -lpthread
 
 roundtrip: $(GEN)/roundtrip
 	$(GEN)/roundtrip
@@ -54,13 +77,13 @@ $(GEN)/stubs-asan.o: $(GEN)/calls.c host/stubs.h
 	clang++ $(DXMT_CXXFLAGS) -O1 -g -Wall -Werror -Wno-extern-c-compat -fsanitize=address,undefined -c -o $@ $(GEN)/stubs.cpp
 $(GEN)/formats-asan.o: guest/formats.cpp guest/formats.h
 	clang++ $(DXMT_CXXFLAGS) -O1 -g -Wall -Werror -Wno-extern-c-compat -fsanitize=address,undefined -c -o $@ guest/formats.cpp
-$(GEN)/dispatch-test: tests/dispatch-test.c host/dispatch.c host/memory.c host/events.c host/window.c host/dispatch.h mn_d3d.h $(GEN)/calls.c $(GEN)/native.o \
-  $(GEN)/stubs-asan.o $(GEN)/formats-asan.o $(LOOP_SRC) $(WM)/host/dispatch.m $(WM)/marshal.c $(WM)/marshal.h
+$(GEN)/dispatch-test: tests/dispatch-test.c host/dispatch.h mn_d3d.h $(GEN)/calls.c $(GEN)/native.o \
+  $(GEN)/stubs-asan.o $(GEN)/formats-asan.o $(LOOP_SRC) $(WM)/marshal.c $(WM)/marshal.h $(GEN)/objc_try_call.o $(LIBD3DHOST)
 	$(CC) $(CFLAGS) $(INC) -I. -c -o $(GEN)/dispatch-test.o tests/dispatch-test.c
-	$(CC) $(CFLAGS) $(INC) -I. -o $@ $(GEN)/dispatch-test.o host/dispatch.c host/memory.c host/events.c host/window.c \
+	$(CC) $(CFLAGS) $(INC) -I. -o $@ $(GEN)/dispatch-test.o \
 	  $(GEN)/calls.c $(GEN)/ifaces.c \
-	  $(GEN)/native.o $(GEN)/stubs-asan.o $(GEN)/formats-asan.o $(LOOP_SRC) $(WM)/host/dispatch.m $(ROOT)/vm/metal/host/testops.c \
-	  -framework AppKit -framework Metal -framework QuartzCore -lpthread -lc++
+	  $(GEN)/native.o $(GEN)/stubs-asan.o $(GEN)/formats-asan.o $(LOOP_SRC) $(GEN)/objc_try_call.o $(LIBD3DHOST) \
+	  -framework AppKit -framework Foundation -framework Metal -framework QuartzCore -lpthread -lc++
 
 dispatch-test: $(GEN)/dispatch-test
 	make -s -C $(WM) metal-host
@@ -74,6 +97,11 @@ barrier-test:
 	$(GEN)/barrier-test
 .PHONY: barrier-test
 
-test: layout roundtrip barrier-test
+# Events hash chains, doubly-linked relays, and UAF-safe end() fast-skip.
+events-test:
+	$(CARGO) test --offline --locked --manifest-path $(ROOT)/Cargo.toml -p mn-d3d-host events::tests
+.PHONY: events-test
+
+test: layout roundtrip barrier-test events-test
 	I="$(I)" python3 -W error::ResourceWarning -m unittest discover -s tests -p 'test_*.py'
 .PHONY: test

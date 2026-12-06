@@ -15,7 +15,7 @@ BUILD = os.environ.get("BUILD_DIR") or os.path.join(ROOT, "build")
 INCLUDE = os.environ.get("I") or os.path.join(BUILD, "dxmt-native", "install", "include-native")
 RULES = os.path.join(ROOT, "vm", "d3d", "rules.txt")
 NATIVE_CPP = os.path.join(ROOT, "vm", "d3d", "host", "native.cpp")
-DISPATCH_C = os.path.join(ROOT, "vm", "d3d", "host", "dispatch.c")
+DISPATCH_TABLES_RS = os.path.join(ROOT, "vm", "d3d", "host", "src", "dispatch", "tables.rs")
 STUBS_H = os.path.join(ROOT, "vm", "d3d", "host", "stubs.h")
 
 
@@ -68,7 +68,7 @@ class NotImplTest(unittest.TestCase):
         self.assertEqual(len(tries), 6)
         for m in tries:
             self.assertIn("mn_not_impl && mn_not_impl()", m.group(1))
-        dispatch = gen.read(DISPATCH_C)
+        dispatch = gen.read(DISPATCH_TABLES_RS)
         self.assertIn('"MTLD3DNotImplemented"', dispatch)
         self.assertIn("mn_not_impl", gen.read(STUBS_H))
 

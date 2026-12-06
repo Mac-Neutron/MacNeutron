@@ -36,8 +36,7 @@ DXMT=${BUILD_DIR:-$ROOT/build}/wine-arm64-src/dxmt/src
 M=$ROOT/vm/metal
 mkdir -p "$W/obj"
 objs=
-for f in wm/calls.c wm/cmdlist.c wm/marshal.c wm/slots.c wm/host/htable.c wm/host/loader.c wm/host/invoke.m wm/host/memory.m \
-  wm/host/events.m wm/host/present.m wm/host/dispatch.m; do
+for f in wm/calls.c wm/host/objc_try_call.m; do
   o="$W/obj/$(basename "$f").o"
   clang $HOPT -std=gnu2x -Wall -DMN_WM_HOST -DDXMT_GUEST_VM -c -I"$M" -I"$DXMT/winemetal" -I"$DXMT/airconv" -o "$o" "$(rel "$M/$f")"
   objs="$objs $o"
@@ -49,8 +48,7 @@ I=${BUILD_DIR:-$ROOT/build}/dxmt-native/install/include-native
 NT=$ROOT/vm/dxmt-native/tests
 [ -f "${BUILD_DIR:-$ROOT/build}/dxmt-native/install/lib/d3d12.dylib" ] || { echo "no native DXMT: run vm/dxmt-native/build.sh" >&2; exit 1; }
 python3 -I "$D3D/gen.py" --headers "$I" --rules "$D3D/rules.txt" --out "$G" calls
-for f in "$D3D/host/dispatch.c" "$D3D/host/memory.c" "$D3D/host/events.c" "$D3D/host/window.c" "$G/calls.c" \
-  "$G/ifaces.c"; do
+for f in "$G/calls.c" "$G/ifaces.c"; do
   o="$W/obj/d3d-$(basename "$f").o"
   clang $HOPT -std=gnu2x -Wall -c -I"$M" -I"$M/wm" -I"$G" -I"$I" -I"$DXMT/winemetal" -o "$o" "$(rel "$f")"
   objs="$objs $o"
@@ -67,44 +65,19 @@ cp "${BUILD_DIR:-$ROOT/build}"/dxmt-native/install/lib/*.dylib "${BUILD_DIR:-$RO
 # Native DXMT's translator key, which the launcher stamps the VM's recordings with (MicroVM.swift): not code, so beside
 # dxmt/ (MacNeutron.app keeps it in Contents/Resources/vm with the scripts).
 cp "${BUILD_DIR:-$ROOT/build}/dxmt-native/install/lib/translator" "$W/dxmt-translator"
-clang $HOPT -std=gnu2x -Wall -c -I"$W/libkrun/include" -o "$W/obj/input.c.o" vm/host/input.c
-clang $HOPT -std=gnu2x -Wall -c -o "$W/obj/audio.c.o" vm/host/audio.c
-clang $HOPT -Wall -Wextra -c -Ivm/host -o "$W/obj/audio_tcc.m.o" vm/host/audio_tcc.m
-# The TPM's engine: libtpms (vm/libtpms) on Homebrew's openssl@3, both linked in statically.
+# The TPM's engine: libtpms (vm/libtpms) on Homebrew's openssl@3, both linked in statically by vm/host/build.rs.
+BUILD_DIR=${BUILD_DIR:-$ROOT/build}
 SSL=${OPENSSL:-$(brew --prefix openssl@3)}
+export BUILD_DIR
+export OPENSSL=$SSL
 cmp -s "$ROOT/vm/libtpms/PIN" "$W/libtpms/PIN" || "$ROOT/vm/libtpms/build.sh"
-clang $HOPT -std=gnu2x -Wall -c -I"$W/libkrun/include" -I"$W/libtpms/include" -I"$SSL/include" -o "$W/obj/tpm.c.o" \
-  vm/host/tpm.c
-objs="$objs $W/obj/input.c.o $W/obj/audio.c.o $W/obj/audio_tcc.m.o $W/obj/tpm.c.o"
-# The executor's C goes through clang so it always gets $HOPT (swiftc takes no clang optimisation flags).
-csrc="vm/metal/host/executor.c vm/metal/host/testops.c vm/metal/ring.c"
-for f in $csrc; do
-  clang $HOPT -std=gnu2x -Wall -c -I"$W/libkrun/include" -o "$W/obj/$(basename "$f").o" "$f"
-  objs="$objs $W/obj/$(basename "$f").o"
-done
-# The Rust host (src/main.rs, a 1:1 translation of macneutron-vm.swift): the AppKit shim is compiled apart so the crate
-# stays Objective-C-free, and the C helpers and libkrun are linked through rustc's link-args. The C objects keep clang's
-# $HOPT (so their PGO and ThinLTO match the rest of the host); rustc's link step drives Apple's ld, which reads them.
-clang $HOPT -Wall -Wextra -c -o "$W/obj/appkit_shim.o" vm/host/appkit_shim.m
-clang $HOPT -Wall -Wextra -c -o "$W/obj/metal_cache.o" vm/host/metal_cache.m
-clang $HOPT -Wall -Wextra -c -Ivm/host -o "$W/obj/gamepad.m.o" vm/host/gamepad.m
-clang $HOPT -Wall -Wextra -c -Ivm/host -o "$W/obj/gamepad_rumble.m.o" vm/host/gamepad_rumble.m
-clang $HOPT -Wall -Wextra -c -Ivm/host -o "$W/obj/gamepad_hid.m.o" vm/host/gamepad_hid.m
-objs="$objs $W/obj/appkit_shim.o $W/obj/metal_cache.o $W/obj/gamepad.m.o $W/obj/gamepad_rumble.m.o $W/obj/gamepad_hid.m.o"
 # Every object and library rustc must hand to ld, each as its own -Clink-arg (the objects are space-separated in $objs).
 link_args=
 for o in $objs; do link_args="$link_args -Clink-arg=$o"; done
 link_args="$link_args -Clink-arg=$W/libkrun/libkrun.1.dylib"
 link_args="$link_args -Clink-arg=-Wl,-rpath,@executable_path/../../../libkrun -Clink-arg=-Wl,-rpath,@executable_path/libkrun"
-link_args="$link_args -Clink-arg=$W/libtpms/libtpms.a -Clink-arg=$SSL/lib/libcrypto.a"
-link_args="$link_args -Clink-arg=-framework -Clink-arg=AudioToolbox"
-link_args="$link_args -Clink-arg=-framework -Clink-arg=CoreAudio"
-link_args="$link_args -Clink-arg=-framework -Clink-arg=AVFoundation"
-link_args="$link_args -Clink-arg=-framework -Clink-arg=GameController"
-link_args="$link_args -Clink-arg=-framework -Clink-arg=CoreHaptics"
-link_args="$link_args -Clink-arg=-framework -Clink-arg=IOKit"
-link_args="$link_args -Clink-arg=-framework -Clink-arg=Security"
 link_args="$link_args -Clink-arg=-framework -Clink-arg=AppKit"
+link_args="$link_args -Clink-arg=-framework -Clink-arg=Foundation"
 link_args="$link_args -Clink-arg=-framework -Clink-arg=Metal"
 link_args="$link_args -Clink-arg=-framework -Clink-arg=QuartzCore"
 link_args="$link_args -Clink-arg=-lc++"
@@ -113,12 +86,15 @@ link_args="$link_args -Clink-arg=-lc++"
 # always reruns (the Swift host relinked on every build too -- swiftc was the link step).
 touch "$ROOT/vm/host/src/main.rs"
 # A member of the root workspace, built in its own target folder: these RUSTFLAGS would otherwise rebuild the shared
-# target/ that make build uses (and BUILD_DIR's p profile keeps its own).
-RUSTFLAGS="-Ctarget-cpu=${MACNEUTRON_CPU:-apple-m5} ${RUST_PGO:+$RUST_PGO }$link_args" \
-  cargo build --release --manifest-path "$ROOT/vm/host/Cargo.toml" --target-dir "$W/cargo-target"
+# target/ that make build uses (and BUILD_DIR's p profile keeps its own). Passing --target keeps RUSTFLAGS off
+# build-script-build, and `cargo rustc --bin macneutron-vm -- ...` passes $link_args only to the final binary link.
+HOST_TRIPLE=$(rustc -vV | sed -n 's/^host: //p')
+RUSTFLAGS="-Ctarget-cpu=${MACNEUTRON_CPU:-apple-m5}${RUST_PGO:+ $RUST_PGO}" \
+  cargo rustc --release --target "$HOST_TRIPLE" --manifest-path "$ROOT/vm/host/Cargo.toml" \
+    --target-dir "$W/cargo-target" --bin macneutron-vm -- $link_args
 rm -rf "$W/macneutron-vm" "$W/macneutron-vm.app"
 mkdir -p "$W/macneutron-vm.app/Contents/MacOS"
-cp "$W/cargo-target/release/macneutron-vm" "$W/macneutron-vm.app/Contents/MacOS/macneutron-vm"
+cp "$W/cargo-target/$HOST_TRIPLE/release/macneutron-vm" "$W/macneutron-vm.app/Contents/MacOS/macneutron-vm"
 cp "$ROOT/vm/host/Info.plist" "$W/macneutron-vm.app/Contents/Info.plist"
 make -s -C "$ROOT/vm/metal/wm" metal-host
 # The VM's folder is what MacNeutron's launcher runs a game from (crates/macneutron-core/src/micro_vm.rs).

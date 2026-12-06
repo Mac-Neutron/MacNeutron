@@ -24,7 +24,7 @@ CARGO ?= $(or $(shell command -v cargo),$(RUSTUP_PROXIES)/cargo)
 # Every binary but macneutron-vm, which vm/host/build.sh builds with its C objects and libkrun (its link args). The
 # home folder mapped to ~: registry crates' panic locations would name it, and no build path ships (release.sh).
 build:
-	RUSTFLAGS="--remap-path-prefix=$(HOME)=~" $(CARGO) build --release --workspace --exclude macneutron-vm
+	RUSTFLAGS="--remap-path-prefix=$(HOME)=~" $(CARGO) build --release --workspace --exclude macneutron-vm --exclude mn-steam-host
 
 test:
 	$(CARGO) test --workspace
@@ -113,13 +113,15 @@ DXMT_SRC ?= build/wine-arm64-src/dxmt/src
 WM_PRESENTER_DEFAULT = $(shell git rev-parse --path-format=absolute --git-common-dir | sed 's|/\.git$$||')/build/wine-arm64-src/presenter/libmacneutron-present.dylib
 WM_PROBE_OUT ?= build/wm-probe
 WM_CASES ?= $(wildcard dxmt/tests/wm_probe/cases_g*.m)
+WM_HOST_LIB = build/vm-work/cargo-target-metal/release/libmn_metal_host.a
 wm-probe:
-	mkdir -p $(WM_PROBE_OUT)
+	mkdir -p $(WM_PROBE_OUT) build/vm-work/cargo-target-metal
+	$(CARGO) build --offline --locked --release --manifest-path Cargo.toml --target-dir build/vm-work/cargo-target-metal -p mn-metal-host --no-default-features
 	/usr/bin/clang -fno-objc-arc -fobjc-exceptions -O1 -g -std=gnu2x -Wall -Wextra -Wno-unused-parameter \
-		-DWM_PROBE_SRC='"$(abspath dxmt/tests/wm_probe)"' -DWM_PRESENTER_DEFAULT='"$(WM_PRESENTER_DEFAULT)"' -I$(DXMT_SRC)/winemetal -I$(DXMT_SRC)/airconv \
-		-Idxmt/tests/wm_probe -Ivm/metal/wm/host -o $(WM_PROBE_OUT)/wm_probe dxmt/tests/wm_probe/probe.m dxmt/tests/wm_probe/recorder.m \
-		dxmt/tests/wm_probe/swizzle.m $(WM_CASES) vm/metal/wm/host/loader.c -framework Foundation -framework Metal \
-		-framework MetalFX -framework QuartzCore -framework AppKit -framework CoreGraphics -lsqlite3
+		-DDXMT_GUEST_VM -DMN_WM_GUEST -DWM_PROBE_SRC='"$(abspath dxmt/tests/wm_probe)"' -DWM_PRESENTER_DEFAULT='"$(WM_PRESENTER_DEFAULT)"' -I$(DXMT_SRC)/winemetal -I$(DXMT_SRC)/airconv \
+		-Ivm/metal -Ivm/metal/wm -Idxmt/tests/wm_probe -Ivm/metal/wm/host -o $(WM_PROBE_OUT)/wm_probe dxmt/tests/wm_probe/probe.m dxmt/tests/wm_probe/recorder.m \
+		dxmt/tests/wm_probe/swizzle.m $(WM_CASES) vm/metal/wm/calls.c vm/metal/wm/host/objc_try_call.m vm/metal/wm/tests/loopback.c $(WM_HOST_LIB) -framework Foundation -framework Metal \
+		-framework MetalFX -framework QuartzCore -framework AppKit -framework CoreGraphics -lsqlite3 -lpthread
 .PHONY: wm-probe
 
 # Translate a folder of captured DXIL shaders offline (DIR=~/dxil-smite2); never commit a game's shaders.

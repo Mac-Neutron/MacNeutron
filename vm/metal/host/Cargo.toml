@@ -1,0 +1,21 @@
+[package]
+name = "mn-metal-host"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+name = "mn_metal_host"
+crate-type = ["rlib", "staticlib"]
+
+[features]
+default = ["executor"]
+executor = []
+d3d-loopback = []
+
+[dependencies]
+libc.workspace = true
+objc2.workspace = true
+dispatch2.workspace = true
+block2 = "0.6.2"

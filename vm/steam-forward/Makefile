@@ -2,6 +2,12 @@
 OUT ?= $(or $(BUILD_DIR),../../build)/vm-work/steam-forward
 CFLAGS ?= -O2 -g -Wall -Wextra -Wno-missing-field-initializers -std=c11
 
+RUSTUP_PROXIES := $(shell r=$$(command -v rustup) && dirname "$$(readlink -f "$$r")")
+ifneq ($(RUSTUP_PROXIES),)
+export PATH := $(PATH):$(RUSTUP_PROXIES)
+endif
+CARGO ?= $(or $(shell command -v cargo),$(RUSTUP_PROXIES)/cargo)
+
 $(OUT)/marshal-test: tests/marshal-test.c marshal.c marshal.h wire.h
 	mkdir -p $(OUT)
 	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/marshal-test.c marshal.c
@@ -19,21 +25,26 @@ LSCFLAGS = -DWINE_UNIX_LIB -I. -I$(LSC) -I$(WINEINC) -Wno-unused-parameter -Wno-
 $(OUT)/descriptors.c: gen.py $(LSC)/unixlib_generated.h $(LSC)/unixlib.h
 	python3 -I gen.py $(LSC) $(OUT)
 
+$(OUT)/descriptors.o: $(OUT)/descriptors.c marshal.h
+	$(CC) $(CFLAGS) $(LSCFLAGS) -c -o $@ $<
+
 # gen.py's arrays: none of them goes out as one element (tests/gen-check.py).
 gen-check:
 	python3 -I tests/gen-check.py $(LSC)
 .PHONY: gen-check
 
 # mn-steam-host with its ntdll.so stand-in and a copy of the Mac Unix half, together in $(OUT)/host.
-$(OUT)/host/ntdll.so: host_wine.c host_wine.h marshal.c marshal.h
+$(OUT)/host/ntdll.so: ntdll/Cargo.toml ntdll/src/lib.rs
 	mkdir -p $(OUT)/host
-	$(CC) $(CFLAGS) $(LSCFLAGS) -dynamiclib -install_name @rpath/ntdll.so -o $@ host_wine.c marshal.c
+	$(CARGO) rustc --offline --release --manifest-path ../../Cargo.toml --target-dir $(OUT)/cargo-target -p mn-steam-ntdll -- -Clink-arg=-Wl,-install_name,@rpath/ntdll.so
+	cp $(OUT)/cargo-target/release/libmn_steam_ntdll.dylib $@
 $(OUT)/host/lsteamclient.so: $(MAC_UNIXLIB)
 	mkdir -p $(OUT)/host
 	cp $< $@
-$(OUT)/host/mn-steam-host: host.c client.c marshal.c $(OUT)/descriptors.c $(OUT)/host/ntdll.so $(OUT)/host/lsteamclient.so
-	$(CC) $(CFLAGS) $(LSCFLAGS) -o $@ host.c client.c marshal.c $(OUT)/descriptors.c $(OUT)/host/ntdll.so \
-	    -Wl,-rpath,@executable_path
+$(OUT)/host/mn-steam-host: host/Cargo.toml host/src/main.rs host/src/lib.rs $(OUT)/descriptors.o $(OUT)/host/ntdll.so $(OUT)/host/lsteamclient.so
+	touch host/src/main.rs
+	$(CARGO) rustc --offline --release --manifest-path ../../Cargo.toml --target-dir $(OUT)/cargo-target -p mn-steam-host --bin mn-steam-host -- -Clink-arg=$(abspath $(OUT)/descriptors.o) -Clink-arg=$(abspath $(OUT)/host/ntdll.so) -Clink-arg=-Wl,-rpath,@executable_path
+	cp $(OUT)/cargo-target/release/mn-steam-host $@
 $(OUT)/host-client: tests/host-client.c tests/script.c client.c marshal.c $(OUT)/descriptors.c
 	$(CC) $(CFLAGS) $(LSCFLAGS) -o $@ tests/host-client.c tests/script.c client.c marshal.c $(OUT)/descriptors.c
 
@@ -58,7 +69,7 @@ $(HOST_APP): $(OUT)/host/mn-steam-host $(OUT)/host/ntdll.so $(OUT)/host/lsteamcl
 	@nm -um $(OUT)/host/lsteamclient.so | sed -n 's/.* external _\([^ ]*\) (from @rpath\/ntdll.so)$$/\1/p' | sort > $(OUT)/host/.ntdll-wanted
 	@nm -gU $(OUT)/host/ntdll.so | sed -n 's/.* _\([^ ]*\)$$/\1/p' | sort > $(OUT)/host/.ntdll-has
 	@m=$$(comm -23 $(OUT)/host/.ntdll-wanted $(OUT)/host/.ntdll-has); \
-	  [ -z "$$m" ] || { echo "mn-steam-host: host_wine.c lacks what lsteamclient.so takes from ntdll.so:" $$m >&2; exit 1; }
+	  [ -z "$$m" ] || { echo "mn-steam-host: ntdll/src/lib.rs lacks what lsteamclient.so takes from ntdll.so:" $$m >&2; exit 1; }
 	rm -rf $@ && mkdir -p $@/Contents/MacOS
 	cp host-Info.plist $@/Contents/Info.plist
 	cp $(OUT)/host/mn-steam-host $(OUT)/host/ntdll.so $(OUT)/host/lsteamclient.so $@/Contents/MacOS/
@@ -75,8 +86,6 @@ $(OUT)/offline-test: tests/offline-test.c client.c marshal.c $(OUT)/descriptors.
 offline-test: $(OUT)/offline-test
 	$(OUT)/offline-test
 .PHONY: offline-test
-$(OUT)/path-test: tests/path-test.c $(OUT)/host/ntdll.so
-	$(CC) $(CFLAGS) $(LSCFLAGS) -o $@ tests/path-test.c $(OUT)/host/ntdll.so -Wl,-rpath,@executable_path/host
-path-test: $(OUT)/path-test
-	$(OUT)/path-test
+path-test:
+	$(CARGO) test --offline --manifest-path ../../Cargo.toml -p mn-steam-ntdll
 .PHONY: path-test

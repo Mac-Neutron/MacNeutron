@@ -7,6 +7,10 @@
 mod ffi;
 
 use ffi::*;
+use macneutron_vm::{appkit, audio, gamepad, input, metal_cache, tpm};
+use mn_d3d_host::dispatch::{
+    mn_d3d_set_dir, mn_d3d_set_trace, mn_vm_dispatch, mn_vm_dispatch_test, mn_vm_hooks,
+};
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::io::Write as _;
@@ -91,9 +95,7 @@ fn sysctl_u64(name: &str) -> u64 {
 fn sysctl_string(name: &str) -> String {
     let cs = cstring(name);
     let mut n: usize = 0;
-    let rc = unsafe {
-        sysctlbyname(cs.as_ptr(), ptr::null_mut(), &mut n, ptr::null_mut(), 0)
-    };
+    let rc = unsafe { sysctlbyname(cs.as_ptr(), ptr::null_mut(), &mut n, ptr::null_mut(), 0) };
     if rc != 0 || n == 0 {
         return String::new();
     }
@@ -115,17 +117,28 @@ fn sysctl_string(name: &str) -> String {
     }
 }
 
-/// Every performance core plus half the efficiency cores. Chips name their levels (M5 Pro: "Super" and
-/// "Performance", no "Efficiency"), so only a level named Efficiency is halved.
+/// Every performance core plus half the efficiency cores. On 0-E-core chips (e.g. M5 Pro/Max: "Super" and
+/// "Performance", no "Efficiency"), reserve host headroom (total / 4, clamped to [2, 4]) when total > 4 so host
+/// Metal/DXMT/WindowServer/libkrun threads are not starved.
 fn default_cpus() -> i64 {
     let levels = sysctl_int("hw.nperflevels");
     let mut total = 0i64;
+    let mut has_efficiency = false;
     for level in 0..levels {
         let cores = sysctl_int(&format!("hw.perflevel{}.physicalcpu", level));
         let name = sysctl_string(&format!("hw.perflevel{}.name", level));
-        total += if name == "Efficiency" { cores / 2 } else { cores };
+        if name == "Efficiency" {
+            has_efficiency = true;
+            total += cores / 2;
+        } else {
+            total += cores;
+        }
     }
-    total
+    if !has_efficiency && total > 4 {
+        total - (total / 4).clamp(2, 4)
+    } else {
+        total
+    }
 }
 
 /// MN_VM_CPUS: the vCPUs when --cpus doesn't say, 1 to the Mac's cores; anything else keeps the default, and says so.
@@ -171,27 +184,10 @@ fn environment_ram_mib() -> Option<u32> {
 }
 
 fn metal_device_name() -> String {
-    let mut buf = [0u8; 256];
-    let mut alloc = 0u64;
-    let mut rec = 0u64;
-    let ok = unsafe {
-        mn_metal_memory_info(
-            buf.as_mut_ptr() as *mut c_char,
-            buf.len(),
-            &mut alloc,
-            &mut rec,
-        )
-    };
-    if !ok {
-        return "none".to_string();
-    }
-    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-    let s = String::from_utf8_lossy(&buf[..end]).into_owned();
-    if s.is_empty() {
-        "none".to_string()
-    } else {
-        s
-    }
+    appkit::metal_memory_info()
+        .map(|(name, _, _)| name)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "none".to_string())
 }
 
 /// Refuse to boot inside a nested macOS VM or on a host without Hypervisor.framework support.
@@ -200,16 +196,22 @@ fn check_hypervisor() {
     let hv_support = sysctl_opt_int("kern.hv_support");
     let hw_model = sysctl_string("hw.model");
     let is_virtual_mac = hw_model.to_ascii_lowercase().starts_with("virtualmac");
-    let is_pv_gpu = unsafe { mn_gpu_is_paravirtual() };
+    let is_pv_gpu = appkit::gpu_is_paravirtual();
     if hv_vmm_present == Some(1) || is_virtual_mac || hv_support == Some(0) || is_pv_gpu {
         let gpu = metal_device_name();
-        let fmt_opt = |o: Option<i32>| o.map(|v| v.to_string()).unwrap_or_else(|| "none".to_string());
+        let fmt_opt = |o: Option<i32>| {
+            o.map(|v| v.to_string())
+                .unwrap_or_else(|| "none".to_string())
+        };
         fail(
             70,
             &format!(
                 "macneutron-vm: hypervisor unavailable or running inside a virtual machine \
                  (kern.hv_vmm_present={} kern.hv_support={} hw.model={} gpu={})",
-                fmt_opt(hv_vmm_present), fmt_opt(hv_support), hw_model, gpu
+                fmt_opt(hv_vmm_present),
+                fmt_opt(hv_support),
+                hw_model,
+                gpu
             ),
         );
     }
@@ -237,15 +239,18 @@ fn supervise(argv_raw: &[String], share: &str, ram_mib: u32) -> ! {
         .spawn();
     let child_pid = match child {
         Ok(c) => c.id() as c_int,
-        Err(e) => fail(1, &format!("macneutron-vm: failed to spawn supervised child: {}", e)),
+        Err(e) => fail(
+            1,
+            &format!("macneutron-vm: failed to spawn supervised child: {}", e),
+        ),
     };
     SUPERVISED_CHILD_PID.store(child_pid, Ordering::SeqCst);
     unsafe {
         signal(SIGTERM, forward_signal);
         signal(SIGINT, forward_signal);
         signal(SIGHUP, forward_signal);
-        mn_begin_activity();
     }
+    appkit::begin_activity();
 
     let mut detail: u32 = 0;
     let mut child_exited = false;
@@ -338,7 +343,10 @@ fn supervise(argv_raw: &[String], share: &str, ram_mib: u32) -> ! {
         if let Some(bytes) = peak_footprint_bytes {
             body.push_str(&format!("peak_footprint_bytes={}\n", bytes));
         }
-        body.push_str(&format!("vm_ram_mib={}\nhost_pressure={}\n", ram_mib, host_pressure));
+        body.push_str(&format!(
+            "vm_ram_mib={}\nhost_pressure={}\n",
+            ram_mib, host_pressure
+        ));
         let _ = std::fs::write(exit_path, body);
     }
 
@@ -347,13 +355,9 @@ fn supervise(argv_raw: &[String], share: &str, ram_mib: u32) -> ! {
 
 fn start_memory_diagnostics() {
     std::thread::spawn(|| loop {
-        let mut footprint = 0u64;
-        let mut rss = 0u64;
-        let mut compressed = 0u64;
-        unsafe { mn_task_memory_info(&mut footprint, &mut rss, &mut compressed) };
-        let mut metal_alloc = 0u64;
-        let mut metal_rec = 0u64;
-        unsafe { mn_metal_memory_info(ptr::null_mut(), 0, &mut metal_alloc, &mut metal_rec) };
+        let (footprint, rss, compressed) = appkit::task_memory_info().unwrap_or((0, 0, 0));
+        let (_, metal_alloc, metal_rec) =
+            appkit::metal_memory_info().unwrap_or_else(|| (String::new(), 0, 0));
         let pressure = sysctl_int("kern.memorystatus_vm_pressure_level");
         let to_mib = |b: u64| b / (1024 * 1024);
         eprintln!(
@@ -508,7 +512,7 @@ fn vm_root_dir(exe: &Path) -> PathBuf {
 
 static CLOCK_FD: AtomicI32 = AtomicI32::new(-1);
 
-extern "C" fn send_host_clock(_ctx: *mut c_void) {
+unsafe extern "C" fn send_host_clock(_ctx: *mut c_void) {
     let fd = CLOCK_FD.load(Ordering::Relaxed);
     if fd < 0 {
         return;
@@ -531,18 +535,16 @@ extern "C" fn send_host_clock(_ctx: *mut c_void) {
     }
 }
 
-extern "C" fn on_focus_change(active: c_int, _ctx: *mut c_void) {
-    unsafe {
-        mn_audio_set_focus_active(active);
-        mn_gamepad_set_paused(if active == 0 { 1 } else { 0 });
-    }
+unsafe extern "C" fn on_focus_change(active: c_int, _ctx: *mut c_void) {
+    audio::set_focus_active(active != 0);
+    gamepad::set_paused(active == 0);
 }
 
 static GAMEPAD_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 fn shutdown_gamepad() {
     if GAMEPAD_ACTIVE.swap(false, Ordering::SeqCst) {
-        unsafe { mn_gamepad_shutdown() };
+        gamepad::shutdown();
     }
 }
 
@@ -564,15 +566,14 @@ fn temp_dir() -> String {
 }
 
 fn main() {
+    mn_d3d_host::keep_ffi_exports();
     let argv_raw: Vec<String> = std::env::args().collect();
     let metal_test_ops = flag_present(&argv_raw, "--metal-test-ops");
     let print_cpus = flag_present(&argv_raw, "--print-cpus");
     let print_cmdline = flag_present(&argv_raw, "--print-cmdline");
     let argv: Vec<String> = argv_raw
         .iter()
-        .filter(|a| {
-            !["--metal-test-ops", "--print-cpus", "--print-cmdline"].contains(&a.as_str())
-        })
+        .filter(|a| !["--metal-test-ops", "--print-cpus", "--print-cmdline"].contains(&a.as_str()))
         .cloned()
         .collect();
 
@@ -637,16 +638,26 @@ fn main() {
             .parent()
             .map(|p| p.to_path_buf())
             .unwrap_or_else(|| std::path::PathBuf::from("/"));
-        parent.join("state/default.img").to_string_lossy().into_owned()
+        parent
+            .join("state/default.img")
+            .to_string_lossy()
+            .into_owned()
     });
     let exe_path = std::env::current_exe().unwrap_or_else(|_| PathBuf::from(&argv_raw[0]));
     let root_dir = vm_root_dir(&exe_path);
     let exe_dir = root_dir.to_string_lossy().into_owned();
 
-    for f in ["vmlinuz", "initramfs.img", "cmdline.txt", "base.erofs", "x86-64-rootfs.erofs", "wine.erofs"]
-        .iter()
-        .map(|n| path(n))
-        .chain(std::iter::once(state.clone()))
+    for f in [
+        "vmlinuz",
+        "initramfs.img",
+        "cmdline.txt",
+        "base.erofs",
+        "x86-64-rootfs.erofs",
+        "wine.erofs",
+    ]
+    .iter()
+    .map(|n| path(n))
+    .chain(std::iter::once(state.clone()))
     {
         if unsafe { access(cstring(&f).as_ptr(), R_OK) } != 0 {
             fail(2, &format!("missing image: {}", f));
@@ -659,7 +670,13 @@ fn main() {
     let cmdline_extra: String = {
         match std::env::var("MN_VM_CMDLINE_EXTRA") {
             Ok(v) if !v.is_empty() => {
-                let allowed = ["nohz_full=", "rcu_nocbs=", "nohz=", "skew_tick=", "irqaffinity="];
+                let allowed = [
+                    "nohz_full=",
+                    "rcu_nocbs=",
+                    "nohz=",
+                    "skew_tick=",
+                    "irqaffinity=",
+                ];
                 let words: Vec<&str> = v.split(' ').collect();
                 let ok = words.iter().all(|w| {
                     allowed.iter().any(|a| w.starts_with(a))
@@ -697,7 +714,7 @@ fn main() {
         supervise(&argv_raw, &share, ram_mib);
     }
     raise_file_limit();
-    unsafe { mn_prepare_metal_shader_cache() };
+    metal_cache::prepare_metal_shader_cache();
     check_hypervisor();
 
     // One VM per state disk: two writers would corrupt its ext4. The lock lives as long as this process.
@@ -735,7 +752,10 @@ fn main() {
             if unsafe { ftruncate(state_lock, bytes as i64) } != 0 {
                 fail(
                     3,
-                    &format!("{}: can't grow it back to its filesystem's {} bytes", state, bytes),
+                    &format!(
+                        "{}: can't grow it back to its filesystem's {} bytes",
+                        state, bytes
+                    ),
                 );
             }
             eprintln!(
@@ -765,14 +785,7 @@ fn main() {
         };
         let mut e: *mut KrunError = ptr::null_mut();
         let d = made(
-            unsafe {
-                krun_block_device_new(
-                    kstr(id),
-                    kstr(&file),
-                    KRUN_DISK_FORMAT_RAW,
-                    &mut e,
-                )
-            },
+            unsafe { krun_block_device_new(kstr(id), kstr(&file), KRUN_DISK_FORMAT_RAW, &mut e) },
             &mut e,
             name,
         );
@@ -838,7 +851,9 @@ fn main() {
     let mut port: u32 = 0;
     let mut e: *mut KrunError = ptr::null_mut();
     check(
-        unsafe { krun_console_builder_add_tty_port(consoles, kstr(""), pty_slave, &mut port, &mut e) },
+        unsafe {
+            krun_console_builder_add_tty_port(consoles, kstr(""), pty_slave, &mut port, &mut e)
+        },
         "console port",
     );
     let mut clock_fds = [-1 as c_int; 2];
@@ -877,6 +892,7 @@ fn main() {
             kstr("mn.clock"),
             clock_rd,
             devnull_fd,
+            ptr::null(),
             &mut clock_port,
             &mut e,
         )
@@ -935,6 +951,7 @@ fn main() {
                     kstr(name),
                     to_guest[0],
                     from_guest[1],
+                    ptr::null(),
                     &mut pad_port,
                     &mut e,
                 )
@@ -958,7 +975,11 @@ fn main() {
     }
 
     let mut e: *mut KrunError = ptr::null_mut();
-    let console_dev = made(unsafe { krun_console_builder_build(consoles, &mut e) }, &mut e, "console");
+    let console_dev = made(
+        unsafe { krun_console_builder_build(consoles, &mut e) },
+        &mut e,
+        "console",
+    );
     unsafe { krun_mmio_device_manager_add(devices, console_dev as *mut KrunAttachDevice) };
 
     disk("base", "base.erofs", true);
@@ -1039,16 +1060,23 @@ fn main() {
 
     // Free page reporting gives the guest's freed memory back to macOS: Replace swaps reported pages for fresh memory.
     let mut e: *mut KrunError = ptr::null_mut();
-    let balloon = made(unsafe { krun_balloon_device_new(&mut e) }, &mut e, "balloon");
-    unsafe { krun_balloon_device_set_free_page_reporting_mode(balloon, KRUN_FREE_PAGE_REPORTING_MODE_REPLACE) };
+    let balloon = made(
+        unsafe { krun_balloon_device_new(&mut e) },
+        &mut e,
+        "balloon",
+    );
+    unsafe {
+        krun_balloon_device_set_free_page_reporting_mode(
+            balloon,
+            KRUN_FREE_PAGE_REPORTING_MODE_REPLACE,
+        )
+    };
     unsafe { krun_mmio_device_manager_add(devices, balloon as *mut KrunAttachDevice) };
 
     // The Metal transport: winemetal.so beside our stand-ins for Wine's libraries (vm/metal/wm).
-    let metal_host = root_dir
-        .join("metal-host")
-        .to_string_lossy()
-        .into_owned();
-    let wm_loaded = unsafe { mn_wm_load(cstring(&metal_host).as_ptr()) } == 0;
+    let metal_host = root_dir.join("metal-host").to_string_lossy().into_owned();
+    let wm_loaded =
+        unsafe { mn_metal_host::wm::loader::mn_wm_load(cstring(&metal_host).as_ptr()) } == 0;
     if !wm_loaded {
         eprintln!(
             "macneutron-vm: no winemetal.so in {}: Metal calls are refused",
@@ -1060,14 +1088,26 @@ fn main() {
     unsafe { mn_d3d_set_dir(cstring(&dxmt_dir.to_string_lossy()).as_ptr()) };
     let _ = std::fs::create_dir_all(format!("{}/traces", share));
     if std::env::var("DXMT_LOG_LEVEL").as_deref() != Ok("none") {
-        unsafe { setenv(cstring("DXMT_LOG_PATH").as_ptr(), cstring(&format!("{}/traces", share)).as_ptr(), 0) };
+        unsafe {
+            setenv(
+                cstring("DXMT_LOG_PATH").as_ptr(),
+                cstring(&format!("{}/traces", share)).as_ptr(),
+                0,
+            )
+        };
     }
     if let Ok(state) = std::env::var("MN_D3D_STATE") {
         let _ = std::fs::create_dir_all(format!("{}/pipelines", state));
         let _ = Command::new("/usr/bin/tmutil")
             .args(["addexclusion", &state])
             .output();
-        unsafe { setenv(cstring("DXMT_SHADER_CACHE_PATH").as_ptr(), cstring(&format!("{}/", state)).as_ptr(), 0) };
+        unsafe {
+            setenv(
+                cstring("DXMT_SHADER_CACHE_PATH").as_ptr(),
+                cstring(&format!("{}/", state)).as_ptr(),
+                0,
+            )
+        };
         if std::env::var("MACNEUTRON_PRECACHE").as_deref() != Ok("0") {
             unsafe {
                 setenv(
@@ -1082,29 +1122,57 @@ fn main() {
         unsafe { mn_d3d_set_trace(cstring(&format!("{}/traces/d3d-host.txt", share)).as_ptr()) };
     }
 
-    let vm_hooks: *const MnExecutorHooks = ptr::addr_of!(mn_vm_hooks);
+    let vm_hooks: *const mn_metal_host::executor::MnExecutorHooks =
+        ptr::addr_of!(mn_vm_hooks).cast();
     unsafe {
         if wm_loaded && metal_test_ops {
-            mn_executor_start(Some(mn_vm_dispatch_test), vm_hooks);
+            mn_metal_host::executor::mn_executor_start(Some(mn_vm_dispatch_test), vm_hooks);
         } else if wm_loaded {
-            mn_executor_start(Some(mn_vm_dispatch), vm_hooks);
+            mn_metal_host::executor::mn_executor_start(Some(mn_vm_dispatch), vm_hooks);
         } else if metal_test_ops {
-            mn_executor_start(Some(mn_testops), ptr::null());
+            mn_metal_host::executor::mn_executor_start(
+                Some(mn_metal_host::testops::mn_testops),
+                ptr::null(),
+            );
         } else {
-            mn_executor_start(None, ptr::null());
+            mn_metal_host::executor::mn_executor_start(None, ptr::null());
         }
     }
     // Drained rings: a guest flush, a store to its process's trap blob, runs the ring on that vCPU.
-    unsafe { krun_set_trap_handler(Some(mn_executor_trap), ptr::null_mut()) };
+    unsafe {
+        krun_set_trap_handler(
+            Some(mn_metal_host::executor::mn_executor_trap),
+            ptr::null_mut(),
+        )
+    };
 
     let mut e: *mut KrunError = ptr::null_mut();
-    let gpu = made(unsafe { krun_gpu_device_without_display(8usize << 30) }, &mut e, "gpu");
+    let gpu = made(
+        unsafe { krun_gpu_device_without_display(8usize << 30) },
+        &mut e,
+        "gpu",
+    );
     unsafe { krun_mmio_device_manager_add(devices, gpu as *mut KrunAttachDevice) };
 
     // The keyboard and mouse: virtio-input, fed by the game window, replayed by the guest's agent.
+    let Some((cfg, ev)) = input::init_backend(&cstring(&share)) else {
+        fail(1, "macneutron-vm: input backend failed");
+    };
     let mut e: *mut KrunError = ptr::null_mut();
-    let input = made(unsafe { mn_input_device(cstring(&share).as_ptr(), &mut e) }, &mut e, "input");
-    unsafe { krun_mmio_device_manager_add(devices, input as *mut KrunAttachDevice) };
+    let input_dev = made(
+        unsafe {
+            krun_input_device_new(
+                (&cfg as *const input::KrunInputConfig).cast(),
+                std::mem::size_of::<input::KrunInputConfig>(),
+                (&ev as *const input::KrunInputEventProvider).cast(),
+                std::mem::size_of::<input::KrunInputEventProvider>(),
+                &mut e,
+            )
+        },
+        &mut e,
+        "input",
+    );
+    unsafe { krun_mmio_device_manager_add(devices, input_dev as *mut KrunAttachDevice) };
 
     if timeout > 0 {
         // A guest that never powers off, or a keychain that waits on a dialog, must not hold the host and state.img's
@@ -1121,19 +1189,34 @@ fn main() {
     }
 
     if let Some(dir) = opts.get("--tpm").cloned() {
-        if unsafe { mn_tpm_start(cstring(&dir).as_ptr()) } != 0 {
+        if tpm::start(&cstring(&dir)) != 0 {
             fail(7, &format!("the TPM in {} did not start", dir));
         }
+        let b = tpm::backend();
         let mut e: *mut KrunError = ptr::null_mut();
-        let tpm = made(unsafe { mn_tpm_device(&mut e) }, &mut e, "TPM");
-        unsafe { krun_mmio_device_manager_add(devices, tpm as *mut KrunAttachDevice) };
+        let tpm_dev = made(
+            unsafe {
+                krun_tpm_device_new(
+                    (&b as *const tpm::KrunTpmBackend).cast(),
+                    std::mem::size_of::<tpm::KrunTpmBackend>(),
+                    &mut e,
+                )
+            },
+            &mut e,
+            "TPM",
+        );
+        unsafe { krun_mmio_device_manager_add(devices, tpm_dev as *mut KrunAttachDevice) };
     }
 
     // The guest reaches the host over vsock: its sound (MN_AUDIO_PORT) and, for a game, Steam (5101).
     let mut e: *mut KrunError = ptr::null_mut();
-    let vsock = made(unsafe { krun_vsock_device_new(3, 0, &mut e) }, &mut e, "vsock device");
+    let vsock = made(
+        unsafe { krun_vsock_device_new(3, 0, &mut e) },
+        &mut e,
+        "vsock device",
+    );
     let audio_sock = temp_dir() + &format!("mn-audio-{}.sock", unsafe { getpid() });
-    if unsafe { mn_audio_listen(cstring(&audio_sock).as_ptr()) } == 0 {
+    if audio::listen(&cstring(&audio_sock)) == 0 {
         unsafe { krun_vsock_device_add_unix_port(vsock, MN_AUDIO_PORT, kstr(&audio_sock), false) };
     } else {
         let msg = unsafe { CStr::from_ptr(strerror(errno())) };
@@ -1189,12 +1272,19 @@ fn main() {
     if unsafe { access(cstring(&format!("{}/gvproxy", exe_dir)).as_ptr(), X_OK) } == 0 {
         let sock = temp_dir() + &format!("mn-net-{}.sock", unsafe { getpid() });
         unsafe { unlink(cstring(&sock).as_ptr()) };
-        let script = "\"$0\" -listen-vfkit \"unixgram://$1\" -ssh-port -1 -log-file \"$1.log\" & g=$!\n\
+        let script =
+            "\"$0\" -listen-vfkit \"unixgram://$1\" -ssh-port -1 -log-file \"$1.log\" & g=$!\n\
              while kill -0 \"$2\" 2>/dev/null && kill -0 $g 2>/dev/null; do sleep 1; done\n\
              kill $g 2>/dev/null; rm -f \"$1\" \"$1.log\"\n";
         no_inherited_fds();
         let child = Command::new("/bin/sh")
-            .args(["-c", script, &format!("{}/gvproxy", exe_dir), &sock, &unsafe { getpid() }.to_string()])
+            .args([
+                "-c",
+                script,
+                &format!("{}/gvproxy", exe_dir),
+                &sock,
+                &unsafe { getpid() }.to_string(),
+            ])
             .spawn();
         let pid = match child {
             Ok(c) => c.id() as i32,
@@ -1266,7 +1356,7 @@ fn main() {
     start_memory_diagnostics();
 
     if let Some((wr, rd)) = gamepad_pipes {
-        if unsafe { mn_gamepad_init(wr.as_ptr(), rd.as_ptr(), 4) } == 0 {
+        if gamepad::init(&wr, &rd) == 0 {
             GAMEPAD_ACTIVE.store(true, Ordering::SeqCst);
         } else {
             eprintln!("macneutron-vm: gamepad bridge failed to initialize");
@@ -1289,11 +1379,9 @@ fn main() {
         .unwrap_or_else(|e| fail(1, &format!("krun-vmm thread: {}", e)));
 
     // The activity (AppKit shim) lasts as long as the VM, and the run loop keeps the main thread alive.
-    unsafe {
-        mn_register_wake_callback(send_host_clock, ptr::null_mut());
-        mn_register_focus_callback(on_focus_change, ptr::null_mut());
-        mn_run_appkit_main_loop();
-    }
+    appkit::register_wake_callback(Some(send_host_clock), ptr::null_mut());
+    appkit::register_focus_callback(Some(on_focus_change), ptr::null_mut());
+    appkit::run_appkit_main_loop();
     shutdown_gamepad();
 }
 

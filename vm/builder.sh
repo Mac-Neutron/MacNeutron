@@ -17,7 +17,8 @@ BUILDER_MAC=${BUILDER_MAC:-52:54:00:ea:c0:02}
 VMHOST=$ROOT/build/vm-work/vmhost
 BUILDER_HOME=${BUILDER_HOME:-/home/bench}
 . "$ROOT/wine-arm64/lib.sh"  # P_FLAGS_DEFAULT: the p profile's flags reach builder-side builds resolved
-SRC=$ROOT/vm/host/vmhost.swift
+W=${BUILD_DIR:-$ROOT/build}/vm-work
+SRC=$ROOT/vm/host/src/bin/vmhost.rs
 
 ip() {  # the lease macOS's DHCP server gave our MAC (written without leading zeros)
   mac=$(echo "$BUILDER_MAC" | sed -E 's/(^|:)0([0-9a-f])/\1\2/g')
@@ -29,7 +30,14 @@ sshx() { ssh -q -i "$BUILDER_KEY" -o StrictHostKeyChecking=no -o UserKnownHostsF
 case ${1:-} in
 start)
   if [ ! -x "$VMHOST" ] || [ "$SRC" -nt "$VMHOST" ]; then
-    swiftc -O -o "$VMHOST" "$SRC" "$ROOT/vm/host/host_ring.c" -import-objc-header "$ROOT/vm/host/host_ring.h"
+    if ! command -v cargo >/dev/null 2>&1; then
+      RUSTUP_PROXIES=$(dirname "$(readlink -f "$(command -v rustup)")")
+      [ -x "$RUSTUP_PROXIES/cargo" ] || { echo "no cargo beside rustup in $RUSTUP_PROXIES" >&2; exit 1; }
+      PATH="$RUSTUP_PROXIES:$PATH"
+    fi
+    mkdir -p "$(dirname "$VMHOST")"
+    cargo build --release --manifest-path "$ROOT/vm/host/Cargo.toml" --bin vmhost --target-dir "$W/cargo-target"
+    cp "$W/cargo-target/release/vmhost" "$VMHOST"
     codesign -s - -f --entitlements "$ROOT/vm/host/ent.plist" "$VMHOST"
   fi
   if [ -f "$BUILDER_DIR/vmhost.pid" ] && kill -0 "$(cat "$BUILDER_DIR/vmhost.pid")" 2>/dev/null; then

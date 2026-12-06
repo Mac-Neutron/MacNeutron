@@ -1,6 +1,6 @@
-// Hand-written FFI to libkrun's v2 C API (vm/libkrun/include/libkrun.h, libkrun_trap.h, libkrun_input.h,
-// libkrun_tpm.h), the host's C helpers (bridge.h: executor, winemetal loader, Direct3D dispatch, input.c, audio.c,
-// tpm.c), and the POSIX/System calls the Swift host used. No bindgen: the surface is small and fixed.
+// Hand-written FFI to libkrun's v2 C API (vm/libkrun/include/libkrun.h, libkrun_trap.h) and the POSIX/System
+// calls the host uses.
+// No bindgen: the surface is small and fixed.
 #![allow(non_camel_case_types, non_snake_case, dead_code)]
 
 use core::ffi::{c_char, c_int, c_uint, c_void};
@@ -19,6 +19,13 @@ pub struct KrunStr {
 pub struct KrunBytes {
     pub data: *const u8,
     pub len: usize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct KrunTermSize {
+    pub cols: u16,
+    pub rows: u16,
 }
 
 pub type KrunResult = u64;
@@ -63,99 +70,166 @@ pub type KrunTrapFn = unsafe extern "C" fn(ctx_id: u32, value: u64, opaque: *mut
 // ---- libkrun v2 functions (the ones macneutron-vm uses) ----
 
 extern "C" {
-    pub fn krun_init_log(target: c_int, level: u32, style: u32, options: u32, err_out: *mut *mut KrunError) -> KrunResult;
+    pub fn krun_init_log(
+        target: c_int,
+        level: u32,
+        style: u32,
+        options: u32,
+        err_out: *mut *mut KrunError,
+    ) -> KrunResult;
     pub fn krun_result_name_cstr(r: KrunResult) -> *const c_char;
     pub fn krun_error_result(handle: *mut KrunError) -> u64;
 
     pub fn krun_mmio_device_manager_new() -> *mut KrunMmioDeviceManager;
-    pub fn krun_mmio_device_manager_add(handle: *mut KrunMmioDeviceManager, device: *mut KrunAttachDevice);
+    pub fn krun_mmio_device_manager_add(
+        handle: *mut KrunMmioDeviceManager,
+        device: *mut KrunAttachDevice,
+    );
 
-    pub fn krun_block_device_new(id: KrunStr, disk_image_path: KrunStr, format: u32, err_out: *mut *mut KrunError) -> *mut KrunBlockDevice;
+    pub fn krun_block_device_new(
+        id: KrunStr,
+        disk_image_path: KrunStr,
+        format: u32,
+        err_out: *mut *mut KrunError,
+    ) -> *mut KrunBlockDevice;
     pub fn krun_block_device_set_read_only(handle: *mut KrunBlockDevice, read_only: bool);
 
-    pub fn krun_fs_device_new(tag: KrunStr, host_path: KrunStr, err_out: *mut *mut KrunError) -> *mut KrunFsDevice;
-    pub fn krun_fs_device_new_read_only(tag: KrunStr, host_path: KrunStr, err_out: *mut *mut KrunError) -> *mut KrunFsDevice;
-    pub fn krun_fs_device_new_simplified(tag: KrunStr, host_path: KrunStr, err_out: *mut *mut KrunError) -> *mut KrunFsDevice;
+    pub fn krun_fs_device_new(
+        tag: KrunStr,
+        host_path: KrunStr,
+        err_out: *mut *mut KrunError,
+    ) -> *mut KrunFsDevice;
+    pub fn krun_fs_device_new_read_only(
+        tag: KrunStr,
+        host_path: KrunStr,
+        err_out: *mut *mut KrunError,
+    ) -> *mut KrunFsDevice;
+    pub fn krun_fs_device_new_simplified(
+        tag: KrunStr,
+        host_path: KrunStr,
+        err_out: *mut *mut KrunError,
+    ) -> *mut KrunFsDevice;
 
     pub fn krun_console_device_builder() -> *mut KrunConsoleBuilder;
-    pub fn krun_console_builder_add_tty_port(handle: *mut KrunConsoleBuilder, name: KrunStr, tty_fd: c_int, result: *mut u32, err_out: *mut *mut KrunError) -> KrunResult;
-    pub fn krun_console_builder_add_inout_port(handle: *mut KrunConsoleBuilder, name: KrunStr, input_fd: c_int, output_fd: c_int, result: *mut u32, err_out: *mut *mut KrunError) -> KrunResult;
-    pub fn krun_console_builder_build(handle: *mut KrunConsoleBuilder, err_out: *mut *mut KrunError) -> *mut KrunConsoleDevice;
+    pub fn krun_console_builder_add_tty_port(
+        handle: *mut KrunConsoleBuilder,
+        name: KrunStr,
+        tty_fd: c_int,
+        result: *mut u32,
+        err_out: *mut *mut KrunError,
+    ) -> KrunResult;
+    pub fn krun_console_builder_add_inout_port(
+        handle: *mut KrunConsoleBuilder,
+        name: KrunStr,
+        input_fd: c_int,
+        output_fd: c_int,
+        term_size: *const KrunTermSize,
+        result: *mut u32,
+        err_out: *mut *mut KrunError,
+    ) -> KrunResult;
+    pub fn krun_console_builder_build(
+        handle: *mut KrunConsoleBuilder,
+        err_out: *mut *mut KrunError,
+    ) -> *mut KrunConsoleDevice;
 
     pub fn krun_rng_device_new(err_out: *mut *mut KrunError) -> *mut KrunRngDevice;
     pub fn krun_balloon_device_new(err_out: *mut *mut KrunError) -> *mut KrunBalloonDevice;
-    pub fn krun_balloon_device_set_free_page_reporting_mode(handle: *mut KrunBalloonDevice, mode: u32);
+    pub fn krun_balloon_device_set_free_page_reporting_mode(
+        handle: *mut KrunBalloonDevice,
+        mode: u32,
+    );
 
     pub fn krun_gpu_device_without_display(shm_size: usize) -> *mut KrunGpuDevice;
 
-    pub fn krun_vsock_device_new(cid: u64, tsi_features: u32, err_out: *mut *mut KrunError) -> *mut KrunVsockDevice;
-    pub fn krun_vsock_device_add_unix_port(handle: *mut KrunVsockDevice, port: u32, path: KrunStr, listen: bool);
+    pub fn krun_input_device_new(
+        config_backend: *const c_void,
+        config_backend_size: usize,
+        event_provider_backend: *const c_void,
+        event_provider_backend_size: usize,
+        err_out: *mut *mut KrunError,
+    ) -> *mut KrunInputDevice;
+    pub fn krun_tpm_device_new(
+        backend: *const c_void,
+        backend_size: usize,
+        err_out: *mut *mut KrunError,
+    ) -> *mut KrunTpmDevice;
 
-    pub fn krun_net_device_new_unixgram_path(id: KrunStr, path: KrunStr, mac: KrunBytes, features: u32, flags: u32, err_out: *mut *mut KrunError) -> *mut KrunNetDevice;
+    pub fn krun_vsock_device_new(
+        cid: u64,
+        tsi_features: u32,
+        err_out: *mut *mut KrunError,
+    ) -> *mut KrunVsockDevice;
+    pub fn krun_vsock_device_add_unix_port(
+        handle: *mut KrunVsockDevice,
+        port: u32,
+        path: KrunStr,
+        listen: bool,
+    );
 
-    pub fn krun_payload_load_external(kernel_path: KrunStr, format: u32, initrd_path: KrunStr, cmdline: KrunStr, err_out: *mut *mut KrunError) -> *mut KrunPayload;
+    pub fn krun_net_device_new_unixgram_path(
+        id: KrunStr,
+        path: KrunStr,
+        mac: KrunBytes,
+        features: u32,
+        flags: u32,
+        err_out: *mut *mut KrunError,
+    ) -> *mut KrunNetDevice;
+
+    pub fn krun_payload_load_external(
+        kernel_path: KrunStr,
+        format: u32,
+        initrd_path: KrunStr,
+        cmdline: KrunStr,
+        err_out: *mut *mut KrunError,
+    ) -> *mut KrunPayload;
 
     pub fn krun_vmm_builder_new() -> *mut KrunVmmBuilder;
-    pub fn krun_vmm_builder_vcpus(handle: *mut *mut KrunVmmBuilder, count: u8, err_out: *mut *mut KrunError) -> KrunResult;
-    pub fn krun_vmm_builder_ram_mib(handle: *mut *mut KrunVmmBuilder, mib: u32, err_out: *mut *mut KrunError) -> KrunResult;
+    pub fn krun_vmm_builder_vcpus(
+        handle: *mut *mut KrunVmmBuilder,
+        count: u8,
+        err_out: *mut *mut KrunError,
+    ) -> KrunResult;
+    pub fn krun_vmm_builder_ram_mib(
+        handle: *mut *mut KrunVmmBuilder,
+        mib: u32,
+        err_out: *mut *mut KrunError,
+    ) -> KrunResult;
     pub fn krun_vmm_builder_payload(handle: *mut *mut KrunVmmBuilder, payload: *mut KrunPayload);
-    pub fn krun_vmm_builder_devices(handle: *mut *mut KrunVmmBuilder, devices: *mut KrunDeviceManager);
-    pub fn krun_vmm_builder_build(handle: *mut *mut KrunVmmBuilder, err_out: *mut *mut KrunError) -> *mut KrunVmm;
+    pub fn krun_vmm_builder_devices(
+        handle: *mut *mut KrunVmmBuilder,
+        devices: *mut KrunDeviceManager,
+    );
+    pub fn krun_vmm_builder_build(
+        handle: *mut *mut KrunVmmBuilder,
+        err_out: *mut *mut KrunError,
+    ) -> *mut KrunVmm;
     pub fn krun_vmm_run(handle: *mut KrunVmm);
 
     pub fn krun_set_trap_handler(fn_: Option<KrunTrapFn>, opaque: *mut c_void) -> i32;
 }
 
-// ---- host C helpers (bridge.h and its headers) ----
-
-extern "C" {
-    // vm/metal/host/executor.h
-    pub fn mn_executor_start(handler: Option<mn_op_fn>, hooks: *const MnExecutorHooks);
-    pub fn mn_executor_trap(ctx_id: u32, ring_blob: u64, opaque: *mut c_void);
-    pub fn mn_testops(ctx_id: u32, ring_state: *mut c_void, op: u32, p: *const c_void, len: u32, reply: *mut c_void, cap: u32, reply_len: *mut u32) -> i32;
-
-    // vm/metal/wm/host/loader.h, dispatch.h: extern const struct mn_executor_hooks.
-    pub static mn_wm_hooks: MnExecutorHooks;
-    pub fn mn_wm_load(dir: *const c_char) -> c_int;
-
-    // vm/d3d/host/dispatch.h
-    pub static mn_vm_hooks: MnExecutorHooks;
-    pub fn mn_vm_dispatch(ctx_id: u32, ring_state: *mut c_void, op: u32, p: *const c_void, len: u32, reply: *mut c_void, cap: u32, reply_len: *mut u32) -> i32;
-    pub fn mn_vm_dispatch_test(ctx_id: u32, ring_state: *mut c_void, op: u32, p: *const c_void, len: u32, reply: *mut c_void, cap: u32, reply_len: *mut u32) -> i32;
-    pub fn mn_d3d_set_dir(dir: *const c_char);
-    pub fn mn_d3d_set_trace(path: *const c_char);
-
-    // vm/host/input.h, audio.h, gamepad.h, tpm.h
-    pub fn mn_input_device(share: *const c_char, err: *mut *mut KrunError) -> *mut KrunInputDevice;
-    pub fn mn_audio_listen(path: *const c_char) -> c_int;
-    pub fn mn_audio_set_focus_active(active: c_int);
-    pub fn mn_gamepad_init(wr_fds: *const c_int, rd_fds: *const c_int, nslots: c_int) -> c_int;
-    pub fn mn_gamepad_shutdown();
-    pub fn mn_gamepad_set_paused(paused: c_int);
-    pub fn mn_tpm_start(dir: *const c_char) -> c_int;
-    pub fn mn_tpm_device(err: *mut *mut KrunError) -> *mut KrunTpmDevice;
-}
-
-// mn_op_fn: int32_t (*)(uint32_t, void*, uint32_t, const void*, uint32_t, void*, uint32_t, uint32_t*).
-pub type mn_op_fn = unsafe extern "C" fn(u32, *mut c_void, u32, *const c_void, u32, *mut c_void, u32, *mut u32) -> i32;
-
-#[repr(C)]
-pub struct MnExecutorHooks {
-    pub progress: Option<unsafe extern "C" fn(u32, *mut c_void)>,
-    pub context_end: Option<unsafe extern "C" fn(u32)>,
-    pub ring_end: Option<unsafe extern "C" fn(u32, *mut c_void)>,
-}
-
 // ---- POSIX / libSystem ----
 
 extern "C" {
-    pub fn sysctlbyname(name: *const c_char, oldp: *mut c_void, oldlenp: *mut usize, newp: *mut c_void, newlen: usize) -> c_int;
+    pub fn sysctlbyname(
+        name: *const c_char,
+        oldp: *mut c_void,
+        oldlenp: *mut usize,
+        newp: *mut c_void,
+        newlen: usize,
+    ) -> c_int;
     pub fn open(path: *const c_char, oflag: c_int, ...) -> c_int;
     pub fn pread(fd: c_int, buf: *mut c_void, count: usize, offset: i64) -> isize;
     pub fn ftruncate(fd: c_int, length: i64) -> c_int;
     pub fn access(path: *const c_char, mode: c_int) -> c_int;
     pub fn unlink(path: *const c_char) -> c_int;
-    pub fn openpty(amaster: *mut c_int, aslave: *mut c_int, name: *mut c_char, termp: *mut c_void, winp: *mut c_void) -> c_int;
+    pub fn openpty(
+        amaster: *mut c_int,
+        aslave: *mut c_int,
+        name: *mut c_char,
+        termp: *mut c_void,
+        winp: *mut c_void,
+    ) -> c_int;
     pub fn read(fd: c_int, buf: *mut c_void, count: usize) -> isize;
     pub fn write(fd: c_int, buf: *const c_void, count: usize) -> isize;
     pub fn close(fd: c_int) -> c_int;
@@ -319,24 +393,3 @@ pub const NOTE_EXIT: u32 = 0x8000_0000;
 pub const NOTE_EXIT_DETAIL: u32 = 0x0200_0000;
 pub const NOTE_EXIT_MEMORY: u32 = 0x0002_0000;
 pub const RUSAGE_INFO_V4: c_int = 4;
-
-// ---- AppKit / Metal shim (appkit_shim.m, metal_cache.m) ----
-extern "C" {
-    pub fn mn_begin_activity();
-    pub fn mn_run_appkit_main_loop();
-    pub fn mn_register_wake_callback(cb: extern "C" fn(*mut c_void), ctx: *mut c_void);
-    pub fn mn_register_focus_callback(cb: extern "C" fn(c_int, *mut c_void), ctx: *mut c_void);
-    pub fn mn_prepare_metal_shader_cache();
-    pub fn mn_gpu_is_paravirtual() -> bool;
-    pub fn mn_metal_memory_info(
-        name_buf: *mut c_char,
-        name_len: usize,
-        allocated_out: *mut u64,
-        recommended_out: *mut u64,
-    ) -> bool;
-    pub fn mn_task_memory_info(
-        footprint_out: *mut u64,
-        rss_out: *mut u64,
-        compressed_out: *mut u64,
-    ) -> bool;
-}

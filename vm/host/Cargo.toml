@@ -1,14 +1,32 @@
 [package]
 name = "macneutron-vm"
-version = "0.1.0"
-edition = "2021"
-publish = false
-license = "MIT"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+name = "macneutron_vm"
+path = "src/lib.rs"
 
 [[bin]]
 name = "macneutron-vm"
 path = "src/main.rs"
+test = false
 
-# No dependencies: libkrun v2 and the C helpers are reached through hand-written FFI (ffi.rs), and the
-# AppKit main run loop through the tiny appkit_shim.m compiled beside this crate by build.sh.
+[[bin]]
+name = "vmhost"
+path = "src/bin/vmhost.rs"
+
 [dependencies]
+libc.workspace = true
+objc2.workspace = true
+objc2-foundation = "0.3.2"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "std", "block2", "objc2-core-foundation",
+    "NSApplication", "NSRunningApplication", "NSWindow", "NSWorkspace",
+] }
+block2 = "0.6.2"
+dispatch2.workspace = true
+mn-metal-host = { path = "../metal/host" }
+mn-d3d-host = { path = "../d3d/host" }

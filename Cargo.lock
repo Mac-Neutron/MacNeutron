@@ -163,7 +163,6 @@ dependencies = [
  "plist",
  "serde",
  "serde_json",
- "thiserror",
  "zstd-sys",
 ]
 
@@ -180,12 +179,74 @@ dependencies = [
 [[package]]
 name = "macneutron-vm"
 version = "0.1.0"
+dependencies = [
+ "block2",
+ "dispatch2",
+ "libc",
+ "mn-d3d-host",
+ "mn-metal-host",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+]
 
 [[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+
+[[package]]
+name = "mn-d3d-host"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "mn-metal-host",
+]
+
+[[package]]
+name = "mn-metal-host"
+version = "0.1.0"
+dependencies = [
+ "block2",
+ "dispatch2",
+ "libc",
+ "objc2",
+]
+
+[[package]]
+name = "mn-metal-ntdll"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "mn-metal-winemac"
+version = "0.1.0"
+dependencies = [
+ "block2",
+ "dispatch2",
+ "libc",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-core-foundation",
+ "objc2-foundation",
+]
+
+[[package]]
+name = "mn-steam-host"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "mn-steam-ntdll"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "num-conv"
@@ -222,7 +283,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2a180dd8642fa45cdb7dd721cd4c11b1cadd4929ce112ebd8b9f5803cc79d536"
 dependencies = [
  "bitflags",
+ "block2",
  "dispatch2",
+ "libc",
  "objc2",
 ]
 
@@ -385,26 +448,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
-]
-
-[[package]]
-name = "thiserror"
-version = "2.0.21"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e"
-dependencies = [
- "thiserror-impl",
-]
-
-[[package]]
-name = "thiserror-impl"
-version = "2.0.21"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn",
 ]
 
 [[package]]

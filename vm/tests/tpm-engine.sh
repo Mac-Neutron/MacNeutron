@@ -1,16 +1,34 @@
 #!/bin/sh
-# The VM host's TPM engine (vm/host/tpm.c, libtpms) and its sealed state, without a VM (vm/host/tpm-test.c).
-# tpm.c is built with its keychain read swapped for the test's, which can say no.
+# The VM host's Rust TPM engine (vm/host/src/tpm.rs, libtpms) and its sealed state, without a VM.
 set -eu
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-W=${BUILD_DIR:-$ROOT/build}/vm-work
-OUT=$W/obj
+BUILD_DIR=${BUILD_DIR:-$ROOT/build}
+W=$BUILD_DIR/vm-work
 SSL=${OPENSSL:-$(brew --prefix openssl@3)}
-mkdir -p "$OUT"
+export BUILD_DIR
+export OPENSSL=$SSL
+
 cmp -s "$ROOT/vm/libtpms/PIN" "$W/libtpms/PIN" || "$ROOT/vm/libtpms/build.sh"
-clang -O2 -std=gnu2x -Wall -Wextra -c -DSecItemCopyMatching=keychain_copy -I"$W/libkrun/include" -I"$W/libtpms/include" \
-  -I"$SSL/include" -o "$OUT/tpm-test-tpm.o" "$ROOT/vm/host/tpm.c"
-clang -O2 -std=gnu2x -Wall -Wextra -o "$OUT/tpm-test" "$ROOT/vm/host/tpm-test.c" "$OUT/tpm-test-tpm.o" \
-  -I"$W/libkrun/include" -I"$W/libtpms/include" -I"$SSL/include" "$W/libtpms/libtpms.a" "$SSL/lib/libcrypto.a" \
-  "$W/libkrun/libkrun.1.dylib" -Wl,-rpath,"$W/libkrun" -framework Security -framework CoreFoundation
-"$OUT/tpm-test"
+
+if ! xcrun --find clang >/dev/null 2>&1; then
+  if [ -d /Applications/Xcode.app/Contents/Developer ]; then
+    export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+  elif [ -d /Library/Developer/CommandLineTools ]; then
+    export DEVELOPER_DIR=/Library/Developer/CommandLineTools
+  fi
+fi
+if ! command -v cargo >/dev/null 2>&1; then
+  if [ -x /opt/homebrew/opt/rustup/bin/cargo ]; then
+    PATH="/opt/homebrew/opt/rustup/bin:$PATH"
+  elif command -v rustup >/dev/null 2>&1; then
+    RUSTUP_PROXIES=$(dirname "$(readlink -f "$(command -v rustup)")")
+    [ -x "$RUSTUP_PROXIES/cargo" ] && PATH="$RUSTUP_PROXIES:$PATH"
+  elif [ -x "$HOME/.cargo/bin/cargo" ]; then
+    PATH="$HOME/.cargo/bin:$PATH"
+  elif [ -x "$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin/cargo" ]; then
+    PATH="$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH"
+  fi
+fi
+
+cd "$ROOT"
+cargo test --offline -p macneutron-vm --lib tpm::
