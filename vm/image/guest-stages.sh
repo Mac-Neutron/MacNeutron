@@ -30,7 +30,7 @@ for stage in ${*:-wine forwarder dxmt d3d fonts fex}; do
         echo '$(stamp wine)' > wine-stage/opt/mn-wine/.mn-source" ;;
     forwarder)  # lsteamclient's Unix half for the guest (vm/steam-forward/build-guest.sh), on that Wine build and its
       # 32-bit one (old WoW64)
-      make -s -C "$ROOT/vm/steam-forward" OUT="$W/steam-forward" "$W/steam-forward/descriptors.c"
+      make -s -C "$ROOT/vm/steam-forward" OUT="$W/steam-forward" "$W/steam-forward/descriptors.c" guest-libs
       $B sync "$ROOT/vm/steam-forward" mn-steam-forward > /dev/null
       $B sync "$W/steam-forward" mn-steam-gen > /dev/null
       $B sync "$S/lsteamclient/lsteamclient" mn-lsc > /dev/null

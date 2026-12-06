@@ -240,6 +240,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "mn-steam-guest"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "mn-steam-host"
 version = "0.1.0"
 dependencies = [

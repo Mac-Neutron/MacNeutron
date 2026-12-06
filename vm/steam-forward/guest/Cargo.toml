@@ -1,0 +1,18 @@
+[package]
+name = "mn-steam-guest"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+name = "mn_steam_guest"
+crate-type = ["rlib", "staticlib"]
+
+[features]
+default = []
+client = []
+wine = ["client"]
+
+[dependencies]
+libc.workspace = true

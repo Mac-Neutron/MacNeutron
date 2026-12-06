@@ -4,6 +4,7 @@ members = [
     "vm/host",
     "vm/steam-forward/ntdll",
     "vm/steam-forward/host",
+    "vm/steam-forward/guest",
     "vm/metal/ntdll",
     "vm/metal/winemac",
     "vm/metal/host",

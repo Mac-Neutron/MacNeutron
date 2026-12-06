@@ -8,9 +8,9 @@ export PATH := $(PATH):$(RUSTUP_PROXIES)
 endif
 CARGO ?= $(or $(shell command -v cargo),$(RUSTUP_PROXIES)/cargo)
 
-$(OUT)/marshal-test: tests/marshal-test.c marshal.c marshal.h wire.h
+$(OUT)/marshal-test: tests/marshal-test.c $(OUT)/libmn_steam_guest_marshal.a marshal.h wire.h
 	mkdir -p $(OUT)
-	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/marshal-test.c marshal.c
+	$(CC) $(CFLAGS) -fsanitize=address,undefined -o $@ tests/marshal-test.c $(OUT)/libmn_steam_guest_marshal.a
 
 marshal-test: $(OUT)/marshal-test
 	$(OUT)/marshal-test
@@ -23,7 +23,56 @@ MAC_UNIXLIB ?= $(or $(BUILD_DIR),../../build)/wine-arm64/wine.app/Contents/Resou
 LSCFLAGS = -DWINE_UNIX_LIB -I. -I$(LSC) -I$(WINEINC) -Wno-unused-parameter -Wno-sign-compare -Wno-pragma-pack -Wno-macro-redefined
 
 $(OUT)/descriptors.c: gen.py $(LSC)/unixlib_generated.h $(LSC)/unixlib.h
+	mkdir -p $(OUT)
 	python3 -I gen.py $(LSC) $(OUT)
+
+$(OUT)/guest_table.c: $(OUT)/descriptors.c
+
+GUEST_SRCS := guest/Cargo.toml $(wildcard guest/src/*.rs)
+CARGO_TARGET_ROOT := $(abspath $(OUT)/..)
+LINUX_RUSTFLAGS := -C relocation-model=pic --remap-path-prefix=$(abspath ../..)=. --remap-path-prefix=$(HOME)=~
+
+$(OUT)/libmn_steam_guest_marshal.a: $(GUEST_SRCS) ../../Cargo.toml ../../Cargo.lock
+	mkdir -p $(OUT)
+	$(CARGO) build --offline --locked --release --manifest-path ../../Cargo.toml --target-dir $(CARGO_TARGET_ROOT)/cargo-target-steam-guest-marshal -p mn-steam-guest
+	cp $(CARGO_TARGET_ROOT)/cargo-target-steam-guest-marshal/release/libmn_steam_guest.a $@
+
+$(OUT)/libmn_steam_guest_client.a: $(GUEST_SRCS) ../../Cargo.toml ../../Cargo.lock
+	mkdir -p $(OUT)
+	$(CARGO) build --offline --locked --release --manifest-path ../../Cargo.toml --target-dir $(CARGO_TARGET_ROOT)/cargo-target-steam-guest-client -p mn-steam-guest --features client
+	cp $(CARGO_TARGET_ROOT)/cargo-target-steam-guest-client/release/libmn_steam_guest.a $@
+
+$(OUT)/linux-libs/x86_64/libmn_steam_guest_marshal.a: $(GUEST_SRCS) ../../Cargo.toml ../../Cargo.lock
+	mkdir -p $(@D)
+	RUSTFLAGS="$(LINUX_RUSTFLAGS)" $(CARGO) build --offline --locked --release --manifest-path ../../Cargo.toml --target x86_64-unknown-linux-gnu --target-dir $(CARGO_TARGET_ROOT)/cargo-target-steam-guest-linux-marshal -p mn-steam-guest
+	cp $(CARGO_TARGET_ROOT)/cargo-target-steam-guest-linux-marshal/x86_64-unknown-linux-gnu/release/libmn_steam_guest.a $@
+
+$(OUT)/linux-libs/x86_64/libmn_steam_guest_client.a: $(GUEST_SRCS) ../../Cargo.toml ../../Cargo.lock
+	mkdir -p $(@D)
+	RUSTFLAGS="$(LINUX_RUSTFLAGS)" $(CARGO) build --offline --locked --release --manifest-path ../../Cargo.toml --target x86_64-unknown-linux-gnu --target-dir $(CARGO_TARGET_ROOT)/cargo-target-steam-guest-linux-client -p mn-steam-guest --features client
+	cp $(CARGO_TARGET_ROOT)/cargo-target-steam-guest-linux-client/x86_64-unknown-linux-gnu/release/libmn_steam_guest.a $@
+
+$(OUT)/linux-libs/x86_64/libmn_steam_guest_wine.a: $(GUEST_SRCS) ../../Cargo.toml ../../Cargo.lock
+	mkdir -p $(@D)
+	RUSTFLAGS="$(LINUX_RUSTFLAGS)" $(CARGO) build --offline --locked --release --manifest-path ../../Cargo.toml --target x86_64-unknown-linux-gnu --target-dir $(CARGO_TARGET_ROOT)/cargo-target-steam-guest-linux-wine -p mn-steam-guest --features wine
+	cp $(CARGO_TARGET_ROOT)/cargo-target-steam-guest-linux-wine/x86_64-unknown-linux-gnu/release/libmn_steam_guest.a $@
+
+$(OUT)/linux-libs/i686/libmn_steam_guest_marshal.a: $(GUEST_SRCS) ../../Cargo.toml ../../Cargo.lock
+	mkdir -p $(@D)
+	RUSTFLAGS="$(LINUX_RUSTFLAGS)" $(CARGO) build --offline --locked --release --manifest-path ../../Cargo.toml --target i686-unknown-linux-gnu --target-dir $(CARGO_TARGET_ROOT)/cargo-target-steam-guest-linux-marshal -p mn-steam-guest
+	cp $(CARGO_TARGET_ROOT)/cargo-target-steam-guest-linux-marshal/i686-unknown-linux-gnu/release/libmn_steam_guest.a $@
+
+$(OUT)/linux-libs/i686/libmn_steam_guest_wine.a: $(GUEST_SRCS) ../../Cargo.toml ../../Cargo.lock
+	mkdir -p $(@D)
+	RUSTFLAGS="$(LINUX_RUSTFLAGS)" $(CARGO) build --offline --locked --release --manifest-path ../../Cargo.toml --target i686-unknown-linux-gnu --target-dir $(CARGO_TARGET_ROOT)/cargo-target-steam-guest-linux-wine -p mn-steam-guest --features wine
+	cp $(CARGO_TARGET_ROOT)/cargo-target-steam-guest-linux-wine/i686-unknown-linux-gnu/release/libmn_steam_guest.a $@
+
+guest-libs: $(OUT)/linux-libs/x86_64/libmn_steam_guest_marshal.a \
+            $(OUT)/linux-libs/x86_64/libmn_steam_guest_client.a \
+            $(OUT)/linux-libs/x86_64/libmn_steam_guest_wine.a \
+            $(OUT)/linux-libs/i686/libmn_steam_guest_marshal.a \
+            $(OUT)/linux-libs/i686/libmn_steam_guest_wine.a
+.PHONY: guest-libs
 
 $(OUT)/descriptors.o: $(OUT)/descriptors.c marshal.h
 	$(CC) $(CFLAGS) $(LSCFLAGS) -c -o $@ $<
@@ -45,8 +94,8 @@ $(OUT)/host/mn-steam-host: host/Cargo.toml host/src/main.rs host/src/lib.rs $(OU
 	touch host/src/main.rs
 	$(CARGO) rustc --offline --release --manifest-path ../../Cargo.toml --target-dir $(OUT)/cargo-target -p mn-steam-host --bin mn-steam-host -- -Clink-arg=$(abspath $(OUT)/descriptors.o) -Clink-arg=$(abspath $(OUT)/host/ntdll.so) -Clink-arg=-Wl,-rpath,@executable_path
 	cp $(OUT)/cargo-target/release/mn-steam-host $@
-$(OUT)/host-client: tests/host-client.c tests/script.c client.c marshal.c $(OUT)/descriptors.c
-	$(CC) $(CFLAGS) $(LSCFLAGS) -o $@ tests/host-client.c tests/script.c client.c marshal.c $(OUT)/descriptors.c
+$(OUT)/host-client: tests/host-client.c tests/script.c $(OUT)/descriptors.c $(OUT)/libmn_steam_guest_client.a
+	$(CC) $(CFLAGS) $(LSCFLAGS) -o $@ tests/host-client.c tests/script.c $(OUT)/descriptors.c $(OUT)/libmn_steam_guest_client.a
 
 # The host as macneutron-vm runs it: a bundle (Contents/MacOS: the binary, its ntdll.so stand-in, the Mac Unix half)
 # with the cross-architecture entitlement and MacNeutron's provisioning profile, which the kernel needs before it maps
@@ -81,8 +130,8 @@ $(HOST_APP): $(OUT)/host/mn-steam-host $(OUT)/host/ntdll.so $(OUT)/host/lsteamcl
 
 host: $(HOST_APP) $(OUT)/host-client
 .PHONY: host
-$(OUT)/offline-test: tests/offline-test.c client.c marshal.c $(OUT)/descriptors.c $(OUT)/guest_table.c
-	$(CC) $(CFLAGS) $(LSCFLAGS) -o $@ tests/offline-test.c client.c marshal.c $(OUT)/descriptors.c $(OUT)/guest_table.c
+$(OUT)/offline-test: tests/offline-test.c $(OUT)/descriptors.c $(OUT)/guest_table.c $(OUT)/libmn_steam_guest_client.a
+	$(CC) $(CFLAGS) $(LSCFLAGS) -o $@ tests/offline-test.c $(OUT)/descriptors.c $(OUT)/guest_table.c $(OUT)/libmn_steam_guest_client.a
 offline-test: $(OUT)/offline-test
 	$(OUT)/offline-test
 .PHONY: offline-test
