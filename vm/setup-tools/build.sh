@@ -40,11 +40,12 @@ CONFIG
 sources="config.c io.c cache.c super.c inode.c xattr.c exclude.c namei.c data.c compress.c compressor.c zmap.c
   decompress.c compress_hints.c sha256.c blobchunk.c dir.c fragments.c dedupe.c uuid_unparse.c uuid.c tar.c
   block_list.c rebuild.c diskbuf.c bitops.c dedupe_ext.c vmdk.c metabox.c global.c importer.c base64.c manifest.c
-  compressor_lz4.c compressor_lz4hc.c kite_deflate.c compressor_deflate.c xxhash.c workqueue.c gzran.c"
+  deltas/dm_persistent.c compressor_lz4.c compressor_lz4hc.c kite_deflate.c compressor_deflate.c xxhash.c workqueue.c gzran.c"
 objs=
 for f in $sources; do
-  clang -O2 -w -DHAVE_CONFIG_H -I"$OUT/obj" -I"$E/include" -I"$SRC/lz4/lib" -c -o "$OUT/obj/$f.o" "$E/lib/$f"
-  objs="$objs $OUT/obj/$f.o"
+  obj="$OUT/obj/$(printf '%s' "$f" | tr / _).o"
+  clang -O2 -w -DHAVE_CONFIG_H -I"$OUT/obj" -I"$E/include" -I"$E/lib" -I"$SRC/lz4/lib" -c -o "$obj" "$E/lib/$f"
+  objs="$objs $obj"
 done
 for f in lz4.c lz4hc.c; do
   clang -O2 -w -c -o "$OUT/obj/lz4-$f.o" "$SRC/lz4/lib/$f"

@@ -12,8 +12,18 @@ if [ $# -ge 7 ] && [ "$1 $2 $3 $4 $6" = "-sdk macosx metal -o -c" ]; then
     -Xclang "$(basename "$in")" -o "$out" -c - "$@"
   exec < "$in"
 fi
-if [ $# -ge 3 ] && [ "$1 $2 $3" = "-sdk macosx metal" ] &&
-   /usr/bin/xcrun --toolchain metal -f metal >/dev/null 2>&1; then
-  set -- --toolchain metal "$@"
+if [ $# -ge 3 ] && { [ "$1 $2 $3" = "-sdk macosx metal" ] || [ "$1 $2 $3" = "-sdk macosx metallib" ]; }; then
+  tc=
+  for p in /private/var/run/com.apple.security.cryptexd/mnt/com.apple.MobileAsset.MetalToolchain-*/Metal.xctoolchain/ToolchainInfo.plist; do
+    [ -r "$p" ] || continue
+    tc=$(/usr/bin/plutil -extract Identifier raw "$p" 2>/dev/null) || tc=
+    [ -n "$tc" ] && break
+  done
+  if [ -n "$tc" ]; then
+    set -- --toolchain "$tc" "$@"
+  elif ! /usr/bin/xcrun -sdk macosx metal --version >/dev/null 2>&1; then
+    tc=$(/usr/bin/xcodebuild -showComponent MetalToolchain 2>/dev/null | /usr/bin/awk -F': ' '/^Toolchain Identifier:/ {print $2; exit}')
+    [ -n "$tc" ] && set -- --toolchain "$tc" "$@"
+  fi
 fi
 exec /usr/bin/xcrun "$@"
