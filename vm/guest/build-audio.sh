@@ -1,15 +1,32 @@
 #!/bin/sh
 # Builds the guest's sound in the builder (vm/builder.sh), x86-64 against the FEX RootFS's libasound in the
-# builder's sysroot, as vm/wine/build.sh builds Wine: ALSA's mn plugin (alsa-mn.c) into the VM share's bin/lib64/,
-# and for i686 (old WoW64's 32-bit Unix side) into bin/lib/, where /etc/asound.conf loads it by the process's width
-# ($LIB) as the default device; the x86-64 one in bin/ too (an image whose asound.conf predates the widths); and the
-# tests' alsa-play, alsa-cap, waveout and wavein (both widths, tests/audio.sh).
+# builder's sysroot, as vm/wine/build.sh builds Wine: ALSA's mn plugin (mn-guest's alsa feature) into the VM share's
+# bin/lib64/, and for i686 (old WoW64's 32-bit Unix side) into bin/lib/, where /etc/asound.conf loads it by the
+# process's width ($LIB) as the default device; the x86-64 one in bin/ too (an image whose asound.conf predates the
+# widths); and the tests' alsa-play, alsa-cap, waveout and wavein (both widths, tests/audio.sh).
 set -eu
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 B="$ROOT/vm/builder.sh"
-OUT=${BUILD_DIR:-$ROOT/build}/vm-work/share/bin
-mkdir -p "$OUT/lib64" "$OUT/lib"
+W=${BUILD_DIR:-$ROOT/build}/vm-work
+OUT=$W/share/bin
+LIBS=$W/guest-libs
+CARGO_TARGET=$W/cargo-target-guest
+CARGO=$(command -v cargo || true)
+if [ -z "$CARGO" ] && r=$(command -v rustup 2>/dev/null); then
+  CARGO="$(dirname "$(readlink -f "$r")")/cargo"
+fi
+[ -n "$CARGO" ] || { echo "cargo not found" >&2; exit 1; }
+mkdir -p "$OUT/lib64" "$OUT/lib" "$LIBS"
+build_rust() {  # <target> <output-name>
+  RUSTFLAGS="-C relocation-model=pic --remap-path-prefix=$ROOT=. --remap-path-prefix=$HOME=~" \
+    "$CARGO" build --offline --locked --release --manifest-path "$ROOT/Cargo.toml" \
+    --target "$1" --target-dir "$CARGO_TARGET" -p mn-guest --no-default-features --features alsa
+  cp "$CARGO_TARGET/$1/release/libmn_guest.a" "$LIBS/$2"
+}
+build_rust x86_64-unknown-linux-gnu libmn_guest_alsa_x86_64.a
+build_rust i686-unknown-linux-gnu libmn_guest_alsa_i686.a
 "$B" sync "$ROOT/vm/guest" mn-guest
+"$B" sync "$LIBS" mn-guest-libs
 CC="clang --target=x86_64-redhat-linux --sysroot=/var/cache/mn-sysroot-x86_64 -fuse-ld=lld -O2 -Wall -Wextra"
 CC32="sh ~/mn-sysroot/cc-i686.sh -O2 -Wall -Wextra"
 "$B" sync "$ROOT/vm/sysroot" mn-sysroot > /dev/null
@@ -20,8 +37,10 @@ build() {
   mv "$OUT/$out.tmp" "$OUT/$out"
 }
 # PIC: ALSA's plugin macros, dynamic build
-build lib64/libasound_module_pcm_mn.so "$CC" -shared -fPIC -DPIC alsa-mn.c -lasound
-build lib/libasound_module_pcm_mn.so "$CC32" -shared -fPIC -DPIC alsa-mn.c -lasound
+build lib64/libasound_module_pcm_mn.so "$CC" -shared -fPIC ../mn-guest-libs/libmn_guest_alsa_x86_64.a \
+  -Wl,-u,_snd_pcm_mn_open -Wl,-u,__snd_pcm_mn_open_dlsym_pcm_001 -lasound -lpthread -ldl -lm
+build lib/libasound_module_pcm_mn.so "$CC32" -shared -fPIC ../mn-guest-libs/libmn_guest_alsa_i686.a \
+  -Wl,-u,_snd_pcm_mn_open -Wl,-u,__snd_pcm_mn_open_dlsym_pcm_001 -lasound -lpthread -ldl -lm
 cp "$OUT/lib64/libasound_module_pcm_mn.so" "$OUT/libasound_module_pcm_mn.so"
 build alsa-play "$CC" alsa-play.c -lasound
 build alsa-play32 "$CC32" alsa-play.c -lasound

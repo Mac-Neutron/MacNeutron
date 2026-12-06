@@ -1,0 +1,19 @@
+[package]
+name = "mn-image-tools"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+name = "mn_image_tools"
+crate-type = ["rlib", "staticlib"]
+
+[features]
+default = []
+clock-sync = []
+pad = []
+tso-litmus = []
+
+[dependencies]
+libc.workspace = true

@@ -2,6 +2,8 @@
 resolver = "2"
 members = [
     "vm/host",
+    "vm/image",
+    "vm/guest",
     "vm/steam-forward/ntdll",
     "vm/steam-forward/host",
     "vm/steam-forward/guest",

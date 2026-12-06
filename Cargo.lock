@@ -211,6 +211,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "mn-guest"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "mn-image-tools"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "mn-metal-guest"
 version = "0.1.0"
 dependencies = [

@@ -36,6 +36,8 @@ DXMT_GUEST=${DXMT_GUEST:-$HOME/mn-dxmt-guest}
 D3D_GUEST=${D3D_GUEST:-$HOME/mn-d3d-guest}
 # Proton's Windows-named fonts (guest-stages.sh fonts), in /opt/mn-wine/share/fonts.
 FONTS=${FONTS:-$HOME/mn-fonts-out}
+# Staticlibs for tso-litmus, mn-clock-sync, mn-pad (synced by vm/image/build-tools.sh).
+IMAGE_LIBS=${IMAGE_LIBS:-$HOME/mn-image-libs}
 # The empty state disk each game's starts from (run-guest.sh); `build.sh wine` makes it too.
 state_template() {
   [ -e "$OUT/state-template.img" ] && return 0
@@ -185,9 +187,12 @@ sudo chown -R root:root "$WORK/root/etc/fstab" "$WORK/root/etc/asound.conf" "$WO
 # read-only).
 sudo mkdir -p "$WORK/root/usr/share/fex-emu/RootFS/fedora" "$WORK/root/mnt/share" "$WORK/root/mnt/games" "$WORK/root/opt/mn-wine" \
   "$WORK/root/Users" "$WORK/root/Volumes"
-sudo gcc -O2 -pthread -o "$WORK/root/usr/libexec/tso-litmus" "$HERE/tso-litmus.c"
-sudo gcc -O2 -Wall -Wextra -o "$WORK/root/usr/libexec/mn-clock-sync" "$HERE/mn-clock-sync.c"
-sudo gcc -O2 -Wall -Wextra -Werror -std=c11 -o "$WORK/root/usr/libexec/mn-pad" "$HERE/mn-pad.c"
+for a in libmn_tso_litmus_aarch64.a libmn_clock_sync_aarch64.a libmn_pad_aarch64.a; do
+  [ -f "$IMAGE_LIBS/$a" ] || { echo "missing $IMAGE_LIBS/$a: run vm/image/build-tools.sh first" >&2; exit 1; }
+done
+sudo gcc -O2 -Wl,-u,main -o "$WORK/root/usr/libexec/tso-litmus" "$IMAGE_LIBS/libmn_tso_litmus_aarch64.a" -lpthread -ldl -lm
+sudo gcc -O2 -Wl,-u,main -o "$WORK/root/usr/libexec/mn-clock-sync" "$IMAGE_LIBS/libmn_clock_sync_aarch64.a" -lpthread -ldl -lm
+sudo gcc -O2 -Wl,-u,main -o "$WORK/root/usr/libexec/mn-pad" "$IMAGE_LIBS/libmn_pad_aarch64.a" -lpthread -ldl -lm
 "$WORK/root/usr/libexec/mn-pad" --selftest
 sudo systemctl --root="$WORK/root" enable mn-runner.service mn-tso-check.service mn-net.service
 sudo systemd-sysusers --root="$WORK/root"  # our mn user (rootfs/usr/lib/sysusers.d) in the image's passwd

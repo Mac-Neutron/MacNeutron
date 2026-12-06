@@ -1,0 +1,18 @@
+[package]
+name = "mn-guest"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+name = "mn_guest"
+crate-type = ["rlib", "staticlib"]
+
+[features]
+default = []
+input = []
+alsa = []
+
+[dependencies]
+libc.workspace = true
