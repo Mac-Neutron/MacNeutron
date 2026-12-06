@@ -53,14 +53,18 @@ pub fn real_path(path: &Path) -> Option<String> {
     if resolved.is_null() {
         return None;
     }
-    let text = unsafe { CStr::from_ptr(resolved) }.to_string_lossy().into_owned();
+    let text = unsafe { CStr::from_ptr(resolved) }
+        .to_string_lossy()
+        .into_owned();
     unsafe { libc::free(resolved as *mut libc::c_void) };
     Some(text)
 }
 
 /// `symlink(2)`: a link at `link` pointing to `target`.
 pub fn symlink(target: &str, link: &Path) -> bool {
-    let (Some(ctarget), Some(clink)) = (cstr(target), cpath(link)) else { return false };
+    let (Some(ctarget), Some(clink)) = (cstr(target), cpath(link)) else {
+        return false;
+    };
     unsafe { libc::symlink(ctarget.as_ptr(), clink.as_ptr()) == 0 }
 }
 
@@ -84,7 +88,9 @@ pub fn replace_link(link: &Path, target: &str) -> bool {
 
 /// `rename(2)`.
 pub fn rename(from: &Path, to: &Path) -> bool {
-    let (Some(cfrom), Some(cto)) = (cpath(from), cpath(to)) else { return false };
+    let (Some(cfrom), Some(cto)) = (cpath(from), cpath(to)) else {
+        return false;
+    };
     unsafe { libc::rename(cfrom.as_ptr(), cto.as_ptr()) == 0 }
 }
 
@@ -99,22 +105,33 @@ pub fn rename_excl(from: &Path, to: &Path) -> bool {
 }
 
 fn renamex(from: &Path, to: &Path, flags: u32) -> bool {
-    let (Some(cfrom), Some(cto)) = (cpath(from), cpath(to)) else { return false };
+    let (Some(cfrom), Some(cto)) = (cpath(from), cpath(to)) else {
+        return false;
+    };
     unsafe { libc::renamex_np(cfrom.as_ptr(), cto.as_ptr(), flags) == 0 }
 }
 
 /// `copyfile(2)` with `COPYFILE_CLONE`: an APFS clone when the volume supports it, else a byte copy;
 /// it includes `COPYFILE_EXCL`.
 pub fn clone_file(from: &Path, to: &Path) -> bool {
-    let (Some(cfrom), Some(cto)) = (cpath(from), cpath(to)) else { return false };
+    let (Some(cfrom), Some(cto)) = (cpath(from), cpath(to)) else {
+        return false;
+    };
     unsafe {
-        libc::copyfile(cfrom.as_ptr(), cto.as_ptr(), std::ptr::null_mut(), libc::COPYFILE_CLONE as libc::copyfile_flags_t) == 0
+        libc::copyfile(
+            cfrom.as_ptr(),
+            cto.as_ptr(),
+            std::ptr::null_mut(),
+            libc::COPYFILE_CLONE as libc::copyfile_flags_t,
+        ) == 0
     }
 }
 
 /// `removexattr(2)`: drop `name` from `path`. Missing attributes are not an error.
 pub fn remove_xattr(path: &Path, name: &str) -> bool {
-    let (Some(cpath), Some(cname)) = (cpath(path), cstr(name)) else { return false };
+    let (Some(cpath), Some(cname)) = (cpath(path), cstr(name)) else {
+        return false;
+    };
     unsafe { libc::removexattr(cpath.as_ptr(), cname.as_ptr(), 0) == 0 }
 }
 
@@ -127,7 +144,9 @@ pub fn mode(path: &Path) -> Option<libc::mode_t> {
 
 /// `lchmod(2)`: set `path`'s mode without following the final link.
 pub fn chmod(path: &Path, mode: libc::mode_t) -> bool {
-    let Some(cpath) = cpath(path) else { return false };
+    let Some(cpath) = cpath(path) else {
+        return false;
+    };
     unsafe { libc::lchmod(cpath.as_ptr(), mode) == 0 }
 }
 
@@ -188,7 +207,11 @@ pub fn open_flock(path: &Path) -> Option<std::fs::File> {
     use std::os::unix::io::FromRawFd;
     let cpath = cpath(path)?;
     let fd = unsafe {
-        libc::open(cpath.as_ptr(), libc::O_RDWR | libc::O_CREAT | libc::O_CLOEXEC, 0o600)
+        libc::open(
+            cpath.as_ptr(),
+            libc::O_RDWR | libc::O_CREAT | libc::O_CLOEXEC,
+            0o600,
+        )
     };
     if fd < 0 {
         return None;
@@ -221,7 +244,9 @@ pub fn user_name() -> String {
         )
     };
     if rc == 0 && !result.is_null() && !pwd.pw_name.is_null() {
-        return unsafe { CStr::from_ptr(pwd.pw_name) }.to_string_lossy().into_owned();
+        return unsafe { CStr::from_ptr(pwd.pw_name) }
+            .to_string_lossy()
+            .into_owned();
     }
     String::new()
 }
@@ -230,7 +255,11 @@ pub fn user_name() -> String {
 pub fn sha256(bytes: &[u8]) -> String {
     let mut digest = [0u8; 32];
     unsafe {
-        CC_SHA256(bytes.as_ptr() as *const libc::c_void, bytes.len() as u32, digest.as_mut_ptr());
+        CC_SHA256(
+            bytes.as_ptr() as *const libc::c_void,
+            bytes.len() as u32,
+            digest.as_mut_ptr(),
+        );
     }
     let mut out = String::with_capacity(64);
     for byte in digest {
@@ -252,7 +281,13 @@ pub fn sha256_file(path: &Path) -> io::Result<String> {
         if read == 0 {
             break;
         }
-        unsafe { CC_SHA256_Update(&mut context, buffer.as_ptr() as *const libc::c_void, read as u32) };
+        unsafe {
+            CC_SHA256_Update(
+                &mut context,
+                buffer.as_ptr() as *const libc::c_void,
+                read as u32,
+            )
+        };
     }
     unsafe { CC_SHA256_Final(digest.as_mut_ptr(), &mut context) };
     let mut out = String::with_capacity(64);
@@ -285,7 +320,11 @@ impl Sha256 {
 
     pub fn update(&mut self, bytes: &[u8]) {
         unsafe {
-            CC_SHA256_Update(&mut self.context, bytes.as_ptr() as *const libc::c_void, bytes.len() as u32)
+            CC_SHA256_Update(
+                &mut self.context,
+                bytes.as_ptr() as *const libc::c_void,
+                bytes.len() as u32,
+            )
         };
     }
 
@@ -313,8 +352,11 @@ struct CC_SHA256_CTX {
 extern "C" {
     fn CC_SHA256(data: *const libc::c_void, len: u32, md: *mut u8) -> *mut u8;
     fn CC_SHA256_Init(c: *mut CC_SHA256_CTX) -> *mut CC_SHA256_CTX;
-    fn CC_SHA256_Update(c: *mut CC_SHA256_CTX, data: *const libc::c_void, len: u32)
-        -> *mut CC_SHA256_CTX;
+    fn CC_SHA256_Update(
+        c: *mut CC_SHA256_CTX,
+        data: *const libc::c_void,
+        len: u32,
+    ) -> *mut CC_SHA256_CTX;
     fn CC_SHA256_Final(md: *mut u8, c: *mut CC_SHA256_CTX) -> *mut u8;
 }
 
@@ -433,7 +475,10 @@ mod tests {
         assert!(open_exclusive_lock(&path).is_none());
         // The lock on `held` must not survive exec in a child: were the fd inherited, the child would keep the
         // open file description, and with it the lock, alive after `held` is dropped.
-        assert_ne!(unsafe { libc::fcntl(held.as_raw_fd(), libc::F_GETFD) } & libc::FD_CLOEXEC, 0);
+        assert_ne!(
+            unsafe { libc::fcntl(held.as_raw_fd(), libc::F_GETFD) } & libc::FD_CLOEXEC,
+            0
+        );
         drop(held);
         assert!(open_exclusive_lock(&path).is_some());
         let _ = std::fs::remove_dir_all(&dir);
@@ -449,11 +494,19 @@ mod tests {
         assert!(open_flock(&path).is_none());
         // The lock on `held` must not survive exec in a child: were the fd inherited, the child would keep the
         // open file description, and with it the lock, alive after `held` is dropped.
-        assert_ne!(unsafe { libc::fcntl(held.as_raw_fd(), libc::F_GETFD) } & libc::FD_CLOEXEC, 0);
+        assert_ne!(
+            unsafe { libc::fcntl(held.as_raw_fd(), libc::F_GETFD) } & libc::FD_CLOEXEC,
+            0
+        );
         drop(held);
         // Another test thread spawning a process can hold a copy of the fd between its fork and its exec (closed at
         // exec by FD_CLOEXEC, checked above), so the lock may outlive the drop by that window: retry for a second.
-        let free = (0..100).any(|_| open_flock(&path).is_some() || { std::thread::sleep(std::time::Duration::from_millis(10)); false });
+        let free = (0..100).any(|_| {
+            open_flock(&path).is_some() || {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                false
+            }
+        });
         assert!(free);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -35,7 +35,13 @@ impl Verb {
     }
 
     pub fn all() -> [Verb; 5] {
-        [Verb::Run, Verb::WaitForExitAndRun, Verb::RunInPrefix, Verb::GetCompatPath, Verb::GetNativePath]
+        [
+            Verb::Run,
+            Verb::WaitForExitAndRun,
+            Verb::RunInPrefix,
+            Verb::GetCompatPath,
+            Verb::GetNativePath,
+        ]
     }
 }
 
@@ -73,7 +79,8 @@ pub struct LaunchRequest {
 impl LaunchRequest {
     pub fn parse(argv: &[String]) -> Result<LaunchRequest, LaunchRequestError> {
         let first = argv.first().ok_or(LaunchRequestError::MissingVerb)?;
-        let verb = Verb::from_str(first).ok_or_else(|| LaunchRequestError::UnknownVerb(first.clone()))?;
+        let verb =
+            Verb::from_str(first).ok_or_else(|| LaunchRequestError::UnknownVerb(first.clone()))?;
         if argv.len() < 2 {
             return Err(LaunchRequestError::MissingTarget(verb));
         }
@@ -95,7 +102,12 @@ mod tests {
 
     #[test]
     fn parses_steam_invocation() {
-        let request = LaunchRequest::parse(&args(&["waitforexitandrun", "/games/Cats/Cats.exe", "-windowed"])).unwrap();
+        let request = LaunchRequest::parse(&args(&[
+            "waitforexitandrun",
+            "/games/Cats/Cats.exe",
+            "-windowed",
+        ]))
+        .unwrap();
         assert_eq!(
             request,
             LaunchRequest {
@@ -108,15 +120,27 @@ mod tests {
 
     #[test]
     fn keeps_arguments_with_spaces_and_quotes_intact() {
-        let a = args(&["run", "/Steam Library/Game Dir/Game.exe", "--name=\"Player One\"", "a b", "ünïcode"]);
+        let a = args(&[
+            "run",
+            "/Steam Library/Game Dir/Game.exe",
+            "--name=\"Player One\"",
+            "a b",
+            "ünïcode",
+        ]);
         let request = LaunchRequest::parse(&a).unwrap();
         assert_eq!(request.target, "/Steam Library/Game Dir/Game.exe");
-        assert_eq!(request.arguments, args(&["--name=\"Player One\"", "a b", "ünïcode"]));
+        assert_eq!(
+            request.arguments,
+            args(&["--name=\"Player One\"", "a b", "ünïcode"])
+        );
     }
 
     #[test]
     fn rejects_missing_verb() {
-        assert_eq!(LaunchRequest::parse(&[]), Err(LaunchRequestError::MissingVerb));
+        assert_eq!(
+            LaunchRequest::parse(&[]),
+            Err(LaunchRequestError::MissingVerb)
+        );
     }
 
     #[test]
@@ -129,6 +153,9 @@ mod tests {
 
     #[test]
     fn rejects_verb_without_target() {
-        assert_eq!(LaunchRequest::parse(&args(&["run"])), Err(LaunchRequestError::MissingTarget(Verb::Run)));
+        assert_eq!(
+            LaunchRequest::parse(&args(&["run"])),
+            Err(LaunchRequestError::MissingTarget(Verb::Run))
+        );
     }
 }

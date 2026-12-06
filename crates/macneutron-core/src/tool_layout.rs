@@ -17,7 +17,8 @@ impl ToolLayout {
 
     /// `<root>/bin/macneutron` -> `<root>`.
     pub fn for_executable(executable: &Path) -> Self {
-        let resolved = std::fs::canonicalize(executable).unwrap_or_else(|_| executable.to_path_buf());
+        let resolved =
+            std::fs::canonicalize(executable).unwrap_or_else(|_| executable.to_path_buf());
         let root = resolved
             .parent()
             .and_then(|p| p.parent())
@@ -86,16 +87,19 @@ impl ToolLayout {
 
     /// The Steam client bridge (Proton's lsteamclient), both halves.
     pub fn lsteamclient(&self) -> PathBuf {
-        self.resources().join("lib/wine/aarch64-windows/lsteamclient.dll")
+        self.resources()
+            .join("lib/wine/aarch64-windows/lsteamclient.dll")
     }
 
     pub fn lsteamclient_unix(&self) -> PathBuf {
-        self.resources().join("lib/wine/aarch64-unix/lsteamclient.so")
+        self.resources()
+            .join("lib/wine/aarch64-unix/lsteamclient.so")
     }
 
     /// MacNeutron's overlay compatibility shim, loaded by Wine alongside Valve's `gameoverlayrenderer.dylib`.
     pub fn overlay_shim(&self) -> PathBuf {
-        self.resources().join("lib/wine/aarch64-unix/libmacneutron-overlay-shim.dylib")
+        self.resources()
+            .join("lib/wine/aarch64-unix/libmacneutron-overlay-shim.dylib")
     }
 
     pub fn fonts(&self) -> PathBuf {
@@ -117,9 +121,13 @@ impl ToolLayout {
 
     /// `steam.exe` and both halves of the bridge are present.
     pub fn steam_bridge_installed(&self) -> bool {
-        [self.steam_helper(), self.lsteamclient_unix(), self.lsteamclient()]
-            .iter()
-            .all(|p| p.exists())
+        [
+            self.steam_helper(),
+            self.lsteamclient_unix(),
+            self.lsteamclient(),
+        ]
+        .iter()
+        .all(|p| p.exists())
     }
 
     /// Written by `bundle.sh` when the runtime has Wine 0036, which makes a genuine `steamclient64.dll`'s exports jump to
@@ -130,7 +138,9 @@ impl ToolLayout {
 
     /// Written by `bundle.sh` when the runtime supports loading Valve's signed `GameOverlayRenderer64.dll`.
     pub fn supports_genuine_overlay_renderer(&self) -> bool {
-        self.resources().join("genuine-gameoverlayrenderer").exists()
+        self.resources()
+            .join("genuine-gameoverlayrenderer")
+            .exists()
     }
 
     /// `MacNeutron/Valve`, beside `MacNeutron/compatibilitytools.d`: Valve's Windows client files, downloaded by the
@@ -213,30 +223,80 @@ mod tests {
         let app = "/t/macneutron/wine.app/Contents";
         assert_eq!(layout.wine_app(), PathBuf::from("/t/macneutron/wine.app"));
         assert_eq!(layout.wine(), PathBuf::from(format!("{app}/MacOS/wine")));
-        assert_eq!(layout.wineserver(), PathBuf::from(format!("{app}/Resources/bin/wineserver")));
-        assert_eq!(layout.dxmt(), PathBuf::from(format!("{app}/Resources/DXMT/aarch64-windows")));
-        assert_eq!(layout.dxmt_translator_file(), PathBuf::from(format!("{app}/Resources/DXMT/translator")));
-        assert_eq!(layout.dxmt_replay(), PathBuf::from(format!("{app}/Resources/DXMT/aarch64-windows/dxmt-replay.exe")));
-        assert_eq!(layout.lsteamclient(), PathBuf::from(format!("{app}/Resources/lib/wine/aarch64-windows/lsteamclient.dll")));
-        assert_eq!(layout.lsteamclient_unix(), PathBuf::from(format!("{app}/Resources/lib/wine/aarch64-unix/lsteamclient.so")));
-        assert_eq!(layout.overlay_shim(), PathBuf::from(format!("{app}/Resources/lib/wine/aarch64-unix/libmacneutron-overlay-shim.dylib")));
-        assert_eq!(layout.fonts(), PathBuf::from(format!("{app}/Resources/share/fonts")));
-        assert_eq!(layout.wine_fonts(), PathBuf::from(format!("{app}/Resources/share/wine/fonts")));
-        assert_eq!(layout.launcher_binary(), PathBuf::from("/t/macneutron/bin/macneutron"));
-        assert_eq!(layout.steam_helper(), PathBuf::from("/t/macneutron/bin/steam.exe"));
-        assert_eq!(layout.runtime_damaged_marker(), PathBuf::from("/t/macneutron/runtime-damaged"));
+        assert_eq!(
+            layout.wineserver(),
+            PathBuf::from(format!("{app}/Resources/bin/wineserver"))
+        );
+        assert_eq!(
+            layout.dxmt(),
+            PathBuf::from(format!("{app}/Resources/DXMT/aarch64-windows"))
+        );
+        assert_eq!(
+            layout.dxmt_translator_file(),
+            PathBuf::from(format!("{app}/Resources/DXMT/translator"))
+        );
+        assert_eq!(
+            layout.dxmt_replay(),
+            PathBuf::from(format!(
+                "{app}/Resources/DXMT/aarch64-windows/dxmt-replay.exe"
+            ))
+        );
+        assert_eq!(
+            layout.lsteamclient(),
+            PathBuf::from(format!(
+                "{app}/Resources/lib/wine/aarch64-windows/lsteamclient.dll"
+            ))
+        );
+        assert_eq!(
+            layout.lsteamclient_unix(),
+            PathBuf::from(format!(
+                "{app}/Resources/lib/wine/aarch64-unix/lsteamclient.so"
+            ))
+        );
+        assert_eq!(
+            layout.overlay_shim(),
+            PathBuf::from(format!(
+                "{app}/Resources/lib/wine/aarch64-unix/libmacneutron-overlay-shim.dylib"
+            ))
+        );
+        assert_eq!(
+            layout.fonts(),
+            PathBuf::from(format!("{app}/Resources/share/fonts"))
+        );
+        assert_eq!(
+            layout.wine_fonts(),
+            PathBuf::from(format!("{app}/Resources/share/wine/fonts"))
+        );
+        assert_eq!(
+            layout.launcher_binary(),
+            PathBuf::from("/t/macneutron/bin/macneutron")
+        );
+        assert_eq!(
+            layout.steam_helper(),
+            PathBuf::from("/t/macneutron/bin/steam.exe")
+        );
+        assert_eq!(
+            layout.runtime_damaged_marker(),
+            PathBuf::from("/t/macneutron/runtime-damaged")
+        );
     }
 
     #[test]
     fn valve_cache_sits_beside_the_tool_folders() {
         let layout = ToolLayout::new(ToolLayout::default_root());
         let home = std::env::var_os("HOME").map(PathBuf::from).unwrap();
-        assert_eq!(layout.valve_cache(), home.join("Library/Application Support/MacNeutron/Valve"));
+        assert_eq!(
+            layout.valve_cache(),
+            home.join("Library/Application Support/MacNeutron/Valve")
+        );
     }
 
     #[test]
     fn runtime_label_formats() {
-        assert_eq!(ToolLayout::runtime_label(Some("test"), Some("0123456789abcdef")), "test (0123456789ab)");
+        assert_eq!(
+            ToolLayout::runtime_label(Some("test"), Some("0123456789abcdef")),
+            "test (0123456789ab)"
+        );
         assert_eq!(ToolLayout::runtime_label(None, None), "unknown (unsigned)");
     }
 
@@ -258,8 +318,20 @@ mod tests {
         let layout = make_tool_layout();
         assert!(!layout.supports_genuine_steamclient());
         assert!(!layout.supports_genuine_overlay_renderer());
-        write("0036\n", &layout.wine_app().join("Contents/Resources/genuine-steamclient"), false);
-        write("1\n", &layout.wine_app().join("Contents/Resources/genuine-gameoverlayrenderer"), false);
+        write(
+            "0036\n",
+            &layout
+                .wine_app()
+                .join("Contents/Resources/genuine-steamclient"),
+            false,
+        );
+        write(
+            "1\n",
+            &layout
+                .wine_app()
+                .join("Contents/Resources/genuine-gameoverlayrenderer"),
+            false,
+        );
         assert!(layout.supports_genuine_steamclient());
         assert!(layout.supports_genuine_overlay_renderer());
     }
@@ -276,7 +348,9 @@ mod tests {
         let layout = ToolLayout::new(make_temp_dir());
         assert_eq!(layout.runtime_version(), None);
         let plist = layout.wine_app().join("Contents/Info.plist");
-        let body = |v: &str| format!("<plist><dict><key>CFBundleShortVersionString</key><string>{v}</string></dict></plist>");
+        let body = |v: &str| {
+            format!("<plist><dict><key>CFBundleShortVersionString</key><string>{v}</string></dict></plist>")
+        };
         write(&body("0.1.0"), &plist, false);
         assert_eq!(layout.runtime_version().as_deref(), Some("0.1.0"));
         // Read each time: the app keeps one layout while installs swap wine.app underneath it.

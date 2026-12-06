@@ -36,7 +36,21 @@ fn header(tags: &[(u32, String)]) -> Vec<u8> {
 }
 
 fn entry(cpio: &mut Vec<u8>, name: &str, inode: u32, mode: u32, nlink: u32, bytes: &[u8]) {
-    let fields = [inode, mode, 0, 0, nlink, 0, bytes.len() as u32, 0, 0, 0, 0, name.len() as u32 + 1, 0];
+    let fields = [
+        inode,
+        mode,
+        0,
+        0,
+        nlink,
+        0,
+        bytes.len() as u32,
+        0,
+        0,
+        0,
+        0,
+        name.len() as u32 + 1,
+        0,
+    ];
     let mut text = String::from("070701");
     for field in fields {
         text.push_str(&format!("{field:08X}"));
@@ -67,7 +81,14 @@ fn xz(bytes: &[u8]) -> Vec<u8> {
 }
 
 /// The RPM's bytes, without a path (callers open or write them where they like).
-pub fn rpm_bytes(name: &str, version: &str, release: &str, arch: &str, payload_format: &str, files: &[File]) -> Vec<u8> {
+pub fn rpm_bytes(
+    name: &str,
+    version: &str,
+    release: &str,
+    arch: &str,
+    payload_format: &str,
+    files: &[File],
+) -> Vec<u8> {
     let mut rpm = vec![0u8; 96];
     rpm[..4].copy_from_slice(&[0xed, 0xab, 0xee, 0xdb]);
     rpm.extend_from_slice(&header(&[]));
@@ -90,7 +111,14 @@ pub fn rpm_bytes(name: &str, version: &str, release: &str, arch: &str, payload_f
         *count += 1;
         let last = *count == links[&file.inode];
         let bytes = if last { file.bytes.as_slice() } else { &[] };
-        entry(&mut cpio, &format!(".{}", file.path), file.inode, 0o100644, links[&file.inode], bytes);
+        entry(
+            &mut cpio,
+            &format!(".{}", file.path),
+            file.inode,
+            0o100644,
+            links[&file.inode],
+            bytes,
+        );
     }
     entry(&mut cpio, "TRAILER!!!", 0, 0, 1, &[]);
     rpm.extend_from_slice(&xz(&cpio));

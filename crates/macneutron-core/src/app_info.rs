@@ -127,7 +127,8 @@ fn parse_v29(data: &[u8]) -> Result<Vec<AppInfo>, AppInfoError> {
         return Err(AppInfoError::UnsupportedFormat(magic));
     }
     let _universe = cursor.u32()?;
-    let table_offset = usize::try_from(cursor.u64()?).map_err(|_| AppInfoError::Truncated(cursor.offset))?;
+    let table_offset =
+        usize::try_from(cursor.u64()?).map_err(|_| AppInfoError::Truncated(cursor.offset))?;
     let strings = string_table(data, table_offset)?;
 
     let mut apps = Vec::new();
@@ -208,7 +209,9 @@ pub fn parse_v30(data: &[u8]) -> Result<Vec<AppInfo>, AppInfoError> {
         let offset = idx_cursor.u32().map_err(offset_err(HEADER_V30_SIZE))? as usize;
         let size = idx_cursor.u32().map_err(offset_err(HEADER_V30_SIZE))? as usize;
         let meta_size = idx_cursor.u32().map_err(offset_err(HEADER_V30_SIZE))? as usize;
-        idx_cursor.skip(meta_size).map_err(offset_err(HEADER_V30_SIZE))?;
+        idx_cursor
+            .skip(meta_size)
+            .map_err(offset_err(HEADER_V30_SIZE))?;
 
         if size < 20 || offset > data_size || size > data_size - offset {
             return Err(AppInfoError::Truncated(HEADER_V30_SIZE + idx_cursor.offset));
@@ -253,16 +256,31 @@ fn parse_kv(
     if start > end {
         return Err(AppInfoError::Truncated(end));
     }
-    let mut cursor = Cursor { bytes: &data[..end], offset: start };
+    let mut cursor = Cursor {
+        bytes: &data[..end],
+        offset: start,
+    };
     let mut path: Vec<String> = Vec::new();
     let (mut name, mut ty, mut oslist) = (String::new(), String::new(), String::new());
-    skip_or_capture(&mut cursor, strings, &mut path, &mut name, &mut ty, &mut oslist)?;
+    skip_or_capture(
+        &mut cursor,
+        strings,
+        &mut path,
+        &mut name,
+        &mut ty,
+        &mut oslist,
+    )?;
     let platforms: HashSet<String> = oslist
         .split(',')
         .map(|s| s.trim().to_lowercase())
         .filter(|s| !s.is_empty())
         .collect();
-    Ok(AppInfo { app_id, name, r#type: ty, oslist: platforms })
+    Ok(AppInfo {
+        app_id,
+        name,
+        r#type: ty,
+        oslist: platforms,
+    })
 }
 
 fn skip_or_capture(
@@ -439,7 +457,9 @@ mod tests {
     #[test]
     fn reading_while_steam_rewrites_the_file_never_crashes() {
         // A short read may fail; it must not crash.
-        let apps: Vec<AppInfo> = (0..3000).map(|i| app(i + 1, &format!("Game {i}"), "game", &["windows"])).collect();
+        let apps: Vec<AppInfo> = (0..3000)
+            .map(|i| app(i + 1, &format!("Game {i}"), "game", &["windows"]))
+            .collect();
         let big = make_app_info_v29(&apps, MAGIC_V29);
         let path = make_temp_dir().join("appinfo.vdf");
         std::fs::write(&path, &big).unwrap();
@@ -565,8 +585,16 @@ mod tests {
             app(10, "Updated Name", "game", &["windows", "macos"]),
             app(30, "Third", "dlc", &["windows"]),
         ];
-        std::fs::write(dir.join("appinfo_0.vdf"), make_app_info_v30(&shard0, false, false)).unwrap();
-        std::fs::write(dir.join("appinfo_1.vdf"), make_app_info_v30(&shard1, true, true)).unwrap();
+        std::fs::write(
+            dir.join("appinfo_0.vdf"),
+            make_app_info_v30(&shard0, false, false),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("appinfo_1.vdf"),
+            make_app_info_v30(&shard1, true, true),
+        )
+        .unwrap();
 
         let parsed = read(&dir).unwrap();
         assert_eq!(
@@ -589,8 +617,16 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let shard2 = vec![app(10, "From Shard 2", "game", &["windows"])];
         let shard10 = vec![app(10, "From Shard 10", "game", &["windows"])];
-        std::fs::write(dir.join("appinfo_2.vdf"), make_app_info_v30(&shard2, false, false)).unwrap();
-        std::fs::write(dir.join("appinfo_10.vdf"), make_app_info_v30(&shard10, false, false)).unwrap();
+        std::fs::write(
+            dir.join("appinfo_2.vdf"),
+            make_app_info_v30(&shard2, false, false),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("appinfo_10.vdf"),
+            make_app_info_v30(&shard10, false, false),
+        )
+        .unwrap();
 
         let parsed = read(&dir).unwrap();
         assert_eq!(parsed, vec![app(10, "From Shard 10", "game", &["windows"])]);
@@ -601,8 +637,17 @@ mod tests {
         let appcache = make_temp_dir().join("appcache");
         let shard_dir = appcache.join("appinfo");
         std::fs::create_dir_all(&shard_dir).unwrap();
-        let apps = vec![app(440, "Team Fortress 2", "game", &["windows", "macos", "linux"])];
-        std::fs::write(shard_dir.join("appinfo_0.vdf"), make_app_info_v30(&apps, false, false)).unwrap();
+        let apps = vec![app(
+            440,
+            "Team Fortress 2",
+            "game",
+            &["windows", "macos", "linux"],
+        )];
+        std::fs::write(
+            shard_dir.join("appinfo_0.vdf"),
+            make_app_info_v30(&apps, false, false),
+        )
+        .unwrap();
 
         let missing_vdf = appcache.join("appinfo.vdf");
         assert_eq!(read(&missing_vdf).unwrap(), apps);
@@ -619,7 +664,10 @@ mod tests {
 
         // Odd-byte or unterminated 0x05 UTF-16LE string must fail cleanly with Truncated.
         let mut cursor = Cursor::new(&[b'A', 0x00, b'B']);
-        assert!(matches!(cursor.utf16_le_string(), Err(AppInfoError::Truncated(_))));
+        assert!(matches!(
+            cursor.utf16_le_string(),
+            Err(AppInfoError::Truncated(_))
+        ));
     }
 
     #[test]
@@ -669,7 +717,14 @@ mod tests {
         let mut path = Vec::new();
         let (mut name, mut ty, mut oslist) = (String::new(), String::new(), String::new());
         assert!(matches!(
-            skip_or_capture(&mut cursor, &strings, &mut path, &mut name, &mut ty, &mut oslist),
+            skip_or_capture(
+                &mut cursor,
+                &strings,
+                &mut path,
+                &mut name,
+                &mut ty,
+                &mut oslist
+            ),
             Err(AppInfoError::Truncated(_))
         ));
     }

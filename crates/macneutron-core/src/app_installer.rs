@@ -76,7 +76,10 @@ where
     Quit: Fn() -> bool,
 {
     verify(bundled)?;
-    let folder = target.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("/"));
+    let folder = target
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("/"));
     if !writable(&folder) {
         return Err(AppInstallerError::NotWritable(trimmed(&folder)));
     }
@@ -85,12 +88,14 @@ where
     // A crash between updater::swap's renames left the only app aside: it goes back first
     // (updater::discard keeps it too).
     if !exists(target) && exists(&aside) {
-        std::fs::rename(&aside, target).map_err(|_| AppInstallerError::Leftover(trimmed(&aside)))?;
+        std::fs::rename(&aside, target)
+            .map_err(|_| AppInstallerError::Leftover(trimmed(&aside)))?;
     }
     // An interrupted install's, cleared before MacNeutron quits: one left would fail the swap.
     for leftover in [&staging, &aside] {
         if exists(leftover) {
-            remove_item(leftover.as_path()).map_err(|_| AppInstallerError::Leftover(trimmed(leftover)))?;
+            remove_item(leftover.as_path())
+                .map_err(|_| AppInstallerError::Leftover(trimmed(leftover)))?;
         }
     }
     if !quit() {
@@ -98,7 +103,12 @@ where
     }
     let arguments = vec![trimmed(bundled), trimmed(&staging)];
     let status = runner
-        .run(Path::new("/usr/bin/ditto"), &arguments, &Default::default(), None)
+        .run(
+            Path::new("/usr/bin/ditto"),
+            &arguments,
+            &Default::default(),
+            None,
+        )
         .map_err(|_| AppInstallerError::CopyFailed(-1))?;
     let result = (|| {
         if status != 0 {
@@ -109,7 +119,8 @@ where
             crate::updater::swap(&staging, target, &aside)?;
             let _ = remove_item(&aside);
         } else {
-            std::fs::rename(&staging, target).map_err(|_| AppInstallerError::Leftover(trimmed(target)))?;
+            std::fs::rename(&staging, target)
+                .map_err(|_| AppInstallerError::Leftover(trimmed(target)))?;
         }
         Ok(())
     })();
@@ -227,7 +238,16 @@ mod tests {
     fn has_quarantine(url: &Path) -> bool {
         let name = std::ffi::CString::new("com.apple.quarantine").unwrap();
         let path = std::ffi::CString::new(path(url)).unwrap();
-        unsafe { libc::getxattr(path.as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0, 0, libc::XATTR_NOFOLLOW) >= 0 }
+        unsafe {
+            libc::getxattr(
+                path.as_ptr(),
+                name.as_ptr(),
+                std::ptr::null_mut(),
+                0,
+                0,
+                libc::XATTR_NOFOLLOW,
+            ) >= 0
+        }
     }
 
     fn version(app: &Path) -> Option<String> {
@@ -258,7 +278,11 @@ mod tests {
             let _ = bundle_at(&apps, old);
         }
         let target = apps.join("MacNeutron.app");
-        SetUp { bundled, apps, target }
+        SetUp {
+            bundled,
+            apps,
+            target,
+        }
     }
 
     #[test]
@@ -281,7 +305,10 @@ mod tests {
         assert!(!has_quarantine(&s.target));
         assert!(!has_quarantine(&s.target.join("Contents/v")));
         assert!(has_quarantine(&s.bundled));
-        assert_eq!(verified.borrow().as_slice(), std::slice::from_ref(&s.bundled));
+        assert_eq!(
+            verified.borrow().as_slice(),
+            std::slice::from_ref(&s.bundled)
+        );
         assert_eq!(quits.get(), 1);
         assert!(staged(&s.apps).is_empty());
     }
@@ -313,7 +340,8 @@ mod tests {
     #[test]
     fn an_app_that_wont_quit_changes_nothing() {
         let s = set_up(Some("old"));
-        let error = install(&s.bundled, &s.target, &ok_runner(), &|_| Ok(()), &|| false).unwrap_err();
+        let error =
+            install(&s.bundled, &s.target, &ok_runner(), &|_| Ok(()), &|| false).unwrap_err();
         assert_eq!(error, AppInstallerError::StillRunning);
         assert_eq!(version(&s.target).as_deref(), Some("old"));
         assert!(staged(&s.apps).is_empty());
@@ -342,7 +370,11 @@ mod tests {
     #[test]
     fn an_interrupted_installs_leftovers_are_cleared() {
         let s = set_up(Some("old"));
-        write("junk", &s.apps.join(".MacNeutron.app.installing/junk"), false);
+        write(
+            "junk",
+            &s.apps.join(".MacNeutron.app.installing/junk"),
+            false,
+        );
         write("junk", &s.apps.join(".MacNeutron.app.old/junk"), false);
         install(&s.bundled, &s.target, &ok_runner(), &|_| Ok(()), &|| true).unwrap();
         assert_eq!(version(&s.target).as_deref(), Some("new"));
@@ -380,7 +412,10 @@ mod tests {
         let s = set_up(Some("old"));
         let missing = make_temp_dir().join("MacNeutron.app");
         let error = install(&missing, &s.target, &ok_runner(), &|_| Ok(()), &|| true).unwrap_err();
-        assert!(matches!(error, AppInstallerError::CopyFailed(_)), "got {error:?}");
+        assert!(
+            matches!(error, AppInstallerError::CopyFailed(_)),
+            "got {error:?}"
+        );
         assert_eq!(version(&s.target).as_deref(), Some("old"));
         assert!(staged(&s.apps).is_empty());
     }
@@ -433,7 +468,10 @@ mod tests {
         install(&s.bundled, &s.target, &ok_runner(), &|_| Ok(()), &|| true).unwrap();
         let installed = s.target.join("Contents/read-only");
         assert!(!has_quarantine(&installed));
-        assert_eq!(std::fs::metadata(&installed).unwrap().permissions().mode() & 0o777, 0o444);
+        assert_eq!(
+            std::fs::metadata(&installed).unwrap().permissions().mode() & 0o777,
+            0o444
+        );
     }
 
     /// A runner whose `ditto` copies source to destination, so the install's steps line up as the real one's do.
@@ -441,7 +479,9 @@ mod tests {
     fn ok_runner() -> crate::test_support::FakeRunner {
         crate::test_support::FakeRunner::new(|call| {
             if call.tool == "ditto" {
-                let (Some(from), Some(to)) = (call.arguments.first(), call.arguments.get(1)) else { return 1 };
+                let (Some(from), Some(to)) = (call.arguments.first(), call.arguments.get(1)) else {
+                    return 1;
+                };
                 if !Path::new(from).exists() {
                     return 1;
                 }

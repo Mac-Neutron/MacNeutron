@@ -64,17 +64,33 @@ impl VMSetupManifest {
     /// split from the right (names have dashes, versions and releases don't); its own without one.
     pub fn source(package: &Package) -> (String, String, String) {
         let Some(rpm) = &package.source_rpm else {
-            return (package.name.clone(), package.version.clone(), package.release.clone());
+            return (
+                package.name.clone(),
+                package.version.clone(),
+                package.release.clone(),
+            );
         };
         let Some(stem) = rpm.strip_suffix(".src.rpm") else {
-            return (package.name.clone(), package.version.clone(), package.release.clone());
+            return (
+                package.name.clone(),
+                package.version.clone(),
+                package.release.clone(),
+            );
         };
         let parts: Vec<&str> = stem.split('-').collect();
         if parts.len() < 3 {
-            return (package.name.clone(), package.version.clone(), package.release.clone());
+            return (
+                package.name.clone(),
+                package.version.clone(),
+                package.release.clone(),
+            );
         }
         let name = parts[..parts.len() - 2].join("-");
-        (name, parts[parts.len() - 2].to_string(), parts[parts.len() - 1].to_string())
+        (
+            name,
+            parts[parts.len() - 2].to_string(),
+            parts[parts.len() - 1].to_string(),
+        )
     }
 
     /// Where a package is fetched from, in turn: Fedora's release tree, its updates (both on dl.fedoraproject.org,
@@ -82,17 +98,36 @@ impl VMSetupManifest {
     /// moved on.
     pub fn sources(&self, package: &Package) -> Vec<String> {
         if let Some(mirrors) = &self.mirrors {
-            return mirrors.iter().map(|mirror| append(mirror, &package.file)).collect();
+            return mirrors
+                .iter()
+                .map(|mirror| append(mirror, &package.file))
+                .collect();
         }
         let fedora = fedora_release(&package.release);
-        let arch = if package.arch == "noarch" { "aarch64" } else { &package.arch };
+        let arch = if package.arch == "noarch" {
+            "aarch64"
+        } else {
+            &package.arch
+        };
         let letter = package.name.chars().next().unwrap_or('a').to_lowercase();
         let letter = letter.to_string();
         let mirror = "https://dl.fedoraproject.org/pub/fedora/linux/";
         let (name, version, release) = Self::source(package);
         vec![
-            append(mirror, &format!("releases/{fedora}/Everything/{arch}/os/Packages/{letter}/{}", package.file)),
-            append(mirror, &format!("updates/{fedora}/Everything/{arch}/Packages/{letter}/{}", package.file)),
+            append(
+                mirror,
+                &format!(
+                    "releases/{fedora}/Everything/{arch}/os/Packages/{letter}/{}",
+                    package.file
+                ),
+            ),
+            append(
+                mirror,
+                &format!(
+                    "updates/{fedora}/Everything/{arch}/Packages/{letter}/{}",
+                    package.file
+                ),
+            ),
             append(
                 &self.koji.base,
                 &format!(
@@ -125,7 +160,11 @@ fn fedora_release(release: &str) -> String {
 
 /// `appending(path:)`: joins a URL and a path component, percent-encoding what a URL path may not carry (`^` among it).
 fn append(base: &str, component: &str) -> String {
-    let base = if base.ends_with('/') { base.to_string() } else { format!("{base}/") };
+    let base = if base.ends_with('/') {
+        base.to_string()
+    } else {
+        format!("{base}/")
+    };
     let encoded: String = component
         .bytes()
         .map(|b| {
@@ -194,7 +233,10 @@ mod tests {
     fn mirrors_replace_fedoras_sources() {
         let mut m = manifest();
         m.mirrors = Some(vec!["/tmp/rpms/".into()]);
-        assert_eq!(m.sources(&kernel()), vec!["/tmp/rpms/kernel-core-7.2.10-200.fc44.aarch64.rpm"]);
+        assert_eq!(
+            m.sources(&kernel()),
+            vec!["/tmp/rpms/kernel-core-7.2.10-200.fc44.aarch64.rpm"]
+        );
     }
 
     #[test]

@@ -52,7 +52,12 @@ impl VMCrash {
                 fields.push((key.to_string(), value.to_string()));
             }
         }
-        let field = |key: &str| fields.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
+        let field = |key: &str| {
+            fields
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.clone())
+        };
         Some(VMCrash {
             when: field("when").unwrap_or_default(),
             reporter: field("reporter").unwrap_or_else(|| "a crash reporter".to_string()),
@@ -140,7 +145,10 @@ mod tests {
         assert_eq!(
             crash.reports,
             vec![
-                format!("{}/drive_c/users/steamuser/AppData/Local/Game/Saved/Crashes/ABC", path_string(&prefix)),
+                format!(
+                    "{}/drive_c/users/steamuser/AppData/Local/Game/Saved/Crashes/ABC",
+                    path_string(&prefix)
+                ),
                 format!("{library}/Some Game/Saved/Crashes/DEF"),
             ]
         );
@@ -167,7 +175,13 @@ mod tests {
     #[test]
     fn a_guest_path_outside_the_shares_is_not_offered() {
         let prefix = temp("p4");
-        assert_eq!(VMCrash::mac_path("/mnt/share/traces/x", &prefix, "/tmp/lib"), None);
-        assert_eq!(VMCrash::mac_path("/home/mn/pfx/drive_c/windows/x", &prefix, "/tmp/lib"), None);
+        assert_eq!(
+            VMCrash::mac_path("/mnt/share/traces/x", &prefix, "/tmp/lib"),
+            None
+        );
+        assert_eq!(
+            VMCrash::mac_path("/home/mn/pfx/drive_c/windows/x", &prefix, "/tmp/lib"),
+            None
+        );
     }
 }

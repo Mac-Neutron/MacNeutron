@@ -28,7 +28,15 @@ fn make_updates(team: Option<&str>) -> Updates {
     let github_calls = Arc::new(AtomicUsize::new(0));
     let notifier = Arc::new(RecordingNotifier::default());
     let clock = Arc::new(Mutex::new(UNIX_EPOCH + Duration::from_secs(1_800_000_000)));
-    let reply = releases_json(&[("v0.9.0", false, false, &["MacNeutron-0.9.0.zip", "SHA256SUMS"])], "https://example.invalid");
+    let reply = releases_json(
+        &[(
+            "v0.9.0",
+            false,
+            false,
+            &["MacNeutron-0.9.0.zip", "SHA256SUMS"],
+        )],
+        "https://example.invalid",
+    );
     let (counted, now) = (github_calls.clone(), clock.clone());
     let services = UpdateServices {
         defaults: Box::new(PlistDefaults::new(make_temp_dir().join("defaults.plist"))),
@@ -42,16 +50,37 @@ fn make_updates(team: Option<&str>) -> Updates {
         terminate: Box::new(|| panic!("no test quits")),
         hourly: false,
     };
-    let model = UpdateModel::new("0.8.0", PathBuf::from("/Applications/MacNeutron.app"), team.map(str::to_string), services);
-    Updates { model, github_calls, notifier, clock }
+    let model = UpdateModel::new(
+        "0.8.0",
+        PathBuf::from("/Applications/MacNeutron.app"),
+        team.map(str::to_string),
+        services,
+    );
+    Updates {
+        model,
+        github_calls,
+        notifier,
+        clock,
+    }
 }
 
 #[test]
 fn check_finds_a_release_and_notifies_once() {
     let updates = make_updates(Some("ABCDE12345"));
     updates.model.check();
-    assert_eq!(updates.model.state().available.map(|release| release.version).as_deref(), Some("0.9.0"));
-    assert_eq!(updates.notifier.posted(), ["MacNeutron 0.9.0 is available."]);
+    assert_eq!(
+        updates
+            .model
+            .state()
+            .available
+            .map(|release| release.version)
+            .as_deref(),
+        Some("0.9.0")
+    );
+    assert_eq!(
+        updates.notifier.posted(),
+        ["MacNeutron 0.9.0 is available."]
+    );
     updates.model.check();
     assert_eq!(updates.notifier.posted().len(), 1); // the same version isn't announced again
 }

@@ -65,11 +65,18 @@ impl SteamLocation {
         let own = self.root.join("steamapps");
         let mut result = vec![own.clone()];
         let file = own.join("libraryfolders.vdf");
-        let Ok(text) = std::fs::read_to_string(&file) else { return result };
-        let Ok(nodes) = KeyValues::parse(&text) else { return result };
-        let Some(entries) = node_at(&nodes, &["libraryfolders"]) else { return result };
+        let Ok(text) = std::fs::read_to_string(&file) else {
+            return result;
+        };
+        let Ok(nodes) = KeyValues::parse(&text) else {
+            return result;
+        };
+        let Some(entries) = node_at(&nodes, &["libraryfolders"]) else {
+            return result;
+        };
         for entry in entries.children() {
-            let Some(path) = node_at(entry.children(), &["path"]).and_then(|n| n.string_value()) else {
+            let Some(path) = node_at(entry.children(), &["path"]).and_then(|n| n.string_value())
+            else {
                 continue;
             };
             let steamapps = PathBuf::from(path).join("steamapps");
@@ -84,10 +91,17 @@ impl SteamLocation {
     pub fn installed_app_ids(&self) -> BTreeSet<u32> {
         let mut ids = BTreeSet::new();
         for library in self.libraries() {
-            let Ok(entries) = std::fs::read_dir(&library) else { continue };
+            let Ok(entries) = std::fs::read_dir(&library) else {
+                continue;
+            };
             for entry in entries.flatten() {
-                let Ok(name) = entry.file_name().into_string() else { continue };
-                if let Some(rest) = name.strip_prefix("appmanifest_").and_then(|n| n.strip_suffix(".acf")) {
+                let Ok(name) = entry.file_name().into_string() else {
+                    continue;
+                };
+                if let Some(rest) = name
+                    .strip_prefix("appmanifest_")
+                    .and_then(|n| n.strip_suffix(".acf"))
+                {
                     if let Ok(id) = rest.parse::<u32>() {
                         ids.insert(id);
                     }
@@ -101,16 +115,30 @@ impl SteamLocation {
     pub fn installed_app_dirs(&self) -> BTreeMap<u32, PathBuf> {
         let mut dirs = BTreeMap::new();
         for library in self.libraries() {
-            let Ok(entries) = std::fs::read_dir(&library) else { continue };
+            let Ok(entries) = std::fs::read_dir(&library) else {
+                continue;
+            };
             for entry in entries.flatten() {
-                let Ok(name) = entry.file_name().into_string() else { continue };
-                let Some(rest) = name.strip_prefix("appmanifest_").and_then(|n| n.strip_suffix(".acf")) else {
+                let Ok(name) = entry.file_name().into_string() else {
                     continue;
                 };
-                let Ok(id) = rest.parse::<u32>() else { continue };
-                let Ok(text) = std::fs::read_to_string(entry.path()) else { continue };
-                let Ok(nodes) = KeyValues::parse(&text) else { continue };
-                let Some(installdir) = node_at(&nodes, &["AppState", "installdir"]).and_then(|n| n.string_value())
+                let Some(rest) = name
+                    .strip_prefix("appmanifest_")
+                    .and_then(|n| n.strip_suffix(".acf"))
+                else {
+                    continue;
+                };
+                let Ok(id) = rest.parse::<u32>() else {
+                    continue;
+                };
+                let Ok(text) = std::fs::read_to_string(entry.path()) else {
+                    continue;
+                };
+                let Ok(nodes) = KeyValues::parse(&text) else {
+                    continue;
+                };
+                let Some(installdir) =
+                    node_at(&nodes, &["AppState", "installdir"]).and_then(|n| n.string_value())
                 else {
                     continue;
                 };
@@ -142,7 +170,9 @@ impl SteamLocation {
         let folders = node_at(&nodes, &["libraryfolders"])?;
         let mut ids = BTreeSet::new();
         for folder in folders.children() {
-            let Some(apps) = node_at(folder.children(), &["apps"]) else { continue };
+            let Some(apps) = node_at(folder.children(), &["apps"]) else {
+                continue;
+            };
             for app in apps.children() {
                 if let Ok(id) = KeyValues::unescape(&app.key).parse::<u32>() {
                     ids.insert(id);
@@ -156,8 +186,11 @@ impl SteamLocation {
     pub fn ui_language(&self) -> Option<String> {
         let text = std::fs::read_to_string(self.registry_vdf()).ok()?;
         let nodes = KeyValues::parse(&text).ok()?;
-        node_at(&nodes, &["Registry", "HKCU", "Software", "Valve", "Steam", "language"])
-            .and_then(|n| n.string_value())
+        node_at(
+            &nodes,
+            &["Registry", "HKCU", "Software", "Valve", "Steam", "language"],
+        )
+        .and_then(|n| n.string_value())
     }
 
     /// The `localconfig.vdf` of the account Steam logged in last (`loginusers.vdf`'s `MostRecent`), else of the only
@@ -176,7 +209,10 @@ impl SteamLocation {
         let nodes = KeyValues::parse(&text).ok()?;
         let users = node_at(&nodes, &["users"])?;
         let recent = users.children().iter().find(|u| {
-            node_at(u.children(), &["MostRecent"]).and_then(|n| n.string_value()).as_deref() == Some("1")
+            node_at(u.children(), &["MostRecent"])
+                .and_then(|n| n.string_value())
+                .as_deref()
+                == Some("1")
         })?;
         let id = KeyValues::unescape(&recent.key).parse::<u64>().ok()?;
         Some((id & 0xFFFF_FFFF).to_string())
@@ -223,7 +259,9 @@ fn same_path(a: &Path, b: &Path) -> bool {
 }
 
 fn home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -311,7 +349,9 @@ impl SteamControlling for SteamProcess {
         if !self.is_running() {
             return Ok(());
         }
-        let _ = std::process::Command::new("/usr/bin/open").arg("steam://exit").status();
+        let _ = std::process::Command::new("/usr/bin/open")
+            .arg("steam://exit")
+            .status();
         let deadline = std::time::Instant::now() + timeout;
         while self.is_running() {
             if std::time::Instant::now() >= deadline {
@@ -323,7 +363,9 @@ impl SteamControlling for SteamProcess {
     }
 
     fn launch(&self) -> Result<(), SteamPlayError> {
-        let _ = std::process::Command::new("/usr/bin/open").args(["-a", "Steam"]).status();
+        let _ = std::process::Command::new("/usr/bin/open")
+            .args(["-a", "Steam"])
+            .status();
         Ok(())
     }
 }
@@ -348,10 +390,17 @@ mod tests {
             &steam.root.join("steamapps/libraryfolders.vdf"),
             false,
         );
-        write("", &steam.root.join("steamapps/appmanifest_1062090.acf"), false);
+        write(
+            "",
+            &steam.root.join("steamapps/appmanifest_1062090.acf"),
+            false,
+        );
         write("", &extra.join("steamapps/appmanifest_2977660.acf"), false);
         assert_eq!(steam.libraries().len(), 2);
-        assert_eq!(steam.installed_app_ids(), BTreeSet::from([1062090, 2977660]));
+        assert_eq!(
+            steam.installed_app_ids(),
+            BTreeSet::from([1062090, 2977660])
+        );
     }
 
     #[test]
@@ -421,17 +470,34 @@ mod tests {
         );
 
         let dirs = steam.installed_app_dirs();
-        assert_eq!(dirs, BTreeMap::from([(444, dots_dir), (999999, secondary_dir), (2437170, primary_dir)]));
+        assert_eq!(
+            dirs,
+            BTreeMap::from([
+                (444, dots_dir),
+                (999999, secondary_dir),
+                (2437170, primary_dir)
+            ])
+        );
     }
 
     #[test]
     fn local_config_is_the_most_recent_users() {
         let steam = SteamLocation::new(make_temp_dir());
         assert_eq!(steam.local_config(), None); // no users at all
-        write("", &steam.root.join("userdata/12345/config/localconfig.vdf"), false);
-        let ends = |p: Option<PathBuf>| p.is_some_and(|p| p.ends_with("userdata/12345/config/localconfig.vdf"));
+        write(
+            "",
+            &steam.root.join("userdata/12345/config/localconfig.vdf"),
+            false,
+        );
+        let ends = |p: Option<PathBuf>| {
+            p.is_some_and(|p| p.ends_with("userdata/12345/config/localconfig.vdf"))
+        };
         assert!(ends(steam.local_config())); // the only folder
-        write("", &steam.root.join("userdata/999/config/localconfig.vdf"), false);
+        write(
+            "",
+            &steam.root.join("userdata/999/config/localconfig.vdf"),
+            false,
+        );
         assert_eq!(steam.local_config(), None); // two folders, no MostRecent
         write(
             "\"users\"\n{\n\t\"76561197960278073\"\n\t{\n\t\t\"MostRecent\"\t\t\"1\"\n\t}\n}\n",
@@ -451,7 +517,11 @@ mod tests {
         assert_eq!(steam.app_info(), steam.root.join("appcache/appinfo.vdf"));
 
         // Once an `appinfo_*.vdf` shard file exists, `app_info()` returns the directory.
-        write("", &steam.root.join("appcache/appinfo/appinfo_0.vdf"), false);
+        write(
+            "",
+            &steam.root.join("appcache/appinfo/appinfo_0.vdf"),
+            false,
+        );
         assert_eq!(steam.app_info(), steam.root.join("appcache/appinfo"));
     }
 }

@@ -19,7 +19,11 @@ impl<W: Write> TarWriter<W> {
     }
 
     /// `contents` for a file: its bytes, whose size goes in the header.
-    pub fn add(&mut self, entry: &RecipeEntry, contents: Option<&Path>) -> Result<(), VMSetupError> {
+    pub fn add(
+        &mut self,
+        entry: &RecipeEntry,
+        contents: Option<&Path>,
+    ) -> Result<(), VMSetupError> {
         let mut name = if entry.path == "/" {
             "./".to_string()
         } else {
@@ -40,15 +44,23 @@ impl<W: Write> TarWriter<W> {
                 type_byte = b'2';
                 link = target.clone();
             }
-            Kind::Device { block, major, minor } => {
+            Kind::Device {
+                block,
+                major,
+                minor,
+            } => {
                 type_byte = if *block { b'4' } else { b'3' };
                 device = (*major, *minor);
             }
             Kind::File { .. } => {
                 let Some(contents) = contents else {
-                    return Err(VMSetupError::Unsupported("a file entry with no contents".into()));
+                    return Err(VMSetupError::Unsupported(
+                        "a file entry with no contents".into(),
+                    ));
                 };
-                size = std::fs::metadata(contents).map(|m| m.len() as i64).unwrap_or(0);
+                size = std::fs::metadata(contents)
+                    .map(|m| m.len() as i64)
+                    .unwrap_or(0);
             }
         }
         let mut records: Vec<(String, Vec<u8>)> = Vec::new();
@@ -68,7 +80,10 @@ impl<W: Write> TarWriter<W> {
             records.push(("size".into(), size.to_string().into_bytes()));
         }
         if let Some(capability) = &entry.capability {
-            records.push(("SCHILY.xattr.security.capability".into(), capability.clone()));
+            records.push((
+                "SCHILY.xattr.security.capability".into(),
+                capability.clone(),
+            ));
         }
         if !records.is_empty() {
             let mut body = Vec::new();
@@ -81,7 +96,9 @@ impl<W: Write> TarWriter<W> {
             let padded = padded(&body);
             self.write(&padded)?;
         }
-        let header = header(&name, entry.mode, entry.uid, entry.gid, size, type_byte, &link, device);
+        let header = header(
+            &name, entry.mode, entry.uid, entry.gid, size, type_byte, &link, device,
+        );
         self.write(&header)?;
         if let (Some(contents), Kind::File { .. }) = (contents, &entry.kind) {
             use std::io::Read as _;
@@ -116,7 +133,9 @@ impl<W: Write> TarWriter<W> {
                 if digest == *sha256 {
                     Ok(())
                 } else {
-                    Err(VMSetupError::Mismatch { file: entry.path.clone() })
+                    Err(VMSetupError::Mismatch {
+                        file: entry.path.clone(),
+                    })
                 }
             }
             _ => Ok(()),
@@ -124,7 +143,9 @@ impl<W: Write> TarWriter<W> {
     }
 
     fn write(&mut self, data: &[u8]) -> Result<(), VMSetupError> {
-        self.out.write_all(data).map_err(|e| VMSetupError::Tool(format!("write: {e}"), -1))
+        self.out
+            .write_all(data)
+            .map_err(|e| VMSetupError::Tool(format!("write: {e}"), -1))
     }
 }
 
@@ -205,7 +226,9 @@ fn header(
 }
 
 fn posix_err(path: &Path) -> VMSetupError {
-    VMSetupError::Missing { path: path.to_string_lossy().into_owned() }
+    VMSetupError::Missing {
+        path: path.to_string_lossy().into_owned(),
+    }
 }
 
 #[cfg(test)]
@@ -232,26 +255,67 @@ mod tests {
             mode,
             uid: 0,
             gid: 0,
-            kind: Kind::File { size: 6, sha256: "-".into(), source: Source::Overlay },
+            kind: Kind::File {
+                size: 6,
+                sha256: "-".into(),
+                source: Source::Overlay,
+            },
             capability: cap,
         };
-        write(&RecipeEntry { path: "/".into(), mode: 0o755, uid: 0, gid: 0, kind: Kind::Directory, capability: None }, None);
-        write(&RecipeEntry { path: "/usr".into(), mode: 0o755, uid: 0, gid: 0, kind: Kind::Directory, capability: None }, None);
+        write(
+            &RecipeEntry {
+                path: "/".into(),
+                mode: 0o755,
+                uid: 0,
+                gid: 0,
+                kind: Kind::Directory,
+                capability: None,
+            },
+            None,
+        );
+        write(
+            &RecipeEntry {
+                path: "/usr".into(),
+                mode: 0o755,
+                uid: 0,
+                gid: 0,
+                kind: Kind::Directory,
+                capability: None,
+            },
+            None,
+        );
         write(&file("/usr/hello", 0o644, None), Some(&contents));
         write(&file(&long_path(), 0o600, None), Some(&contents));
         write(
-            &file("/usr/ping", 0o4755, Some(vec![1, 0, 0, 2, 0, 0x20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])),
+            &file(
+                "/usr/ping",
+                0o4755,
+                Some(vec![
+                    1, 0, 0, 2, 0, 0x20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                ]),
+            ),
             Some(&contents),
         );
         write(
-            &RecipeEntry { path: "/usr/link".into(), mode: 0o777, uid: 0, gid: 0, kind: Kind::Symlink("hello".into()), capability: None },
+            &RecipeEntry {
+                path: "/usr/link".into(),
+                mode: 0o777,
+                uid: 0,
+                gid: 0,
+                kind: Kind::Symlink("hello".into()),
+                capability: None,
+            },
             None,
         );
         dir
     }
 
     fn listing(archive: &Path) -> String {
-        let out = Command::new("/usr/bin/tar").arg("-tvf").arg(archive).output().unwrap();
+        let out = Command::new("/usr/bin/tar")
+            .arg("-tvf")
+            .arg(archive)
+            .output()
+            .unwrap();
         assert!(out.status.success());
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
@@ -266,7 +330,10 @@ mod tests {
         tar.finish().unwrap();
         drop(tar);
         let text = listing(&archive);
-        assert!(text.contains("-rw-r--r--  0 0      0           6 "), "{text}");
+        assert!(
+            text.contains("-rw-r--r--  0 0      0           6 "),
+            "{text}"
+        );
         assert!(text.contains(" usr/hello\n"), "{text}");
         assert!(text.contains(&long_path()[1..]), "{text}");
         assert!(text.contains("-rwsr-xr-x"), "{text}");
@@ -290,7 +357,18 @@ mod tests {
 
     #[test]
     fn a_device_node_is_written_with_its_numbers() {
-        let console = RecipeEntry { path: "/dev/console".into(), mode: 0o600, uid: 0, gid: 5, kind: Kind::Device { block: false, major: 5, minor: 1 }, capability: None };
+        let console = RecipeEntry {
+            path: "/dev/console".into(),
+            mode: 0o600,
+            uid: 0,
+            gid: 5,
+            kind: Kind::Device {
+                block: false,
+                major: 5,
+                minor: 1,
+            },
+            capability: None,
+        };
         let dir = temp("dev");
         let archive = dir.join("d.tar");
         let file = std::fs::File::create(&archive).unwrap();
@@ -325,7 +403,18 @@ mod tests {
 
     #[test]
     fn a_cpio_device_node_is_written_with_its_numbers() {
-        let console = RecipeEntry { path: "/dev/console".into(), mode: 0o600, uid: 0, gid: 5, kind: Kind::Device { block: false, major: 5, minor: 1 }, capability: None };
+        let console = RecipeEntry {
+            path: "/dev/console".into(),
+            mode: 0o600,
+            uid: 0,
+            gid: 5,
+            kind: Kind::Device {
+                block: false,
+                major: 5,
+                minor: 1,
+            },
+            capability: None,
+        };
         let archive = temp("cpiodev").join("d.cpio");
         let mut cpio = crate::cpio::CPIOWriter::new(std::fs::File::create(&archive).unwrap());
         cpio.add(&console, None).unwrap();

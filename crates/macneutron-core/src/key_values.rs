@@ -40,7 +40,10 @@ pub enum KVValue {
 
 impl KVNode {
     pub fn new(key: impl Into<String>, value: KVValue) -> Self {
-        KVNode { key: key.into(), value }
+        KVNode {
+            key: key.into(),
+            value,
+        }
     }
 
     /// A key/value pair from plain strings; quotes and backslashes are escaped for you.
@@ -146,7 +149,10 @@ impl<'a> Parser<'a> {
 
     fn quoted(&mut self) -> Result<String, KeyValuesError> {
         if self.index >= self.bytes.len() || self.bytes[self.index] != b'"' {
-            return Err(KeyValuesError::Unexpected("expected a quoted string".into(), self.index));
+            return Err(KeyValuesError::Unexpected(
+                "expected a quoted string".into(),
+                self.index,
+            ));
         }
         let start = self.index + 1;
         self.index = start;
@@ -185,15 +191,24 @@ impl<'a> Parser<'a> {
             let key = self.quoted()?;
             self.skip_whitespace();
             if self.index >= self.bytes.len() {
-                return Err(KeyValuesError::Unexpected(format!("missing value for \"{key}\""), self.index));
+                return Err(KeyValuesError::Unexpected(
+                    format!("missing value for \"{key}\""),
+                    self.index,
+                ));
             }
             if self.bytes[self.index] == b'{' {
                 self.index += 1;
                 let children = self.block(Some(&key))?;
-                nodes.push(KVNode { key, value: KVValue::Block(children) });
+                nodes.push(KVNode {
+                    key,
+                    value: KVValue::Block(children),
+                });
             } else {
                 let value = self.quoted()?;
-                nodes.push(KVNode { key, value: KVValue::String(value) });
+                nodes.push(KVNode {
+                    key,
+                    value: KVValue::String(value),
+                });
             }
         }
     }
@@ -239,16 +254,41 @@ mod tests {
 
     #[test]
     fn round_trips_steam_files_byte_for_byte() {
-        assert_eq!(KeyValues::serialize(&KeyValues::parse(STEAM_CONFIG).unwrap()), STEAM_CONFIG);
+        assert_eq!(
+            KeyValues::serialize(&KeyValues::parse(STEAM_CONFIG).unwrap()),
+            STEAM_CONFIG
+        );
     }
 
     #[test]
     fn looks_up_paths_case_insensitively() {
         let nodes = KeyValues::parse(STEAM_CONFIG).unwrap();
-        let mapping = node_at(&nodes, &["InstallConfigStore", "software", "valve", "steam", "CompatToolMapping", "440"]);
-        assert_eq!(node_at(mapping.as_ref().unwrap().children(), &["name"]).unwrap().string_value().as_deref(), Some("proton_9"));
+        let mapping = node_at(
+            &nodes,
+            &[
+                "InstallConfigStore",
+                "software",
+                "valve",
+                "steam",
+                "CompatToolMapping",
+                "440",
+            ],
+        );
         assert_eq!(
-            node_at(&nodes, &["InstallConfigStore", "Software", "Valve", "Steam", "Recent"]).unwrap().string_value().as_deref(),
+            node_at(mapping.as_ref().unwrap().children(), &["name"])
+                .unwrap()
+                .string_value()
+                .as_deref(),
+            Some("proton_9")
+        );
+        assert_eq!(
+            node_at(
+                &nodes,
+                &["InstallConfigStore", "Software", "Valve", "Steam", "Recent"]
+            )
+            .unwrap()
+            .string_value()
+            .as_deref(),
             Some(r#"{"version":2,"data":[]}"#)
         );
     }
@@ -256,19 +296,44 @@ mod tests {
     #[test]
     fn replacing_one_block_leaves_the_rest_untouched() {
         let mut nodes = KeyValues::parse(STEAM_CONFIG).unwrap();
-        let path = ["InstallConfigStore", "Software", "Valve", "Steam", "CompatToolMapping"];
-        set_block_at(&mut nodes, &path, vec![KVNode::block("0", vec![KVNode::string("name", "macneutron")])]);
+        let path = [
+            "InstallConfigStore",
+            "Software",
+            "Valve",
+            "Steam",
+            "CompatToolMapping",
+        ];
+        set_block_at(
+            &mut nodes,
+            &path,
+            vec![KVNode::block(
+                "0",
+                vec![KVNode::string("name", "macneutron")],
+            )],
+        );
         let out = KeyValues::serialize(&nodes);
         assert!(!out.contains("proton_9"));
-        assert!(out.contains("\t\t\t\t\t\"0\"\n\t\t\t\t\t{\n\t\t\t\t\t\t\"name\"\t\t\"macneutron\"\n"));
+        assert!(
+            out.contains("\t\t\t\t\t\"0\"\n\t\t\t\t\t{\n\t\t\t\t\t\t\"name\"\t\t\"macneutron\"\n")
+        );
         assert!(out.contains("\"Recent\"\t\t\"{\\\"version\\\":2,\\\"data\\\":[]}\""));
     }
 
     #[test]
     fn set_block_creates_missing_parents() {
         let mut nodes: Vec<KVNode> = Vec::new();
-        set_block_at(&mut nodes, &["a", "b"], vec![KVNode::string("k", r#"say "hi" \o/"#)]);
-        assert_eq!(node_at(&nodes, &["a", "b", "k"]).unwrap().string_value().as_deref(), Some(r#"say "hi" \o/"#));
+        set_block_at(
+            &mut nodes,
+            &["a", "b"],
+            vec![KVNode::string("k", r#"say "hi" \o/"#)],
+        );
+        assert_eq!(
+            node_at(&nodes, &["a", "b", "k"])
+                .unwrap()
+                .string_value()
+                .as_deref(),
+            Some(r#"say "hi" \o/"#)
+        );
         let expected = concat!("\"k\"\t\t\"say \\\"hi\\\" \\\\o/\"", "\n");
         assert!(KeyValues::serialize(&nodes).contains(expected));
     }

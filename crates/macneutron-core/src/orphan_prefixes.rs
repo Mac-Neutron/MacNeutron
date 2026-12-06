@@ -23,7 +23,9 @@ impl OrphanPrefixes {
         let mut result: Vec<OrphanPrefix> = Vec::new();
         for library in steam.libraries() {
             let compatdata = library.join("compatdata");
-            let Ok(entries) = std::fs::read_dir(&compatdata) else { continue };
+            let Ok(entries) = std::fs::read_dir(&compatdata) else {
+                continue;
+            };
             let mut names: Vec<String> = entries
                 .flatten()
                 .filter_map(|e| e.file_name().into_string().ok())
@@ -31,7 +33,9 @@ impl OrphanPrefixes {
             names.sort();
             for name in names {
                 // Non-Steam shortcuts (IDs with the high bit set) never have an appmanifest.
-                let Ok(id) = name.parse::<u32>() else { continue };
+                let Ok(id) = name.parse::<u32>() else {
+                    continue;
+                };
                 if id == 0 || id >= 0x8000_0000 || installed.contains(&id) {
                     continue;
                 }
@@ -99,7 +103,9 @@ pub(crate) fn apfs_private_size(path: &Path) -> Option<i64> {
 }
 
 fn collect_size(folder: &Path, total: &mut i64) {
-    let Ok(entries) = std::fs::read_dir(folder) else { return };
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
     for entry in entries.flatten() {
         let Ok(meta) = entry.metadata() else { continue };
         let path = entry.path();
@@ -134,12 +140,19 @@ mod tests {
         std::fs::write(compatdata.join("1062090/pfx/system.reg"), b"installed").unwrap();
         std::fs::write(root.join("steamapps/appmanifest_1062090.acf"), b"manifest").unwrap();
         std::fs::create_dir_all(compatdata.join("2977660/pfx/drive_c")).unwrap();
-        std::fs::write(compatdata.join("2977660/pfx/drive_c/big.bin"), vec![b'x'; 10_000]).unwrap();
+        std::fs::write(
+            compatdata.join("2977660/pfx/drive_c/big.bin"),
+            vec![b'x'; 10_000],
+        )
+        .unwrap();
         std::fs::create_dir_all(compatdata.join("0/pfx")).unwrap();
         std::fs::write(compatdata.join("0/pfx/x"), b"shared").unwrap();
 
         let orphans = OrphanPrefixes::find(&steam);
-        assert_eq!(orphans.iter().map(|o| o.app_id.clone()).collect::<Vec<_>>(), vec!["2977660"]);
+        assert_eq!(
+            orphans.iter().map(|o| o.app_id.clone()).collect::<Vec<_>>(),
+            vec!["2977660"]
+        );
         assert!(orphans[0].bytes >= 10_000);
         OrphanPrefixes::delete(&orphans).unwrap();
         assert!(OrphanPrefixes::find(&steam).is_empty());
@@ -181,7 +194,10 @@ mod tests {
         }
 
         let priv_size = apfs_private_size(&dst).expect("APFS clone should report private size");
-        assert!(priv_size < 64 * 1024, "expected unmodified clone private size < 64 KiB, got {priv_size}");
+        assert!(
+            priv_size < 64 * 1024,
+            "expected unmodified clone private size < 64 KiB, got {priv_size}"
+        );
         let meta = std::fs::metadata(&dst).unwrap();
         assert!(meta.blocks() * 512 >= 1_048_576);
         let _ = std::fs::remove_dir_all(&root);

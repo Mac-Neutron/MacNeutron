@@ -54,16 +54,28 @@ impl ProfileLinks {
         let users = prefix.join("drive_c/users");
         let profile = users.join(user);
         if posix::kind(&profile) != posix::Kind::Directory {
-            report.notes.push(format!("no profile folder users/{user}, so no Steam Cloud links"));
+            report.notes.push(format!(
+                "no profile folder users/{user}, so no Steam Cloud links"
+            ));
             return report;
         }
         let mut links: Vec<(PathBuf, String, String)> = XP_LINKS
             .iter()
-            .map(|(path, target)| (profile.join(path), format!("{user}/{path}"), (*target).to_string()))
+            .map(|(path, target)| {
+                (
+                    profile.join(path),
+                    format!("{user}/{path}"),
+                    (*target).to_string(),
+                )
+            })
             .collect();
         // APFS compares names without case: for the Mac user "SteamUser", users/steamuser is the profile itself.
         if !user.eq_ignore_ascii_case("steamuser") {
-            links.push((users.join("steamuser"), "steamuser".to_string(), user.to_string()));
+            links.push((
+                users.join("steamuser"),
+                "steamuser".to_string(),
+                user.to_string(),
+            ));
         }
         for (path, name, target) in links {
             match posix::kind(&path) {
@@ -97,10 +109,14 @@ impl ProfileLinks {
                     }
                 }
                 posix::Kind::Directory if !merge => {
-                    report.notes.push(format!("left {name}: Steam's files there merge at the game's next launch"));
+                    report.notes.push(format!(
+                        "left {name}: Steam's files there merge at the game's next launch"
+                    ));
                 }
                 posix::Kind::Directory if !can_swap(prefix) => {
-                    report.notes.push(format!("left {name}: the volume isn't APFS, so its files can't be merged safely"));
+                    report.notes.push(format!(
+                        "left {name}: the volume isn't APFS, so its files can't be merged safely"
+                    ));
                 }
                 posix::Kind::Directory => merge_and_swap(&path, &name, &target, &mut report),
                 posix::Kind::File | posix::Kind::Other => {
@@ -125,8 +141,15 @@ impl ProfileLinks {
     /// names, and launcher.log ends up in bug reports.
     pub fn redacted(path: &str) -> String {
         let parts: Vec<&str> = path.split('/').collect();
-        let roots = parts.iter().take_while(|p| ROOT_FOLDERS.contains(*p)).count();
-        let game: Vec<&str> = if roots < parts.len() - 1 { vec![parts[roots]] } else { vec![] };
+        let roots = parts
+            .iter()
+            .take_while(|p| ROOT_FOLDERS.contains(*p))
+            .count();
+        let game: Vec<&str> = if roots < parts.len() - 1 {
+            vec![parts[roots]]
+        } else {
+            vec![]
+        };
         parts[..roots]
             .iter()
             .copied()
@@ -153,13 +176,12 @@ fn merge_and_swap(folder: &Path, name: &str, target: &str, report: &mut ProfileL
         None => return,
     };
     let destination = parent.join(target); // through the target's links
-    if let (Ok(here), Ok(there)) = (
-        std::fs::metadata(folder),
-        std::fs::metadata(&destination),
-    ) {
+    if let (Ok(here), Ok(there)) = (std::fs::metadata(folder), std::fs::metadata(&destination)) {
         use std::os::unix::fs::MetadataExt;
         if here.dev() == there.dev() && here.ino() == there.ino() {
-            report.notes.push(format!("left {name}: it is already {target}"));
+            report
+                .notes
+                .push(format!("left {name}: it is already {target}"));
             return;
         }
     }
@@ -178,7 +200,10 @@ fn merge_and_swap(folder: &Path, name: &str, target: &str, report: &mut ProfileL
         let to = destination.join(path);
         if let Some(parent) = to.parent() {
             if std::fs::create_dir_all(parent).is_err() {
-                report.notes.push(format!("left {name}: couldn't copy {}", ProfileLinks::redacted(path)));
+                report.notes.push(format!(
+                    "left {name}: couldn't copy {}",
+                    ProfileLinks::redacted(path)
+                ));
                 return;
             }
         }
@@ -186,16 +211,24 @@ fn merge_and_swap(folder: &Path, name: &str, target: &str, report: &mut ProfileL
         let from = folder.join(path);
         let copied = std::fs::copy(&from, &to).and_then(|_| {
             let modified = std::fs::metadata(&from)?.modified()?;
-            std::fs::File::options().write(true).open(&to)?.set_modified(modified)
+            std::fs::File::options()
+                .write(true)
+                .open(&to)?
+                .set_modified(modified)
         });
         if copied.is_err() {
-            report.notes.push(format!("left {name}: couldn't copy {}", ProfileLinks::redacted(path)));
+            report.notes.push(format!(
+                "left {name}: couldn't copy {}",
+                ProfileLinks::redacted(path)
+            ));
             return;
         }
     }
     let after = compare(&files, folder, &destination);
     if !after.missing.is_empty() || !after.differing.is_empty() {
-        report.notes.push(format!("left {name}: its files didn't all arrive in the profile"));
+        report.notes.push(format!(
+            "left {name}: its files didn't all arrive in the profile"
+        ));
         return;
     }
     let path = folder.to_string_lossy().into_owned();
@@ -206,12 +239,16 @@ fn merge_and_swap(folder: &Path, name: &str, target: &str, report: &mut ProfileL
         number += 1;
     }
     if !posix::symlink(target, Path::new(&backup)) {
-        report.notes.push(format!("left {name}: couldn't make its link"));
+        report
+            .notes
+            .push(format!("left {name}: couldn't make its link"));
         return;
     }
     if !posix::rename_swap(Path::new(&backup), folder) {
         let _ = std::fs::remove_file(&backup);
-        report.notes.push(format!("left {name}: couldn't swap in its link"));
+        report
+            .notes
+            .push(format!("left {name}: couldn't swap in its link"));
         return;
     }
     let backup_name = Path::new(&backup)
@@ -234,7 +271,9 @@ fn regular_files(folder: &Path) -> Vec<String> {
 }
 
 fn collect_files(root: &Path, dir: &Path, result: &mut Vec<String>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
         match posix::kind(&path) {
@@ -296,7 +335,12 @@ mod tests {
     fn make_prefix(user: &str, documents: Option<&Path>) -> PathBuf {
         let prefix = make_temp_dir().join("pfx");
         let home = prefix.join(format!("drive_c/users/{user}"));
-        for folder in ["AppData/Local", "AppData/Roaming", "AppData/LocalLow", "Saved Games"] {
+        for folder in [
+            "AppData/Local",
+            "AppData/Roaming",
+            "AppData/LocalLow",
+            "Saved Games",
+        ] {
             std::fs::create_dir_all(home.join(folder)).unwrap();
         }
         match documents {
@@ -314,11 +358,15 @@ mod tests {
     }
 
     fn link(prefix: &Path, path: &str) -> Option<String> {
-        std::fs::read_link(users(prefix, path)).ok().map(|p| p.to_string_lossy().into_owned())
+        std::fs::read_link(users(prefix, path))
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned())
     }
 
     fn is_real_folder(prefix: &Path, path: &str) -> bool {
-        std::fs::symlink_metadata(users(prefix, path)).map(|m| m.is_dir()).unwrap_or(false)
+        std::fs::symlink_metadata(users(prefix, path))
+            .map(|m| m.is_dir())
+            .unwrap_or(false)
     }
 
     fn read(prefix: &Path, path: &str) -> Option<String> {
@@ -337,9 +385,18 @@ mod tests {
     fn an_empty_profile_gets_all_four_links() {
         let prefix = make_prefix("u", None);
         let report = apply(&prefix, "u");
-        assert_eq!(link(&prefix, "u/Local Settings/Application Data").as_deref(), Some("../AppData/Local"));
-        assert_eq!(link(&prefix, "u/Application Data").as_deref(), Some("AppData/Roaming"));
-        assert_eq!(link(&prefix, "u/My Documents").as_deref(), Some("Documents"));
+        assert_eq!(
+            link(&prefix, "u/Local Settings/Application Data").as_deref(),
+            Some("../AppData/Local")
+        );
+        assert_eq!(
+            link(&prefix, "u/Application Data").as_deref(),
+            Some("AppData/Roaming")
+        );
+        assert_eq!(
+            link(&prefix, "u/My Documents").as_deref(),
+            Some("Documents")
+        );
         assert_eq!(link(&prefix, "steamuser").as_deref(), Some("u"));
         assert_eq!(report, ProfileLinkReport::default());
     }
@@ -348,13 +405,30 @@ mod tests {
     fn seeded_steamuser_merges_into_vista_folders() {
         // Steam's cloud download wrote WinAppDataLocal's files under its XP name before MacNeutron ever ran.
         let prefix = make_prefix("u", None);
-        seed(&prefix, "steamuser/Local Settings/Application Data/G/s.sav", "cloud");
+        seed(
+            &prefix,
+            "steamuser/Local Settings/Application Data/G/s.sav",
+            "cloud",
+        );
         let report = apply(&prefix, "u");
-        assert_eq!(read(&prefix, "u/AppData/Local/G/s.sav").as_deref(), Some("cloud"));
+        assert_eq!(
+            read(&prefix, "u/AppData/Local/G/s.sav").as_deref(),
+            Some("cloud")
+        );
         // the path Steam watches
-        assert_eq!(read(&prefix, "steamuser/Local Settings/Application Data/G/s.sav").as_deref(), Some("cloud"));
+        assert_eq!(
+            read(&prefix, "steamuser/Local Settings/Application Data/G/s.sav").as_deref(),
+            Some("cloud")
+        );
         assert_eq!(link(&prefix, "steamuser").as_deref(), Some("u"));
-        assert_eq!(read(&prefix, "steamuser BACKUP/Local Settings/Application Data/G/s.sav").as_deref(), Some("cloud"));
+        assert_eq!(
+            read(
+                &prefix,
+                "steamuser BACKUP/Local Settings/Application Data/G/s.sav"
+            )
+            .as_deref(),
+            Some("cloud")
+        );
         assert_eq!(report.conflicts, 0);
     }
 
@@ -362,11 +436,21 @@ mod tests {
     fn a_differing_file_changes_nothing() {
         let prefix = make_prefix("u", None);
         seed(&prefix, "u/AppData/Local/G/s.sav", "local");
-        seed(&prefix, "steamuser/Local Settings/Application Data/G/s.sav", "cloud");
+        seed(
+            &prefix,
+            "steamuser/Local Settings/Application Data/G/s.sav",
+            "cloud",
+        );
         let report = apply(&prefix, "u");
         assert!(is_real_folder(&prefix, "steamuser"));
-        assert_eq!(read(&prefix, "steamuser/Local Settings/Application Data/G/s.sav").as_deref(), Some("cloud"));
-        assert_eq!(read(&prefix, "u/AppData/Local/G/s.sav").as_deref(), Some("local"));
+        assert_eq!(
+            read(&prefix, "steamuser/Local Settings/Application Data/G/s.sav").as_deref(),
+            Some("cloud")
+        );
+        assert_eq!(
+            read(&prefix, "u/AppData/Local/G/s.sav").as_deref(),
+            Some("local")
+        );
         assert!(!is_real_folder(&prefix, "steamuser BACKUP"));
         assert_eq!(report.conflicts, 1);
     }
@@ -396,7 +480,10 @@ mod tests {
         let prefix = make_prefix("steamuser", None);
         apply(&prefix, "steamuser");
         assert!(is_real_folder(&prefix, "steamuser"));
-        assert_eq!(link(&prefix, "steamuser/Application Data").as_deref(), Some("AppData/Roaming"));
+        assert_eq!(
+            link(&prefix, "steamuser/Application Data").as_deref(),
+            Some("AppData/Roaming")
+        );
     }
 
     #[test]
@@ -425,9 +512,16 @@ mod tests {
         // Save paths hold SteamIDs, account IDs in hex, persona names; launcher.log ends up in bug reports (spec 4.2).
         let prefix = make_prefix("u", None);
         seed(&prefix, "u/AppData/Local/G/0110000103a5b7c9/x", "local");
-        seed(&prefix, "steamuser/Local Settings/Application Data/G/0110000103a5b7c9/x", "cloud");
+        seed(
+            &prefix,
+            "steamuser/Local Settings/Application Data/G/0110000103a5b7c9/x",
+            "cloud",
+        );
         let report = apply(&prefix, "u");
-        assert!(report.notes.iter().any(|n| n.contains("(e.g. Local Settings/Application Data/G/\u{2026})")));
+        assert!(report
+            .notes
+            .iter()
+            .any(|n| n.contains("(e.g. Local Settings/Application Data/G/\u{2026})")));
         assert!(!report.notes.join("").contains("a5b7c9"));
     }
 
@@ -439,7 +533,10 @@ mod tests {
         let prefix = make_prefix("u", Some(&documents));
         seed(&prefix, "steamuser/My Documents/G/a", "cloud");
         apply(&prefix, "u");
-        assert_eq!(std::fs::read_to_string(documents.join("G/a")).unwrap(), "cloud");
+        assert_eq!(
+            std::fs::read_to_string(documents.join("G/a")).unwrap(),
+            "cloud"
+        );
         assert_eq!(link(&prefix, "steamuser").as_deref(), Some("u"));
     }
 
@@ -447,7 +544,11 @@ mod tests {
     fn a_rerun_after_clones_finishes_the_swap() {
         // A launch killed after cloning but before the swap left equal copies in the profile.
         let prefix = make_prefix("u", None);
-        seed(&prefix, "steamuser/Local Settings/Application Data/G/s.sav", "cloud");
+        seed(
+            &prefix,
+            "steamuser/Local Settings/Application Data/G/s.sav",
+            "cloud",
+        );
         seed(&prefix, "u/AppData/Local/G/s.sav", "cloud");
         let report = apply(&prefix, "u");
         assert_eq!(link(&prefix, "steamuser").as_deref(), Some("u"));
@@ -458,7 +559,11 @@ mod tests {
     fn file_against_folder_refuses_the_merge() {
         let prefix = make_prefix("u", None);
         seed(&prefix, "u/AppData/Roaming/G/inner", "local folder's file");
-        seed(&prefix, "steamuser/Application Data/G", "a file where the profile has a folder");
+        seed(
+            &prefix,
+            "steamuser/Application Data/G",
+            "a file where the profile has a folder",
+        );
         apply(&prefix, "u");
         assert!(is_real_folder(&prefix, "steamuser"));
         assert_eq!(
@@ -482,7 +587,10 @@ mod tests {
         std::fs::create_dir_all(users(&prefix, "steamuser BACKUP")).unwrap();
         seed(&prefix, "steamuser/Saved Games/G/x", "cloud");
         apply(&prefix, "u");
-        assert_eq!(read(&prefix, "steamuser BACKUP 2/Saved Games/G/x").as_deref(), Some("cloud"));
+        assert_eq!(
+            read(&prefix, "steamuser BACKUP 2/Saved Games/G/x").as_deref(),
+            Some("cloud")
+        );
         assert_eq!(link(&prefix, "steamuser").as_deref(), Some("u"));
     }
 
@@ -495,7 +603,10 @@ mod tests {
         seed(&prefix, "SteamUser/AppData/Local/G/s.sav", "local");
         let report = apply(&prefix, "SteamUser");
         assert!(is_real_folder(&prefix, "SteamUser"));
-        assert_eq!(read(&prefix, "SteamUser/AppData/Local/G/s.sav").as_deref(), Some("local"));
+        assert_eq!(
+            read(&prefix, "SteamUser/AppData/Local/G/s.sav").as_deref(),
+            Some("local")
+        );
         assert!(!is_real_folder(&prefix, "steamuser BACKUP"));
         assert_eq!(report.conflicts, 0);
     }
@@ -509,7 +620,10 @@ mod tests {
         unix_symlink("old", users(&prefix, "steamuser")).unwrap();
         let report = apply(&prefix, "u");
         assert_eq!(link(&prefix, "steamuser").as_deref(), Some("old"));
-        assert_eq!(read(&prefix, "steamuser/AppData/Local/G/s.sav").as_deref(), Some("cloud-synced"));
+        assert_eq!(
+            read(&prefix, "steamuser/AppData/Local/G/s.sav").as_deref(),
+            Some("cloud-synced")
+        );
         assert_eq!(report.conflicts, 1);
     }
 
@@ -528,7 +642,10 @@ mod tests {
         let prefix = make_prefix("u", None);
         unix_symlink("./AppData/Roaming", users(&prefix, "u/Application Data")).unwrap();
         let report = apply(&prefix, "u");
-        assert_eq!(link(&prefix, "u/Application Data").as_deref(), Some("./AppData/Roaming"));
+        assert_eq!(
+            link(&prefix, "u/Application Data").as_deref(),
+            Some("./AppData/Roaming")
+        );
         assert_eq!(report, ProfileLinkReport::default());
     }
 
@@ -537,12 +654,27 @@ mod tests {
         // Opening both trees in Finder (to back up saves, say) leaves a different .DS_Store in each.
         let prefix = make_prefix("u", None);
         seed(&prefix, "u/AppData/Local/G/.DS_Store", "finder here");
-        seed(&prefix, "steamuser/Local Settings/Application Data/G/.DS_Store", "finder there");
-        seed(&prefix, "steamuser/Local Settings/Application Data/G/._s.sav", "resource fork");
-        seed(&prefix, "steamuser/Local Settings/Application Data/G/s.sav", "cloud");
+        seed(
+            &prefix,
+            "steamuser/Local Settings/Application Data/G/.DS_Store",
+            "finder there",
+        );
+        seed(
+            &prefix,
+            "steamuser/Local Settings/Application Data/G/._s.sav",
+            "resource fork",
+        );
+        seed(
+            &prefix,
+            "steamuser/Local Settings/Application Data/G/s.sav",
+            "cloud",
+        );
         let report = apply(&prefix, "u");
         assert_eq!(link(&prefix, "steamuser").as_deref(), Some("u"));
-        assert_eq!(read(&prefix, "u/AppData/Local/G/s.sav").as_deref(), Some("cloud"));
+        assert_eq!(
+            read(&prefix, "u/AppData/Local/G/s.sav").as_deref(),
+            Some("cloud")
+        );
         assert_eq!(report.conflicts, 0);
     }
 
@@ -572,6 +704,9 @@ mod tests {
 
     #[test]
     fn redacts_below_the_game_folder() {
-        assert_eq!(ProfileLinks::redacted("AppData/Local/Game/12345/save"), "AppData/Local/Game/\u{2026}");
+        assert_eq!(
+            ProfileLinks::redacted("AppData/Local/Game/12345/save"),
+            "AppData/Local/Game/\u{2026}"
+        );
     }
 }

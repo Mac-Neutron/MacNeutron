@@ -12,7 +12,8 @@ use macneutron_core::process_runner::SystemProcessRunner;
 use macneutron_core::updater::{self, UpdateError};
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy, NSRunningApplication,
+    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy,
+    NSRunningApplication,
 };
 use objc2_foundation::{ns_string, MainThreadMarker, NSBundle, NSDate, NSRunLoop, NSString};
 
@@ -41,7 +42,9 @@ fn run() -> i32 {
         &mut |message, informative, buttons| alert(mtm, message, informative, buttons),
         |team| install(&me, team, &version),
         || {
-            let _ = std::process::Command::new("/usr/bin/open").arg(app_installer::target()).status();
+            let _ = std::process::Command::new("/usr/bin/open")
+                .arg(app_installer::target())
+                .status();
         },
     )
 }
@@ -56,7 +59,11 @@ fn flow(
     open: impl FnOnce(),
 ) -> i32 {
     let Some(team) = team else {
-        alert("This installer isn't signed by MacNeutron's developer.", "", &["OK"]);
+        alert(
+            "This installer isn't signed by MacNeutron's developer.",
+            "",
+            &["OK"],
+        );
         return 1;
     };
     let question = format!("Install MacNeutron {version} in Applications?");
@@ -81,14 +88,27 @@ fn install(me: &Path, team: &str, version: &str) -> Result<(), String> {
     // here and shown in place of the stand-in error.
     let refused: RefCell<Option<UpdateError>> = RefCell::new(None);
     let verify = |bundle: &Path| {
-        updater::verify(bundle, team, version, &log, &runner, &updater::identifiers()).map_err(|error| {
+        updater::verify(
+            bundle,
+            team,
+            version,
+            &log,
+            &runner,
+            &updater::identifiers(),
+        )
+        .map_err(|error| {
             *refused.borrow_mut() = Some(error);
             AppInstallerError::StillRunning
         })
     };
     let quit = quit_macneutron;
-    app_installer::install(&bundled, &app_installer::target(), &runner, &verify, &quit)
-        .map_err(|error| refused.take().map_or_else(|| error.to_string(), |refusal| refusal.to_string()))
+    app_installer::install(&bundled, &app_installer::target(), &runner, &verify, &quit).map_err(
+        |error| {
+            refused
+                .take()
+                .map_or_else(|| error.to_string(), |refusal| refusal.to_string())
+        },
+    )
 }
 
 /// Every running MacNeutron asked to quit, waited for up to 30 s; true when none is left (none running is true: the
@@ -96,7 +116,10 @@ fn install(me: &Path, team: &str, version: &str) -> Result<(), String> {
 fn quit_macneutron() -> bool {
     let apps: Vec<Retained<NSRunningApplication>> = updater::identifiers()
         .iter()
-        .flat_map(|id| NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(id)).to_vec())
+        .flat_map(|id| {
+            NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(id))
+                .to_vec()
+        })
         .collect();
     for app in &apps {
         app.terminate();
@@ -133,12 +156,23 @@ mod tests {
 
     impl Front {
         fn new(answers: &[usize]) -> Self {
-            Front { answers: answers.to_vec(), shown: Vec::new() }
+            Front {
+                answers: answers.to_vec(),
+                shown: Vec::new(),
+            }
         }
 
         fn alert(&mut self, message: &str, informative: &str, buttons: &[&str]) -> usize {
-            self.shown.push((message.into(), informative.into(), buttons.iter().map(|b| b.to_string()).collect()));
-            if self.answers.is_empty() { 0 } else { self.answers.remove(0) }
+            self.shown.push((
+                message.into(),
+                informative.into(),
+                buttons.iter().map(|b| b.to_string()).collect(),
+            ));
+            if self.answers.is_empty() {
+                0
+            } else {
+                self.answers.remove(0)
+            }
         }
     }
 
@@ -165,38 +199,66 @@ mod tests {
         (code, installed.take(), opened.get())
     }
 
-    fn alert_of(message: &str, informative: &str, buttons: &[&str]) -> (String, String, Vec<String>) {
-        (message.into(), informative.into(), buttons.iter().map(|b| b.to_string()).collect())
+    fn alert_of(
+        message: &str,
+        informative: &str,
+        buttons: &[&str],
+    ) -> (String, String, Vec<String>) {
+        (
+            message.into(),
+            informative.into(),
+            buttons.iter().map(|b| b.to_string()).collect(),
+        )
     }
 
     #[test]
     fn an_unsigned_installer_installs_nothing() {
         let mut front = Front::new(&[]);
         assert_eq!(run_flow(None, false, &mut front, Ok(())), (1, None, false));
-        assert_eq!(front.shown, [alert_of("This installer isn't signed by MacNeutron's developer.", "", &["OK"])]);
+        assert_eq!(
+            front.shown,
+            [alert_of(
+                "This installer isn't signed by MacNeutron's developer.",
+                "",
+                &["OK"]
+            )]
+        );
     }
 
     #[test]
     fn it_asks_once_and_installs_with_its_team() {
         let mut front = Front::new(&[0]);
-        assert_eq!(run_flow(Some("TEAM"), false, &mut front, Ok(())), (0, Some("TEAM".into()), true));
+        assert_eq!(
+            run_flow(Some("TEAM"), false, &mut front, Ok(())),
+            (0, Some("TEAM".into()), true)
+        );
         assert_eq!(
             front.shown,
-            [alert_of("Install MacNeutron 1.2.3 in Applications?", "MacNeutron will quit.", &["Install", "Cancel"])]
+            [alert_of(
+                "Install MacNeutron 1.2.3 in Applications?",
+                "MacNeutron will quit.",
+                &["Install", "Cancel"]
+            )]
         );
     }
 
     #[test]
     fn cancel_installs_nothing() {
         let mut front = Front::new(&[1]);
-        assert_eq!(run_flow(Some("TEAM"), false, &mut front, Ok(())), (0, None, false));
+        assert_eq!(
+            run_flow(Some("TEAM"), false, &mut front, Ok(())),
+            (0, None, false)
+        );
         assert_eq!(front.shown.len(), 1);
     }
 
     #[test]
     fn the_apps_update_isnt_asked_again() {
         let mut front = Front::new(&[]);
-        assert_eq!(run_flow(Some("TEAM"), true, &mut front, Ok(())), (0, Some("TEAM".into()), true));
+        assert_eq!(
+            run_flow(Some("TEAM"), true, &mut front, Ok(())),
+            (0, Some("TEAM".into()), true)
+        );
         assert!(front.shown.is_empty());
     }
 
@@ -204,7 +266,8 @@ mod tests {
     fn a_refused_verify_is_the_alert() {
         // No Contents/Info.plist in the bundled app: updater::verify refuses it before app_installer looks at
         // /Applications or quits anything.
-        let me = std::env::temp_dir().join(format!("macneutron-installer-test-{}", std::process::id()));
+        let me =
+            std::env::temp_dir().join(format!("macneutron-installer-test-{}", std::process::id()));
         std::fs::create_dir_all(me.join("Contents/Helpers/MacNeutron.app")).unwrap();
         let result = install(&me, "TEAM", "1.2.3");
         let _ = std::fs::remove_dir_all(&me);
@@ -216,7 +279,10 @@ mod tests {
     fn a_failure_is_an_alert_and_opens_nothing() {
         let mut front = Front::new(&[]);
         let error = AppInstallerError::StillRunning.to_string();
-        assert_eq!(run_flow(Some("TEAM"), true, &mut front, Err(error.clone())), (1, Some("TEAM".into()), false));
+        assert_eq!(
+            run_flow(Some("TEAM"), true, &mut front, Err(error.clone())),
+            (1, Some("TEAM".into()), false)
+        );
         assert_eq!(front.shown, [alert_of(&error, "", &["OK"])]);
     }
 }

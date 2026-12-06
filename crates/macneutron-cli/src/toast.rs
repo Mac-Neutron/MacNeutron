@@ -15,10 +15,11 @@ use objc2::runtime::AnyObject;
 use objc2::MainThreadOnly;
 use objc2_app_kit::{
     NSAccessibilityAnnouncementKey, NSAccessibilityAnnouncementRequestedNotification,
-    NSAccessibilityPostNotificationWithUserInfo, NSAnimatablePropertyContainer, NSAnimationContext, NSApplication,
-    NSApplicationActivationPolicy, NSBackingStoreType, NSColor, NSControlSize, NSFont, NSFontWeightSemibold,
-    NSGlassEffectView, NSPanel, NSProgressIndicator, NSProgressIndicatorStyle, NSScreen, NSShadow,
-    NSStatusWindowLevel, NSTextField, NSView, NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSAccessibilityPostNotificationWithUserInfo, NSAnimatablePropertyContainer, NSAnimationContext,
+    NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColor, NSControlSize,
+    NSFont, NSFontWeightSemibold, NSGlassEffectView, NSPanel, NSProgressIndicator,
+    NSProgressIndicatorStyle, NSScreen, NSShadow, NSStatusWindowLevel, NSTextField, NSView,
+    NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_foundation::{MainThreadMarker, NSDictionary, NSPoint, NSRect, NSSize, NSString};
 
@@ -91,7 +92,8 @@ pub fn run(title: &str, message: &str, until: Option<&str>) -> ! {
     announce(&panel, &format!("{title}. {message}"));
     std::thread::spawn(|| {
         for line in messages(std::io::stdin().lock()) {
-            DispatchQueue::main().exec_async(move || layout(MainThreadMarker::new().unwrap(), &line));
+            DispatchQueue::main()
+                .exec_async(move || layout(MainThreadMarker::new().unwrap(), &line));
         }
         DispatchQueue::main().exec_async(finish);
     });
@@ -109,7 +111,9 @@ pub fn run(title: &str, message: &str, until: Option<&str>) -> ! {
 }
 
 fn finish() {
-    let Some(panel) = SHOWN.with(|shown| shown.borrow_mut().take()) else { std::process::exit(0) };
+    let Some(panel) = SHOWN.with(|shown| shown.borrow_mut().take()) else {
+        std::process::exit(0)
+    };
     fade(&panel, 0.0);
     std::thread::spawn(|| {
         std::thread::sleep(Duration::from_secs_f64(FADE));
@@ -127,7 +131,10 @@ fn fade(panel: &NSPanel, to: f64) {
 fn announce(panel: &NSPanel, text: &str) {
     let text = NSString::from_str(text);
     unsafe {
-        let info = NSDictionary::<NSString, AnyObject>::from_slices(&[NSAccessibilityAnnouncementKey], &[&*text]);
+        let info = NSDictionary::<NSString, AnyObject>::from_slices(
+            &[NSAccessibilityAnnouncementKey],
+            &[&*text],
+        );
         let notification = NSAccessibilityAnnouncementRequestedNotification;
         NSAccessibilityPostNotificationWithUserInfo(panel, notification, Some(&info));
     }
@@ -177,7 +184,9 @@ fn make_views(mtm: MainThreadMarker, title: &str, message: &str) -> Views {
     spinner.setIndeterminate(true);
     unsafe { spinner.startAnimation(None) };
     let title = NSTextField::labelWithString(&NSString::from_str(title), mtm);
-    title.setFont(Some(&NSFont::systemFontOfSize_weight(13.0, unsafe { NSFontWeightSemibold })));
+    title.setFont(Some(&NSFont::systemFontOfSize_weight(13.0, unsafe {
+        NSFontWeightSemibold
+    })));
     title.setTextColor(Some(&NSColor::labelColor()));
     let message = NSTextField::wrappingLabelWithString(&NSString::from_str(message), mtm);
     message.setFont(Some(&NSFont::systemFontOfSize(12.0)));
@@ -186,7 +195,14 @@ fn make_views(mtm: MainThreadMarker, title: &str, message: &str) -> Views {
         content.addSubview(view);
     }
     panel.setContentView(Some(&root));
-    Views { panel, root, card, spinner, title, message }
+    Views {
+        panel,
+        root,
+        card,
+        spinner,
+        title,
+        message,
+    }
 }
 
 /// Shows `message` and fits the panel around it, its top edge where it was (centred at the top of the screen at
@@ -200,37 +216,63 @@ fn layout(mtm: MainThreadMarker, message: &str) {
         let message_height = v
             .message
             .cell()
-            .map(|cell| cell.cellSizeForBounds(NSRect::new(NSPoint::ZERO, NSSize::new(text_width, 10_000.0))).height)
+            .map(|cell| {
+                cell.cellSizeForBounds(NSRect::new(
+                    NSPoint::ZERO,
+                    NSSize::new(text_width, 10_000.0),
+                ))
+                .height
+            })
             .unwrap_or(0.0)
             .ceil();
         let text_height = title_height + LINE_SPACING + message_height;
         let inner = text_height.max(SPINNER_BOX);
         let card_height = inner + 2.0 * INSET_Y;
-        let size = NSSize::new(CARD_WIDTH + 2.0 * MARGIN_X, card_height + MARGIN_TOP + MARGIN_BOTTOM);
+        let size = NSSize::new(
+            CARD_WIDTH + 2.0 * MARGIN_X,
+            card_height + MARGIN_TOP + MARGIN_BOTTOM,
+        );
 
         let spinner = v.spinner.fittingSize();
         v.spinner.setFrame(NSRect::new(
-            NSPoint::new(INSET_X + (SPINNER_BOX - spinner.width) / 2.0, INSET_Y + (inner - spinner.height) / 2.0),
+            NSPoint::new(
+                INSET_X + (SPINNER_BOX - spinner.width) / 2.0,
+                INSET_Y + (inner - spinner.height) / 2.0,
+            ),
             spinner,
         ));
         let x = INSET_X + SPINNER_BOX + SPACING;
         let bottom = INSET_Y + (inner - text_height) / 2.0;
-        v.message.setFrame(NSRect::new(NSPoint::new(x, bottom), NSSize::new(text_width, message_height)));
+        v.message.setFrame(NSRect::new(
+            NSPoint::new(x, bottom),
+            NSSize::new(text_width, message_height),
+        ));
         v.title.setFrame(NSRect::new(
             NSPoint::new(x, bottom + message_height + LINE_SPACING),
             NSSize::new(text_width, title_height),
         ));
-        v.card.setFrame(NSRect::new(NSPoint::new(MARGIN_X, MARGIN_BOTTOM), NSSize::new(CARD_WIDTH, card_height)));
+        v.card.setFrame(NSRect::new(
+            NSPoint::new(MARGIN_X, MARGIN_BOTTOM),
+            NSSize::new(CARD_WIDTH, card_height),
+        ));
         v.root.setFrame(NSRect::new(NSPoint::ZERO, size));
 
         let old = v.panel.frame();
         let top_left = if old.size.width > 0.0 {
             NSPoint::new(old.origin.x, old.origin.y + old.size.height)
         } else {
-            let area = NSScreen::mainScreen(mtm).map(|screen| screen.visibleFrame()).unwrap_or(NSRect::ZERO);
-            NSPoint::new(area.origin.x + area.size.width / 2.0 - size.width / 2.0, area.origin.y + area.size.height)
+            let area = NSScreen::mainScreen(mtm)
+                .map(|screen| screen.visibleFrame())
+                .unwrap_or(NSRect::ZERO);
+            NSPoint::new(
+                area.origin.x + area.size.width / 2.0 - size.width / 2.0,
+                area.origin.y + area.size.height,
+            )
         };
-        v.panel.setFrame_display(NSRect::new(NSPoint::new(top_left.x, top_left.y - size.height), size), true);
+        v.panel.setFrame_display(
+            NSRect::new(NSPoint::new(top_left.x, top_left.y - size.height), size),
+            true,
+        );
     });
 }
 
@@ -247,9 +289,19 @@ mod tests {
         assert_eq!(arguments(&strings(&[])), None);
         assert_eq!(arguments(&strings(&["T"])), None);
         assert_eq!(arguments(&strings(&["T", "M"])), Some(("T", "M", None)));
-        assert_eq!(arguments(&strings(&["T", "M", "/tmp/shown", "extra"])), Some(("T", "M", Some("/tmp/shown"))));
+        assert_eq!(
+            arguments(&strings(&["T", "M", "/tmp/shown", "extra"])),
+            Some(("T", "M", Some("/tmp/shown")))
+        );
         // main.rs leaves a short one to run: usage
-        assert_eq!(crate::run(&strings(&["toast", "T"]), &Default::default(), std::path::Path::new("/x")), 2);
+        assert_eq!(
+            crate::run(
+                &strings(&["toast", "T"]),
+                &Default::default(),
+                std::path::Path::new("/x")
+            ),
+            2
+        );
     }
 
     #[test]

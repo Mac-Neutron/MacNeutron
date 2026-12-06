@@ -28,15 +28,22 @@ impl LaunchOptions {
             environment.insert(word[..equals].to_string(), word[equals + 1..].to_string());
             index += 1;
         }
-        (environment, words[index..].iter().map(|w| w.to_string()).collect())
+        (
+            environment,
+            words[index..].iter().map(|w| w.to_string()).collect(),
+        )
     }
 
     /// Each app's non-empty Launch Options in Steam's `localconfig.vdf`, read only (Steam saves the file when it quits,
     /// so an edit made in Steam can show late). An unreadable file gives none.
     pub fn steam_lines(local_config: &Path) -> BTreeMap<u32, String> {
         let mut lines = BTreeMap::new();
-        let Ok(text) = std::fs::read_to_string(local_config) else { return lines };
-        let Ok(nodes) = KeyValues::parse(&text) else { return lines };
+        let Ok(text) = std::fs::read_to_string(local_config) else {
+            return lines;
+        };
+        let Ok(nodes) = KeyValues::parse(&text) else {
+            return lines;
+        };
         let Some(apps) = node_at(
             &nodes,
             &["UserLocalConfigStore", "Software", "Valve", "Steam", "apps"],
@@ -44,8 +51,12 @@ impl LaunchOptions {
             return lines;
         };
         for app in apps.children() {
-            let Some(id) = KeyValues::unescape(&app.key).parse::<u32>().ok() else { continue };
-            let Some(line) = node_at(app.children(), &["LaunchOptions"]).and_then(|n| n.string_value()) else {
+            let Some(id) = KeyValues::unescape(&app.key).parse::<u32>().ok() else {
+                continue;
+            };
+            let Some(line) =
+                node_at(app.children(), &["LaunchOptions"]).and_then(|n| n.string_value())
+            else {
                 continue;
             };
             if !line.is_empty() {
@@ -61,7 +72,10 @@ impl LaunchOptions {
         let mut problems = Vec::new();
         if let Some(first) = steam_line.split_whitespace().next() {
             if Self::is_assignment(first) {
-                problems.push("Steam can't start the game with this line: begin it with /usr/bin/env".to_string());
+                problems.push(
+                    "Steam can't start the game with this line: begin it with /usr/bin/env"
+                        .to_string(),
+                );
             }
         }
         let overridden: Vec<String> = Self::parse(steam_line)
@@ -72,15 +86,22 @@ impl LaunchOptions {
             .into_iter()
             .collect();
         if !overridden.is_empty() {
-            problems.push(format!("Steam's launch options override: {}", overridden.join(", ")));
+            problems.push(format!(
+                "Steam's launch options override: {}",
+                overridden.join(", ")
+            ));
         }
         problems
     }
 
     /// `NAME=value`, `NAME` a shell name.
     pub fn is_assignment(word: &str) -> bool {
-        let Some(equals) = word.find('=') else { return false };
-        let Some(first) = word.chars().next() else { return false };
+        let Some(equals) = word.find('=') else {
+            return false;
+        };
+        let Some(first) = word.chars().next() else {
+            return false;
+        };
         if !(first == '_' || first.is_ascii_alphabetic()) {
             return false;
         }
@@ -96,13 +117,19 @@ mod tests {
     use std::collections::BTreeMap;
 
     fn env(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
 
     #[test]
     fn split_into_variables_and_arguments() {
         let plain = LO::parse("DXMT_D3D12_SM6=0 MACNEUTRON_LOG=1 -dx12 -windowed");
-        assert_eq!(plain.0, env(&[("DXMT_D3D12_SM6", "0"), ("MACNEUTRON_LOG", "1")]));
+        assert_eq!(
+            plain.0,
+            env(&[("DXMT_D3D12_SM6", "0"), ("MACNEUTRON_LOG", "1")])
+        );
         assert_eq!(plain.1, vec!["-dx12", "-windowed"]);
 
         let pasted = LO::parse("/usr/bin/env A=1 -foo %command% -bar");
@@ -126,7 +153,11 @@ mod tests {
         assert_eq!(
             LO::problems(
                 "/usr/bin/env MACNEUTRON_LOG=1 DXMT_MAX_ANISOTROPY=4 %command%",
-                &env(&[("DXMT_MAX_ANISOTROPY", "16"), ("MACNEUTRON_LOG", "1"), ("X", "1")]),
+                &env(&[
+                    ("DXMT_MAX_ANISOTROPY", "16"),
+                    ("MACNEUTRON_LOG", "1"),
+                    ("X", "1")
+                ]),
             ),
             vec!["Steam's launch options override: DXMT_MAX_ANISOTROPY, MACNEUTRON_LOG"]
         );

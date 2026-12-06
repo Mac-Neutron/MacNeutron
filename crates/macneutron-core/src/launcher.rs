@@ -15,8 +15,8 @@ use crate::launch_environment::LaunchEnvironment;
 use crate::launcher_log::{iso8601_now, LauncherLog};
 use crate::micro_vm::{MicroVM, UserShare};
 use crate::pe_image;
+use crate::prefix_manager::{PrefixManager, Prepared};
 use crate::preflight::{AppleScriptNotifier, Notifier, Preflight};
-use crate::prefix_manager::{Prepared, PrefixManager};
 use crate::process_runner::{ProcessRunner, SystemProcessRunner};
 use crate::profile_links::{ProfileLinkReport, ProfileLinks};
 use crate::shader_precache::ShaderPrecache;
@@ -159,7 +159,10 @@ impl Launcher {
             Err(error) => return self.fail(&error.to_string(), argv, false, None),
         };
         let game_settings = self.settings.load(&context.app_id).unwrap_or_else(|error| {
-            self.log.append(&format!("note: ignoring unreadable game settings for {}: {error}", context.app_id));
+            self.log.append(&format!(
+                "note: ignoring unreadable game settings for {}: {error}",
+                context.app_id
+            ));
             // The defaults still apply (16x anisotropic filtering is a default, not an empty setting).
             GameSettings::default()
         });
@@ -170,15 +173,26 @@ impl Launcher {
         if request.verb == Verb::WaitForExitAndRun {
             request.arguments.extend(game_settings.launch_arguments());
         }
-        let logging = matches!(environment.get("MACNEUTRON_LOG").map(String::as_str), Some("1" | "2"));
+        let logging = matches!(
+            environment.get("MACNEUTRON_LOG").map(String::as_str),
+            Some("1" | "2")
+        );
         // A performance build (X.Y.Zp) keeps one launcher.log line a launch unless MACNEUTRON_LOG asks for more.
-        self.log.set_quiet(self.layout.is_performance_build() && !logging);
+        self.log
+            .set_quiet(self.layout.is_performance_build() && !logging);
         let game_log = logging.then(|| self.log.game_log(&context.app_id));
         let game_log = game_log.as_deref();
         let vm_wanted = MicroVM::wanted(&environment, request.verb);
         // A game in a Steam library: in the VM.
-        let vm_target = if vm_wanted { MicroVM::guest_path(&request.target) } else { None };
-        let identity = match self.preflight.check(&self.layout, &request, vm_target.is_some()) {
+        let vm_target = if vm_wanted {
+            MicroVM::guest_path(&request.target)
+        } else {
+            None
+        };
+        let identity = match self
+            .preflight
+            .check(&self.layout, &request, vm_target.is_some())
+        {
             Ok(identity) => identity,
             Err(error) => return self.fail(&error.to_string(), argv, true, game_log),
         };
@@ -188,7 +202,10 @@ impl Launcher {
             && request.verb == Verb::Run
             && pe_image::machine(Path::new(&request.target)) == Some(pe_image::I386)
         {
-            let name = Path::new(&request.target).file_name().unwrap_or_default().to_string_lossy();
+            let name = Path::new(&request.target)
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy();
             self.log.append(&format!("skipped 32-bit installer {name}"));
             return 0;
         }
@@ -207,17 +224,33 @@ impl Launcher {
             if let Err(error) = self.preflight.check_vm() {
                 return self.fail(&error.to_string(), argv, true, game_log);
             }
-            return self.run_in_micro_vm(&vm, &request, &context, &library, &guest, environment, game_log, argv);
+            return self.run_in_micro_vm(
+                &vm,
+                &request,
+                &context,
+                &library,
+                &guest,
+                environment,
+                game_log,
+                argv,
+            );
         }
         if vm_wanted {
-            self.log.append(&format!("note: {} is not in a Steam library: it runs on macOS", request.target));
+            self.log.append(&format!(
+                "note: {} is not in a Steam library: it runs on macOS",
+                request.target
+            ));
         }
 
-        let (backend, note) = GraphicsBackend::select(environment.get("MACNEUTRON_GRAPHICS").map(String::as_str));
+        let (backend, note) =
+            GraphicsBackend::select(environment.get("MACNEUTRON_GRAPHICS").map(String::as_str));
         let mut env = LaunchEnvironment::build(&environment, &context, backend, logging);
         // mtld3d (Direct3D 9) writes its logs to mtld3d-logs/ beside the game's exe unless told otherwise: ours go to
         // the log folder. The user's MTLD3D_CONFIG comes after it: mtld3d applies the entries in order, so theirs win.
-        let mut mtld3d = format!("log.dir=Z:{}", self.log.directory.join("mtld3d").to_string_lossy());
+        let mut mtld3d = format!(
+            "log.dir=Z:{}",
+            self.log.directory.join("mtld3d").to_string_lossy()
+        );
         if let Some(theirs) = env.get("MTLD3D_CONFIG") {
             mtld3d = format!("{mtld3d};{theirs}");
         }
@@ -228,7 +261,9 @@ impl Launcher {
         // folder is emptied at each launch, unless the user named another. When their settings or the backend keep
         // stats.txt out of the folder, the log says so (the record's fps would come out empty).
         // A performance build has no DXMT stats or capture to turn on (compiled out).
-        if environment.get("MACNEUTRON_PERF").map(String::as_str) == Some("1") && !self.layout.is_performance_build() {
+        if environment.get("MACNEUTRON_PERF").map(String::as_str) == Some("1")
+            && !self.layout.is_performance_build()
+        {
             let mut why = None;
             if backend != GraphicsBackend::Dxmt {
                 why = Some("needs the DXMT backend");
@@ -243,10 +278,13 @@ impl Launcher {
                 }
                 let _ = std::fs::create_dir_all(&folder);
                 env.insert("DXMT_STATS".into(), "1".into());
-                env.entry("DXMT_DXIL_DUMP".into()).or_insert_with(|| directory_path(&folder));
+                env.entry("DXMT_DXIL_DUMP".into())
+                    .or_insert_with(|| directory_path(&folder));
             }
             if let Some(why) = why {
-                self.log.append(&format!("note: MACNEUTRON_PERF=1: no frame statistics in the perf folder: {why}"));
+                self.log.append(&format!(
+                    "note: MACNEUTRON_PERF=1: no frame statistics in the perf folder: {why}"
+                ));
             }
         }
         let steam_bridge = self.uses_steam_bridge(request.verb, &env);
@@ -257,13 +295,16 @@ impl Launcher {
         // runs for post-AA, and reads MACNEUTRON_NO_METALFX itself to skip only its upscaling.
         let value = |key: &str| env.get(key).map(String::as_str);
         if (request.verb == Verb::Run || request.verb == Verb::WaitForExitAndRun)
-            && (value("MACNEUTRON_NO_METALFX") != Some("1") || value("MACNEUTRON_POST_AA") == Some("cmaa2"))
+            && (value("MACNEUTRON_NO_METALFX") != Some("1")
+                || value("MACNEUTRON_POST_AA") == Some("cmaa2"))
             && value("MACNEUTRON_PRESENT").is_none()
         {
             env.insert("MACNEUTRON_PRESENT".into(), "1".into());
         }
         if matches!(request.verb, Verb::Run | Verb::WaitForExitAndRun)
-            && env.get("STEAM_DYLD_INSERT_LIBRARIES").is_some_and(|v| !v.is_empty())
+            && env
+                .get("STEAM_DYLD_INSERT_LIBRARIES")
+                .is_some_and(|v| !v.is_empty())
             && env.get("MACNEUTRON_NO_OVERLAY").map(String::as_str) != Some("1")
             && self.layout.overlay_shim().is_file()
         {
@@ -282,15 +323,27 @@ impl Launcher {
             self.runner.clone(),
             self.log.clone(),
         );
-        let (notifier, (title, message)) = (self.notifier.clone(), Self::setup_toast(&request.target));
+        let (notifier, (title, message)) =
+            (self.notifier.clone(), Self::setup_toast(&request.target));
         prefix.on_prepare = Box::new(move || {
             let toast = notifier.progress(&title, &message, None);
             Box::new(move || (toast.close)()) as Prepared
         });
 
-        match self.run_on_macos(&request, &context, &prefix, &env, backend, game_log, steam_bridge) {
+        match self.run_on_macos(
+            &request,
+            &context,
+            &prefix,
+            &env,
+            backend,
+            game_log,
+            steam_bridge,
+        ) {
             Ok(status) => {
-                let label = ToolLayout::runtime_label(self.layout.runtime_version().as_deref(), Some(&identity));
+                let label = ToolLayout::runtime_label(
+                    self.layout.runtime_version().as_deref(),
+                    Some(&identity),
+                );
                 let mut line = format!(
                     "verb={} appid={} backend={} runtime={label} exit={status}",
                     request.verb.raw_value(),
@@ -335,10 +388,12 @@ impl Launcher {
                 if !steam_bridge {
                     prefix.remove_steam_bridge()?;
                 }
-                self.runner.run(&self.layout.wineserver(), &["-w".to_string()], env, None)?;
+                self.runner
+                    .run(&self.layout.wineserver(), &["-w".to_string()], env, None)?;
                 // Shader pre-caching: after a DXMT or macOS update, rebuild the recorded pipelines before the game.
-                let precache = ShaderPrecache::enabled(backend, env)
-                    .then(|| ShaderPrecache::new(context, &self.layout, &ShaderPrecache::macos_build()));
+                let precache = ShaderPrecache::enabled(backend, env).then(|| {
+                    ShaderPrecache::new(context, &self.layout, &ShaderPrecache::macos_build())
+                });
                 if let Some(precache) = precache.as_ref().filter(|p| p.needs_replay()) {
                     let toast = self.shaders_toast(&request.target);
                     let lines = precache.replay(
@@ -364,11 +419,15 @@ impl Launcher {
                     let status = self.run_game(request, env, game_log, steam_bridge)?;
                     // Keep Steam's "running" state until every process in the prefix is gone (covers launchers that
                     // start the real game and exit).
-                    self.runner.run(&self.layout.wineserver(), &["-w".to_string()], env, None)?;
-                    if PrefixManager::wine_server_dir(&context.prefix()).is_some_and(|dir| dir.exists()) {
+                    self.runner
+                        .run(&self.layout.wineserver(), &["-w".to_string()], env, None)?;
+                    if PrefixManager::wine_server_dir(&context.prefix())
+                        .is_some_and(|dir| dir.exists())
+                    {
                         let killed = PrefixManager::sweep_stragglers(&context.prefix());
                         if !killed.is_empty() {
-                            self.log.append(&format!("note: swept Wine straggler PIDs: {killed:?}"));
+                            self.log
+                                .append(&format!("note: swept Wine straggler PIDs: {killed:?}"));
                         }
                     }
                     if let Some(precache) = &precache {
@@ -379,9 +438,18 @@ impl Launcher {
             }
             Verb::GetCompatPath | Verb::GetNativePath => {
                 prefix.prepare(env, false)?;
-                let flag = if request.verb == Verb::GetCompatPath { "-w" } else { "-u" };
-                let arguments = ["winepath.exe".to_string(), flag.to_string(), request.target.clone()];
-                self.runner.run(&self.layout.wine(), &arguments, env, None)?
+                let flag = if request.verb == Verb::GetCompatPath {
+                    "-w"
+                } else {
+                    "-u"
+                };
+                let arguments = [
+                    "winepath.exe".to_string(),
+                    flag.to_string(),
+                    request.target.clone(),
+                ];
+                self.runner
+                    .run(&self.layout.wine(), &arguments, env, None)?
             }
         })
     }
@@ -412,13 +480,20 @@ impl Launcher {
     ) -> i32 {
         // Direct3D forwarding by default (M5 passed, 2026-10-19): native DXMT on the Mac draws; =guest keeps DXMT in the
         // guest.
-        environment.entry("MACNEUTRON_VM_D3D".into()).or_insert_with(|| "forward".into());
+        environment
+            .entry("MACNEUTRON_VM_D3D".into())
+            .or_insert_with(|| "forward".into());
         let debug = LaunchEnvironment::wine_debug(&environment, game_log.is_some());
         environment.insert("WINEDEBUG".into(), debug);
         // The guest's screen is the Mac's display, so a game is offered its resolutions up to the display's own.
-        if !environment.get("MN_SCREEN").is_some_and(|s| MicroVM::is_screen_size(s)) {
+        if !environment
+            .get("MN_SCREEN")
+            .is_some_and(|s| MicroVM::is_screen_size(s))
+        {
             match (self.display)() {
-                Some((width, height)) => environment.insert("MN_SCREEN".into(), format!("{width}x{height}")),
+                Some((width, height)) => {
+                    environment.insert("MN_SCREEN".into(), format!("{width}x{height}"))
+                }
                 None => environment.remove("MN_SCREEN"),
             };
         }
@@ -431,14 +506,26 @@ impl Launcher {
         // A performance build without MACNEUTRON_LOG: no guest console, and DXMT (native and the guest's) logs nothing.
         let quiet = self.layout.is_performance_build() && game_log.is_none();
         if quiet {
-            environment.entry("DXMT_LOG_LEVEL".into()).or_insert_with(|| "none".into());
+            environment
+                .entry("DXMT_LOG_LEVEL".into())
+                .or_insert_with(|| "none".into());
         }
         if LaunchEnvironment::is_non_steam_shortcut(&environment) {
             environment.insert("MN_NON_STEAM_SHORTCUT".into(), "1".into());
         }
         self.vm_run.begin();
         let _end = Defer(|| self.vm_run.end());
-        match self.boot(vm, request, context, library, guest, environment, game_log, perf, quiet) {
+        match self.boot(
+            vm,
+            request,
+            context,
+            library,
+            guest,
+            environment,
+            game_log,
+            perf,
+            quiet,
+        ) {
             Ok(status) => status,
             Err(error) => self.fail(&error.to_string(), argv, true, game_log),
         }
@@ -471,12 +558,16 @@ impl Launcher {
                 read_only: true,
                 ..UserShare::new("eac-runtime", &runtime, MicroVM::GUEST_EAC_RUNTIME)
             });
-            environment.insert("PROTON_EAC_RUNTIME".into(), MicroVM::GUEST_EAC_RUNTIME.into());
+            environment.insert(
+                "PROTON_EAC_RUNTIME".into(),
+                MicroVM::GUEST_EAC_RUNTIME.into(),
+            );
         } else {
             environment.remove("PROTON_EAC_RUNTIME");
         }
         if request.verb == Verb::WaitForExitAndRun {
-            let game_dir = MicroVM::game_folder(guest).map(|folder| Path::new(library).join(folder));
+            let game_dir =
+                MicroVM::game_folder(guest).map(|folder| Path::new(library).join(folder));
             if let Some(kind) = game_dir.as_deref().and_then(crate::eac::detect_game) {
                 let noeac = crate::eac::launch_args_disable_eac(&request.arguments);
                 match &eac_status {
@@ -513,9 +604,12 @@ impl Launcher {
                         }
                     }
                     crate::eac::EacRuntimeStatus::Ready(_) => {
-                        let new_wow64 = environment.get("MACNEUTRON_VM_WOW64").map(String::as_str) == Some("1")
+                        let new_wow64 = environment.get("MACNEUTRON_VM_WOW64").map(String::as_str)
+                            == Some("1")
                             || environment.get("PROTON_USE_WOW64").map(String::as_str) == Some("1");
-                        if new_wow64 && pe_image::machine(Path::new(&request.target)) == Some(pe_image::I386) {
+                        if new_wow64
+                            && pe_image::machine(Path::new(&request.target)) == Some(pe_image::I386)
+                        {
                             self.log.summary(&format!(
                                 "note: appid={app_id} is a 32-bit EAC launcher/game with new WoW64 enabled; 32-bit EAC bridges (easyanticheat_x86.so) require default old WoW64"
                             ));
@@ -527,8 +621,14 @@ impl Launcher {
         // Steam's Auto-Cloud roots are the profile's XP names (ProfileLinks): a game no macOS launch prepared has
         // none, so they're made here, under the prefix's lock as PrefixManager makes them, merging what Steam's
         // launch download put in real XP-name folders.
-        let profile_name = Path::new(&shares[0].host).file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let links = with_file_lock(&context.lock_file(), || ProfileLinks::apply(&context.prefix(), &profile_name, true))?;
+        let profile_name = Path::new(&shares[0].host)
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let links = with_file_lock(&context.lock_file(), || {
+            ProfileLinks::apply(&context.prefix(), &profile_name, true)
+        })?;
         for note in &links.notes {
             self.log.append(&format!("note: {note}"));
         }
@@ -538,11 +638,14 @@ impl Launcher {
         // Where the game ran from: the app deletes the drive of a game Steam uninstalled only while Steam still lists
         // this library (UninstalledDrives), not when Steam's list was reset.
         let steamapps = Path::new(library).parent().unwrap_or(Path::new("/"));
-        std::fs::write(share.join("library"), steamapps.to_string_lossy().as_bytes())?;
+        std::fs::write(
+            share.join("library"),
+            steamapps.to_string_lossy().as_bytes(),
+        )?;
         std::fs::write(share.join("mounts"), MicroVM::mounts_file(&shares))?;
         let mounts_failed = share.join("traces/mounts.failed");
         let _ = std::fs::remove_file(&mounts_failed); // an earlier run's
-        // A crash reporter's marker and report from an earlier run: this launch's own, if any, are the next.
+                                                      // A crash reporter's marker and report from an earlier run: this launch's own, if any, are the next.
         let _ = crate::posix::remove_item(&share.join(VMCrash::MARKER));
         let _ = crate::posix::remove_item(&share.join(VMCrash::DETAILS));
         // Steam's install scripts for the game (spec 2026-10-24-macneutron-install-scripts-design): Mac Steam never
@@ -582,14 +685,21 @@ impl Launcher {
         // until the game's window shows on the Mac (macneutron-vm's MN_WINDOW_SHOWN) or the run ends, run-game.sh's
         // stages its message (the last run's word on both removed first).
         let traces = share.join("traces");
-        let (window_shown, stage, vm_exit_trace) = (traces.join("window"), traces.join("stage"), traces.join("vm-exit"));
+        let (window_shown, stage, vm_exit_trace) = (
+            traces.join("window"),
+            traces.join("stage"),
+            traces.join("vm-exit"),
+        );
         for marker in [&window_shown, &stage, &vm_exit_trace] {
             let _ = std::fs::remove_file(marker);
         }
         let mut env = environment.clone();
         // Preserve the exact `$SHARE/mounts` file written above (including eac-runtime and user Documents mounts).
         env.insert("MN_MOUNTS".into(), "keep".into());
-        env.insert("MN_WINDOW_SHOWN".into(), window_shown.to_string_lossy().into_owned());
+        env.insert(
+            "MN_WINDOW_SHOWN".into(),
+            window_shown.to_string_lossy().into_owned(),
+        );
         // The game's name on that window and its .exe's icon on the Dock tile (vm/metal/wm/host/winemac.m), not a bare
         // executable's.
         env.insert("MN_APP_NAME".into(), Self::game_name(&request.target));
@@ -600,13 +710,20 @@ impl Launcher {
             }
         }
         env.insert("MN_VM_DIR".into(), directory_path(&vm.root));
-        env.insert("MN_STATE".into(), vm.state(app_id).to_string_lossy().into_owned());
+        env.insert(
+            "MN_STATE".into(),
+            vm.state(app_id).to_string_lossy().into_owned(),
+        );
         env.insert("MN_SHARE".into(), share.to_string_lossy().into_owned());
         // vm/host/tpm.c's, while macOS asks
-        env.insert("MN_TOAST".into(), self.layout.launcher_binary().to_string_lossy().into_owned());
+        env.insert(
+            "MN_TOAST".into(),
+            self.layout.launcher_binary().to_string_lossy().into_owned(),
+        );
         // DLSS's NVIDIA extension in native DXMT too (Direct3D forwarding: it reads macneutron-vm's environment)
         if environment.get("MACNEUTRON_DLSS").map(String::as_str) == Some("1") {
-            env.entry("DXMT_ENABLE_NVEXT".into()).or_insert_with(|| "1".into());
+            env.entry("DXMT_ENABLE_NVEXT".into())
+                .or_insert_with(|| "1".into());
         }
         // Forwarded, native DXMT's shader cache and recordings are the game's, in its VM state folder (macneutron-vm
         // points DXMT at them); after a translator or macOS update its recordings replay natively before the boot.
@@ -616,8 +733,14 @@ impl Launcher {
             let state = vm.dxmt_state(app_id);
             env.insert("MN_D3D_STATE".into(), state.to_string_lossy().into_owned());
             if ShaderPrecache::enabled(GraphicsBackend::Dxmt, &environment) {
-                let key = vm.dxmt_translator().or_else(|| self.layout.dxmt_translator());
-                let builds = format!("{} {}", key.as_deref().unwrap_or("none"), ShaderPrecache::macos_build());
+                let key = vm
+                    .dxmt_translator()
+                    .or_else(|| self.layout.dxmt_translator());
+                let builds = format!(
+                    "{} {}",
+                    key.as_deref().unwrap_or("none"),
+                    ShaderPrecache::macos_build()
+                );
                 precache = Some(ShaderPrecache::with_folder(state.join("pipelines"), builds));
             }
             if let Some(precache) = precache.as_ref().filter(|p| p.needs_replay()) {
@@ -647,9 +770,16 @@ impl Launcher {
         let start = if !vm.state(app_id).exists() {
             Self::setup_toast(&request.target)
         } else {
-            (format!("Starting {}", Self::game_name(&request.target)), "Starting its game VM.".to_string())
+            (
+                format!("Starting {}", Self::game_name(&request.target)),
+                "Starting its game VM.".to_string(),
+            )
         };
-        let toast = Arc::new(self.notifier.progress(&start.0, &start.1, Some(window_shown.clone())));
+        let toast = Arc::new(self.notifier.progress(
+            &start.0,
+            &start.1,
+            Some(window_shown.clone()),
+        ));
         let launched = Arc::new(AtomicBool::new(false));
         {
             // The share is the guest's: polled.
@@ -657,7 +787,10 @@ impl Launcher {
             std::thread::spawn(move || {
                 let mut last = String::new();
                 while !launched.load(Ordering::SeqCst) {
-                    let line = std::fs::read_to_string(&stage).unwrap_or_default().trim().to_string();
+                    let line = std::fs::read_to_string(&stage)
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string();
                     if !line.is_empty() && line != last {
                         (toast.update)(&line);
                         last = line;
@@ -671,10 +804,18 @@ impl Launcher {
             (toast.close)();
         });
         if perf {
-            env.insert("MN_PRESENT_STATS".into(), share.join("traces/frames.txt").to_string_lossy().into_owned());
+            env.insert(
+                "MN_PRESENT_STATS".into(),
+                share
+                    .join("traces/frames.txt")
+                    .to_string_lossy()
+                    .into_owned(),
+            );
         }
-        env.entry("MN_RUN_TIMEOUT".into()).or_insert_with(|| "86400".into());
-        let (ram_mib, ram_warning) = MicroVM::ram_mib_for(&environment, MicroVM::host_memory_bytes());
+        env.entry("MN_RUN_TIMEOUT".into())
+            .or_insert_with(|| "86400".into());
+        let (ram_mib, ram_warning) =
+            MicroVM::ram_mib_for(&environment, MicroVM::host_memory_bytes());
         if let Some(warning) = ram_warning {
             self.log.append(&warning);
         }
@@ -688,7 +829,14 @@ impl Launcher {
             format!("{library}=/mnt/games"),
         ];
         for share in &shares {
-            arguments.push(if share.read_only { "--ro-share" } else { "--user-share" }.into());
+            arguments.push(
+                if share.read_only {
+                    "--ro-share"
+                } else {
+                    "--user-share"
+                }
+                .into(),
+            );
             arguments.push(format!("{}={}", share.tag, share.host));
         }
         if quiet {
@@ -714,10 +862,14 @@ impl Launcher {
         let reported_ram_mib = vm_exit.vm_ram_mib.unwrap_or(ram_mib);
         if killed_for_memory || status == 137 {
             let trace_status = vm_exit.status.unwrap_or(status);
-            let signal = vm_exit.signal.map_or_else(|| "none".to_string(), |s| s.to_string());
+            let signal = vm_exit
+                .signal
+                .map_or_else(|| "none".to_string(), |s| s.to_string());
             let detail = exit_detail.map_or_else(|| "none".to_string(), |d| format!("0x{d:08x}"));
-            let footprint = peak_footprint_bytes
-                .map_or_else(|| "unknown".to_string(), |b| format!("{:.1} MiB ({b} bytes)", b as f64 / (1024.0 * 1024.0)));
+            let footprint = peak_footprint_bytes.map_or_else(
+                || "unknown".to_string(),
+                |b| format!("{:.1} MiB ({b} bytes)", b as f64 / (1024.0 * 1024.0)),
+            );
             let pressure = vm_exit.host_pressure.as_deref().unwrap_or("unknown");
             self.log.summary(&format!(
                 "vm-exit: appid={app_id} status={trace_status} signal={signal} killed_for_memory={killed_for_memory} \
@@ -770,12 +922,15 @@ impl Launcher {
         }
         if let Ok(reason) = std::fs::read_to_string(&mounts_failed) {
             let first = reason.split('\n').find(|l| !l.is_empty()).unwrap_or("");
-            let message = format!("MacNeutron couldn't share this game's saves with the game VM: {first}");
+            let message =
+                format!("MacNeutron couldn't share this game's saves with the game VM: {first}");
             self.log.summary(&format!("error: {message}"));
             self.notifier.post("MacNeutron", &message);
         }
         // A logged game's log ends with the guest's console (kernel, services): the one log a player sends.
-        if let (Some(game_log), Ok(console)) = (game_log, std::fs::read_to_string(share.join("console.log"))) {
+        if let (Some(game_log), Ok(console)) =
+            (game_log, std::fs::read_to_string(share.join("console.log")))
+        {
             append(&format!("--- the VM's console ---\n{console}"), game_log);
         }
         // macneutron-vm's 7: the game's TPM didn't start, so the guest never ran (run-guest.sh removed the last
@@ -799,7 +954,8 @@ impl Launcher {
     pub(crate) fn setup_toast(target: &str) -> (String, String) {
         (
             format!("Setting up {}", Self::game_name(target)),
-            "Preparing its Windows environment. The first launch takes a minute or two.".to_string(),
+            "Preparing its Windows environment. The first launch takes a minute or two."
+                .to_string(),
         )
     }
 
@@ -808,7 +964,11 @@ impl Launcher {
         let marker = "/steamapps/common/";
         target
             .find(marker)
-            .and_then(|at| target[at + marker.len()..].split('/').find(|s| !s.is_empty()))
+            .and_then(|at| {
+                target[at + marker.len()..]
+                    .split('/')
+                    .find(|s| !s.is_empty())
+            })
             .unwrap_or("the game")
             .to_string()
     }
@@ -818,7 +978,9 @@ impl Launcher {
     pub fn terminate(&self, environment: &BTreeMap<String, String>) {
         self.stop_requested.store(true, Ordering::SeqCst);
         let _ = self.vm_run.stop(); // not left running after the launcher
-        let Ok(context) = CompatContext::new(environment) else { return };
+        let Ok(context) = CompatContext::new(environment) else {
+            return;
+        };
         // Per-game settings from the app sit underneath; variables from Steam launch options win.
         let merged = match self.settings.load(&context.app_id) {
             Ok(settings) => {
@@ -828,12 +990,17 @@ impl Launcher {
             }
             Err(_) => environment.clone(),
         };
-        let backend = GraphicsBackend::select(merged.get("MACNEUTRON_GRAPHICS").map(String::as_str)).0;
+        let backend =
+            GraphicsBackend::select(merged.get("MACNEUTRON_GRAPHICS").map(String::as_str)).0;
         let env = LaunchEnvironment::build(&merged, &context, backend, false);
-        let _ = self.runner.run(&self.layout.wineserver(), &["-k".to_string()], &env, None);
+        let _ = self
+            .runner
+            .run(&self.layout.wineserver(), &["-k".to_string()], &env, None);
         let killed = PrefixManager::sweep_stragglers(&context.prefix());
         if !killed.is_empty() {
-            self.log.append(&format!("note: swept Wine straggler PIDs on terminate: {killed:?}"));
+            self.log.append(&format!(
+                "note: swept Wine straggler PIDs on terminate: {killed:?}"
+            ));
         }
     }
 
@@ -853,9 +1020,15 @@ impl Launcher {
     fn report(&self, crash: &VMCrash, app_id: &str, game: &str, game_log: Option<&Path>) {
         let kept = self.keep(crash, app_id);
         if let Some(game_log) = game_log {
-            append(&format!("--- the game's crash reporter ---\n{}\n", crash.raw), game_log);
+            append(
+                &format!("--- the game's crash reporter ---\n{}\n", crash.raw),
+                game_log,
+            );
         }
-        let mut message = format!("{} crashed, so MacNeutron ended its game VM. ", Self::game_name(game));
+        let mut message = format!(
+            "{} crashed, so MacNeutron ended its game VM. ",
+            Self::game_name(game)
+        );
         if let Some(kept) = &kept {
             message += &format!("Its crash report is in {}.", directory_path(kept));
         } else if let Some(first) = crash.reports.first() {
@@ -863,8 +1036,14 @@ impl Launcher {
         } else {
             message += "No crash report was found; the game log may say more.";
         }
-        let kept_text = kept.as_deref().map(directory_path).unwrap_or_else(|| "none".to_string());
-        self.log.summary(&format!("crash: appid={app_id} {} kept={kept_text}", crash.summary()));
+        let kept_text = kept
+            .as_deref()
+            .map(directory_path)
+            .unwrap_or_else(|| "none".to_string());
+        self.log.summary(&format!(
+            "crash: appid={app_id} {} kept={kept_text}",
+            crash.summary()
+        ));
         self.notifier.post("MacNeutron", &message);
     }
 
@@ -875,7 +1054,11 @@ impl Launcher {
         if !source.exists() {
             return None;
         }
-        let when = if crash.when.is_empty() { iso8601_now() } else { crash.when.clone() };
+        let when = if crash.when.is_empty() {
+            iso8601_now()
+        } else {
+            crash.when.clone()
+        };
         let stamp = when.replace(':', "-");
         let root = self.log.directory.join(format!("crashes/{app_id}"));
         let mut folder = root.join(&stamp);
@@ -884,11 +1067,14 @@ impl Launcher {
             serial += 1;
             folder = root.join(format!("{stamp}-{serial}"));
         }
-        let copied = std::fs::create_dir_all(&folder).and_then(|_| copy_item(source, &folder.join("report")));
+        let copied = std::fs::create_dir_all(&folder)
+            .and_then(|_| copy_item(source, &folder.join("report")));
         match copied {
             Ok(()) => Some(folder),
             Err(error) => {
-                self.log.append(&format!("note: couldn't keep {app_id}'s crash report: {error}"));
+                self.log.append(&format!(
+                    "note: couldn't keep {app_id}'s crash report: {error}"
+                ));
                 None
             }
         }
@@ -904,11 +1090,14 @@ impl Launcher {
         // The macOS path as Steam gave it: steam.exe converts it (Proton's run_process), to S: for a game in a library.
         let mut command = Vec::with_capacity(request.arguments.len() + 2);
         if through_steam {
-            command.push(SteamBridge::steam_exe(env.get("SteamGameId").map(String::as_str)).to_string());
+            command.push(
+                SteamBridge::steam_exe(env.get("SteamGameId").map(String::as_str)).to_string(),
+            );
         }
         command.push(request.target.clone());
         command.extend(request.arguments.iter().cloned());
-        self.runner.run(&self.layout.wine(), &command, env, game_log)
+        self.runner
+            .run(&self.layout.wine(), &command, env, game_log)
     }
 
     /// Spec D2: Steam's copy and the Mac's were both kept, and only the player can choose between them.
@@ -928,8 +1117,13 @@ impl Launcher {
         if verb != Verb::Run && verb != Verb::WaitForExitAndRun {
             return false;
         }
-        if environment.get("MACNEUTRON_NO_STEAM_BRIDGE").map(String::as_str) == Some("1") {
-            self.log.append("note: Steam bridge disabled by launch option");
+        if environment
+            .get("MACNEUTRON_NO_STEAM_BRIDGE")
+            .map(String::as_str)
+            == Some("1")
+        {
+            self.log
+                .append("note: Steam bridge disabled by launch option");
             return false;
         }
         if !self.layout.steam_bridge_installed() {
@@ -949,7 +1143,8 @@ impl Launcher {
             passed.as_deref().unwrap_or("nothing")
         ));
         if !Path::new(&format!("{client}/steamclient.dylib")).exists() {
-            self.log.append(&format!("note: steamclient.dylib not found in {client}"));
+            self.log
+                .append(&format!("note: steamclient.dylib not found in {client}"));
         }
         if !env.contains_key("MACNEUTRON_STEAM_LANGUAGE") {
             if let Some(language) = self.steam.ui_language() {
@@ -966,13 +1161,27 @@ impl Launcher {
     pub(crate) fn is_redacted(key: &str) -> bool {
         let name = key.to_uppercase();
         Self::REDACTED_KEYS.contains(&key)
-            || ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "APIKEY", "API_KEY", "AUTH"]
-                .iter()
-                .any(|word| name.contains(word))
+            || [
+                "TOKEN",
+                "SECRET",
+                "PASSWORD",
+                "PASSWD",
+                "CREDENTIAL",
+                "APIKEY",
+                "API_KEY",
+                "AUTH",
+            ]
+            .iter()
+            .any(|word| name.contains(word))
             || name.ends_with("_KEY")
     }
 
-    fn write_header(&self, game_log: &Path, request: &LaunchRequest, environment: &BTreeMap<String, String>) {
+    fn write_header(
+        &self,
+        game_log: &Path,
+        request: &LaunchRequest,
+        environment: &BTreeMap<String, String>,
+    ) {
         let mut text = format!(
             "=== {} {} {} {:?}\n",
             iso8601_now(),
@@ -981,7 +1190,11 @@ impl Launcher {
             request.arguments
         );
         for (key, value) in environment {
-            let value = if Self::is_redacted(key) { "<redacted>" } else { value };
+            let value = if Self::is_redacted(key) {
+                "<redacted>"
+            } else {
+                value
+            };
             text += &format!("{key}={value}\n");
         }
         append(&text, game_log);
@@ -1002,7 +1215,11 @@ impl Launcher {
 
 fn append(text: &str, game_log: &Path) {
     use std::io::Write;
-    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(game_log) {
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(game_log)
+    {
         let _ = file.write_all(text.as_bytes());
     }
 }
@@ -1037,8 +1254,15 @@ fn copy_item(source: &Path, destination: &Path) -> std::io::Result<()> {
 fn unique() -> String {
     use std::sync::atomic::AtomicU64;
     static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    format!("{}-{nanos}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed))
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!(
+        "{}-{nanos}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    )
 }
 
 #[derive(Default)]
@@ -1056,7 +1280,9 @@ impl VmExitTrace {
     fn parse(text: &str) -> Self {
         let mut out = Self::default();
         for line in text.lines() {
-            let Some((key, value)) = line.split_once('=') else { continue };
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
             let key = key.trim();
             let value = value.trim();
             match key {
@@ -1066,13 +1292,18 @@ impl VmExitTrace {
                     let parsed = value
                         .strip_prefix("0x")
                         .or_else(|| value.strip_prefix("0X"))
-                        .map_or_else(|| value.parse::<u32>().ok(), |hex| u32::from_str_radix(hex, 16).ok());
+                        .map_or_else(
+                            || value.parse::<u32>().ok(),
+                            |hex| u32::from_str_radix(hex, 16).ok(),
+                        );
                     out.exit_detail = parsed;
                 }
                 "killed_for_memory" => {
                     out.killed_for_memory = value == "1" || value.eq_ignore_ascii_case("true");
                 }
-                "peak_footprint_bytes" => out.peak_footprint_bytes = value.parse::<u64>().ok().filter(|&b| b > 0),
+                "peak_footprint_bytes" => {
+                    out.peak_footprint_bytes = value.parse::<u64>().ok().filter(|&b| b > 0)
+                }
                 "vm_ram_mib" => out.vm_ram_mib = value.parse::<u32>().ok(),
                 "host_pressure" if !value.is_empty() => out.host_pressure = Some(value.to_string()),
                 _ => {}
@@ -1086,9 +1317,9 @@ impl VmExitTrace {
 pub(crate) mod tests {
     use super::*;
     use crate::test_support::{
-        install_fake_steam_bridge, make_steam_location, make_temp_dir, make_tool_layout, pe_bytes, registry_vdf,
-        set_runtime_version, steam_environment, wineboot_creating_prefix, write, Call, FakeRunner, RecordingNotifier,
-        TEST_IDENTITY,
+        install_fake_steam_bridge, make_steam_location, make_temp_dir, make_tool_layout, pe_bytes,
+        registry_vdf, set_runtime_version, steam_environment, wineboot_creating_prefix, write,
+        Call, FakeRunner, RecordingNotifier, TEST_IDENTITY,
     };
 
     pub(crate) fn args(words: &[&str]) -> Vec<String> {
@@ -1109,7 +1340,11 @@ pub(crate) mod tests {
             runner,
             log: Arc::new(LauncherLog::new(make_temp_dir().join("Logs"))),
             notifier,
-            preflight: Preflight::new(Box::new(|| true), Box::new(move |_| identity.clone()), Box::new(|_| true)),
+            preflight: Preflight::new(
+                Box::new(|| true),
+                Box::new(move |_| identity.clone()),
+                Box::new(|_| true),
+            ),
             settings: GameSettingsStore::new(make_temp_dir().join("games")),
             steam: make_steam_location(true),
             micro_vm_root,
@@ -1166,9 +1401,20 @@ pub(crate) mod tests {
             install_fake_steam_bridge(&layout);
         }
         let runner = Arc::new(runner);
-        let launcher = test_launcher(layout, runner.clone(), notifier.clone(), identity, make_temp_dir().join("no-vm"));
+        let launcher = test_launcher(
+            layout,
+            runner.clone(),
+            notifier.clone(),
+            identity,
+            make_temp_dir().join("no-vm"),
+        );
         let env = steam_environment(&make_temp_dir().join("compatdata/42"), "42");
-        Fixture { launcher, runner, notifier, env }
+        Fixture {
+            launcher,
+            runner,
+            notifier,
+            env,
+        }
     }
 
     fn make_fixture() -> Fixture {
@@ -1188,7 +1434,9 @@ pub(crate) mod tests {
     }
 
     fn command(call: &Call) -> Vec<String> {
-        std::iter::once(call.tool.clone()).chain(call.arguments.iter().cloned()).collect()
+        std::iter::once(call.tool.clone())
+            .chain(call.arguments.iter().cloned())
+            .collect()
     }
 
     const DXMT_OVERRIDES: &str = "dxgi=n,b;d3d10core=n,b;d3d11=n,b";
@@ -1207,10 +1455,17 @@ pub(crate) mod tests {
         // `run iscriptevaluator.exe` finds that session's wineserver alive and waits it out.
         let runner = FakeRunner::new(|call| {
             creates_prefix(call);
-            if call.arguments.first().map(String::as_str) == Some("/g/Game.exe") { 7 } else { 0 }
+            if call.arguments.first().map(String::as_str) == Some("/g/Game.exe") {
+                7
+            } else {
+                0
+            }
         });
         let f = make_fixture_with(runner, Some(TEST_IDENTITY), false);
-        assert_eq!(f.launch(&["waitforexitandrun", "/g/Game.exe", "-windowed"], &f.env), 7);
+        assert_eq!(
+            f.launch(&["waitforexitandrun", "/g/Game.exe", "-windowed"], &f.env),
+            7
+        );
         let commands: Vec<Vec<String>> = f.calls().iter().map(command).collect();
         assert_eq!(commands.len(), 6);
         assert_eq!(commands[0], args(&["wine", "wineboot", "-u"]));
@@ -1244,9 +1499,25 @@ pub(crate) mod tests {
         let f = make_fixture();
         f.launch(&["run", "/g/Game.exe"], &f.env); // prepares the prefix (its own `-w` included)
         let prepared = f.calls().len();
-        assert_eq!(f.launch(&["run", "/g/iscriptevaluator.exe", "--get-current-step", "42"], &f.env), 0);
-        let after: Vec<Vec<String>> = f.calls()[prepared..].iter().map(|c| c.arguments.clone()).collect();
-        assert_eq!(after, vec![args(&["/g/iscriptevaluator.exe", "--get-current-step", "42"])]);
+        assert_eq!(
+            f.launch(
+                &["run", "/g/iscriptevaluator.exe", "--get-current-step", "42"],
+                &f.env
+            ),
+            0
+        );
+        let after: Vec<Vec<String>> = f.calls()[prepared..]
+            .iter()
+            .map(|c| c.arguments.clone())
+            .collect();
+        assert_eq!(
+            after,
+            vec![args(&[
+                "/g/iscriptevaluator.exe",
+                "--get-current-step",
+                "42"
+            ])]
+        );
     }
 
     #[test]
@@ -1267,7 +1538,13 @@ pub(crate) mod tests {
     #[test]
     fn game_arguments_pass_through_unchanged() {
         let f = make_fixture();
-        let game = ["/Steam Library/My Game/Game.exe", "--name=\"Player One\"", "a b", "ünïcode", ""];
+        let game = [
+            "/Steam Library/My Game/Game.exe",
+            "--name=\"Player One\"",
+            "a b",
+            "ünïcode",
+            "",
+        ];
         let argv: Vec<&str> = std::iter::once("run").chain(game).collect();
         f.launch(&argv, &f.env);
         assert_eq!(f.last().arguments, args(&game));
@@ -1293,7 +1570,10 @@ pub(crate) mod tests {
         let f = make_fixture();
         let env = with(&f.env, &[("MACNEUTRON_GRAPHICS", "vulkan")]);
         assert_eq!(f.launch(&["run", "/g/Game.exe"], &env), 0);
-        assert!(f.last_env("WINEDLLOVERRIDES").unwrap().starts_with(DXMT_OVERRIDES));
+        assert!(f
+            .last_env("WINEDLLOVERRIDES")
+            .unwrap()
+            .starts_with(DXMT_OVERRIDES));
         let logged = f.launcher_log();
         assert!(logged.contains("backend=dxmt"));
         assert!(logged.contains("note=unknown MACNEUTRON_GRAPHICS 'vulkan'"));
@@ -1304,7 +1584,10 @@ pub(crate) mod tests {
         let f = make_fixture_with(wineboot_creating_prefix(0, 0.0), None, false);
         assert_eq!(f.launch(&["run", "/g/Game.exe"], &f.env), 1);
         assert!(f.calls().is_empty());
-        assert_eq!(f.notifier.posted(), ["MacNeutron's runtime is missing or damaged. Open MacNeutron to repair it."]);
+        assert_eq!(
+            f.notifier.posted(),
+            ["MacNeutron's runtime is missing or damaged. Open MacNeutron to repair it."]
+        );
         assert!(f.launcher.layout.runtime_damaged_marker().exists());
     }
 
@@ -1320,10 +1603,15 @@ pub(crate) mod tests {
     #[test]
     fn thirty_two_bit_game_is_refused_with_its_message() {
         let f = make_fixture();
-        assert_eq!(f.launch(&["waitforexitandrun", &i386_exe("Game.exe")], &f.env), 1);
+        assert_eq!(
+            f.launch(&["waitforexitandrun", &i386_exe("Game.exe")], &f.env),
+            1
+        );
         assert!(f.calls().is_empty());
         assert_eq!(f.notifier.posted(), [THIRTY_TWO_BIT_TEXT]);
-        assert!(f.launcher_log().contains(&format!("error: {THIRTY_TWO_BIT_TEXT}")));
+        assert!(f
+            .launcher_log()
+            .contains(&format!("error: {THIRTY_TWO_BIT_TEXT}")));
     }
 
     #[test]
@@ -1331,17 +1619,25 @@ pub(crate) mod tests {
         // Steam's install scripts start redistributable installers with `run`; a 32-bit one can't run, and isn't the
         // game.
         let f = make_fixture();
-        assert_eq!(f.launch(&["run", &i386_exe("Setup.exe"), "/quiet"], &f.env), 0);
+        assert_eq!(
+            f.launch(&["run", &i386_exe("Setup.exe"), "/quiet"], &f.env),
+            0
+        );
         assert!(f.calls().is_empty());
         assert!(f.notifier.posted().is_empty());
-        assert!(f.launcher_log().contains("skipped 32-bit installer Setup.exe"));
+        assert!(f
+            .launcher_log()
+            .contains("skipped 32-bit installer Setup.exe"));
     }
 
     #[test]
     fn failure_messages_reach_the_game_log() {
         let f = make_fixture();
         let env = with(&f.env, &[("MACNEUTRON_LOG", "1")]);
-        assert_eq!(f.launch(&["waitforexitandrun", &i386_exe("Game.exe")], &env), 1);
+        assert_eq!(
+            f.launch(&["waitforexitandrun", &i386_exe("Game.exe")], &env),
+            1
+        );
         assert!(read(&f.launcher.log.game_log("42")).contains(THIRTY_TWO_BIT_TEXT));
     }
 
@@ -1349,14 +1645,20 @@ pub(crate) mod tests {
     fn failed_prefix_setup_notifies_and_skips_game() {
         let f = make_fixture_with(wineboot_creating_prefix(5, 0.0), Some(TEST_IDENTITY), false);
         assert_eq!(f.launch(&["waitforexitandrun", "/g/Game.exe"], &f.env), 1);
-        assert!(!f.calls().iter().any(|c| c.arguments.first().map(String::as_str) == Some("/g/Game.exe")));
+        assert!(!f
+            .calls()
+            .iter()
+            .any(|c| c.arguments.first().map(String::as_str) == Some("/g/Game.exe")));
         assert_eq!(f.notifier.posted().len(), 1);
     }
 
     #[test]
     fn macneutron_log_sends_game_output_to_per_game_log() {
         let f = make_fixture();
-        f.launch(&["run", "/g/Game.exe"], &with(&f.env, &[("MACNEUTRON_LOG", "1")]));
+        f.launch(
+            &["run", "/g/Game.exe"],
+            &with(&f.env, &[("MACNEUTRON_LOG", "1")]),
+        );
         let game_log = f.launcher.log.game_log("42");
         assert_eq!(f.last().output, Some(game_log.clone()));
         assert!(read(&game_log).contains("WINEDEBUG=warn+all,warn-seh,+loaddll,warn+steamclient\n"));
@@ -1365,9 +1667,15 @@ pub(crate) mod tests {
     #[test]
     fn macneutron_log2_keeps_every_warning_and_the_steam_trace() {
         let f = make_fixture();
-        f.launch(&["run", "/g/Game.exe"], &with(&f.env, &[("MACNEUTRON_LOG", "2")]));
+        f.launch(
+            &["run", "/g/Game.exe"],
+            &with(&f.env, &[("MACNEUTRON_LOG", "2")]),
+        );
         assert_eq!(f.last().output, Some(f.launcher.log.game_log("42")));
-        assert_eq!(f.last_env("WINEDEBUG").as_deref(), Some("warn+all,+loaddll,+steamclient"));
+        assert_eq!(
+            f.last_env("WINEDEBUG").as_deref(),
+            Some("warn+all,+loaddll,+steamclient")
+        );
     }
 
     #[test]
@@ -1375,7 +1683,10 @@ pub(crate) mod tests {
         let f = make_fixture();
         f.launch(&["run", "/g/Game.exe"], &f.env);
         assert_eq!(f.last_env("DXMT_MAX_ANISOTROPY").as_deref(), Some("16")); // no settings file: the default
-        f.save(GameSettings { anisotropy: Some("game".into()), ..Default::default() });
+        f.save(GameSettings {
+            anisotropy: Some("game".into()),
+            ..Default::default()
+        });
         f.launch(&["run", "/g/Game.exe"], &f.env);
         assert_eq!(f.last_env("DXMT_MAX_ANISOTROPY"), None);
     }
@@ -1384,19 +1695,39 @@ pub(crate) mod tests {
     fn mtld3d_logs_in_the_log_folder_not_the_games() {
         // mtld3d writes mtld3d-logs/ beside the game's exe unless told otherwise: ours go to ~/Library/Logs/MacNeutron.
         let f = make_fixture();
-        let dir = f.launcher.log.directory.join("mtld3d").to_string_lossy().into_owned();
+        let dir = f
+            .launcher
+            .log
+            .directory
+            .join("mtld3d")
+            .to_string_lossy()
+            .into_owned();
         f.launch(&["run", "/g/Game.exe"], &f.env);
-        assert_eq!(f.last_env("MTLD3D_CONFIG"), Some(format!("log.dir=Z:{dir}")));
+        assert_eq!(
+            f.last_env("MTLD3D_CONFIG"),
+            Some(format!("log.dir=Z:{dir}"))
+        );
         // The user's MTLD3D_CONFIG comes after ours: mtld3d applies its entries in order, so theirs win.
-        f.launch(&["run", "/g/Game.exe"], &with(&f.env, &[("MTLD3D_CONFIG", "log.dir=logs;present.maxFps=60")]));
-        assert_eq!(f.last_env("MTLD3D_CONFIG"), Some(format!("log.dir=Z:{dir};log.dir=logs;present.maxFps=60")));
+        f.launch(
+            &["run", "/g/Game.exe"],
+            &with(
+                &f.env,
+                &[("MTLD3D_CONFIG", "log.dir=logs;present.maxFps=60")],
+            ),
+        );
+        assert_eq!(
+            f.last_env("MTLD3D_CONFIG"),
+            Some(format!("log.dir=Z:{dir};log.dir=logs;present.maxFps=60"))
+        );
     }
 
     #[test]
     fn every_launch_is_logged_with_versions() {
         let f = make_fixture();
         f.launch(&["run", "/g/Game.exe"], &f.env);
-        assert!(f.launcher_log().ends_with("verb=run appid=42 backend=dxmt runtime=test (0123456789ab) exit=0\n"));
+        assert!(f
+            .launcher_log()
+            .ends_with("verb=run appid=42 backend=dxmt runtime=test (0123456789ab) exit=0\n"));
     }
 
     #[test]
@@ -1404,10 +1735,22 @@ pub(crate) mod tests {
         // The server runs with the game's WINEMSYNC; a client in the other mode can't talk to it.
         let f = make_fixture();
         f.launcher.terminate(&f.env);
-        assert_eq!(f.calls().iter().map(command).collect::<Vec<_>>(), vec![args(&["wineserver", "-k"])]);
+        assert_eq!(
+            f.calls().iter().map(command).collect::<Vec<_>>(),
+            vec![args(&["wineserver", "-k"])]
+        );
         assert!(f.calls()[0].environment["WINEPREFIX"].ends_with("compatdata/42/pfx/"));
-        assert_eq!(f.calls()[0].environment.get("WINEMSYNC").map(String::as_str), Some("1"));
-        f.save(GameSettings { msync: Some(false), ..Default::default() });
+        assert_eq!(
+            f.calls()[0]
+                .environment
+                .get("WINEMSYNC")
+                .map(String::as_str),
+            Some("1")
+        );
+        f.save(GameSettings {
+            msync: Some(false),
+            ..Default::default()
+        });
         f.launcher.terminate(&f.env);
         assert_eq!(f.calls().len(), 2);
         assert_eq!(f.calls()[1].environment.get("WINEMSYNC"), None);
@@ -1423,10 +1766,16 @@ pub(crate) mod tests {
             ..Default::default()
         });
         // typed into Steam's launch options: wins
-        f.launch(&["run", "/g/Game.exe"], &with(&f.env, &[("MACNEUTRON_GRAPHICS", "dxmt")]));
+        f.launch(
+            &["run", "/g/Game.exe"],
+            &with(&f.env, &[("MACNEUTRON_GRAPHICS", "dxmt")]),
+        );
         let wine = f.last().environment;
         assert!(wine["WINEDLLOVERRIDES"].starts_with(DXMT_OVERRIDES)); // dxmt
-        assert_eq!(wine["WINEDEBUG"], "warn+all,warn-seh,+loaddll,warn+steamclient");
+        assert_eq!(
+            wine["WINEDEBUG"],
+            "warn+all,warn-seh,+loaddll,warn+steamclient"
+        );
         assert_eq!(wine.get("WINEMSYNC"), None);
     }
 
@@ -1438,24 +1787,45 @@ pub(crate) mod tests {
             ..Default::default()
         });
         let env = with(&f.env, &[("MACNEUTRON_GRAPHICS", "dxmt")]); // Steam's launch options win over the field
-        assert_eq!(f.launch(&["waitforexitandrun", "/g/Game.exe", "-windowed"], &env), 0);
-        let game = f.calls().into_iter().find(|c| c.arguments.first().map(String::as_str) == Some("/g/Game.exe")).unwrap();
+        assert_eq!(
+            f.launch(&["waitforexitandrun", "/g/Game.exe", "-windowed"], &env),
+            0
+        );
+        let game = f
+            .calls()
+            .into_iter()
+            .find(|c| c.arguments.first().map(String::as_str) == Some("/g/Game.exe"))
+            .unwrap();
         assert_eq!(game.arguments, args(&["/g/Game.exe", "-windowed", "-dx12"]));
         assert_eq!(game.environment["DXMT_D3D12_SM6"], "0");
         assert!(game.environment["WINEDLLOVERRIDES"].starts_with(DXMT_OVERRIDES)); // dxmt
         f.launch(&["run", "/g/Setup.exe"], &env); // an install script's run
-        let setup = f.calls().into_iter().rev().find(|c| c.arguments.first().map(String::as_str) == Some("/g/Setup.exe"));
+        let setup = f
+            .calls()
+            .into_iter()
+            .rev()
+            .find(|c| c.arguments.first().map(String::as_str) == Some("/g/Setup.exe"));
         assert_eq!(setup.unwrap().arguments, args(&["/g/Setup.exe"]));
     }
 
     #[test]
     fn old_graphics_value_runs_dxmt_with_a_note() {
         let f = make_fixture();
-        f.save(GameSettings { graphics: Some("dxvk".into()), ..Default::default() });
+        f.save(GameSettings {
+            graphics: Some("dxvk".into()),
+            ..Default::default()
+        });
         assert_eq!(f.launch(&["run", "/g/Game.exe"], &f.env), 0);
-        assert!(f.last_env("WINEDLLOVERRIDES").unwrap().starts_with(DXMT_OVERRIDES));
+        assert!(f
+            .last_env("WINEDLLOVERRIDES")
+            .unwrap()
+            .starts_with(DXMT_OVERRIDES));
         let log = f.launcher_log();
-        let line = log.split('\n').rev().find(|l| l.contains(" verb=run ")).unwrap();
+        let line = log
+            .split('\n')
+            .rev()
+            .find(|l| l.contains(" verb=run "))
+            .unwrap();
         assert!(line.contains("backend=dxmt"));
         assert!(line.contains("'dxvk' was removed in 0.1, using dxmt"));
     }
@@ -1463,27 +1833,59 @@ pub(crate) mod tests {
     #[test]
     fn unreadable_game_settings_are_ignored() {
         let f = make_fixture();
-        write("{ not json", &f.launcher.settings.directory.join("42.json"), false);
+        write(
+            "{ not json",
+            &f.launcher.settings.directory.join("42.json"),
+            false,
+        );
         assert_eq!(f.launch(&["run", "/g/Game.exe"], &f.env), 0);
-        assert!(f.launcher_log().contains("ignoring unreadable game settings for 42"));
+        assert!(f
+            .launcher_log()
+            .contains("ignoring unreadable game settings for 42"));
         assert_eq!(f.last_env("DXMT_MAX_ANISOTROPY").as_deref(), Some("16")); // the defaults still apply
     }
 
     #[test]
     fn game_goes_through_steam_exe_when_the_bridge_is_installed() {
         let f = make_bridge_fixture();
-        assert_eq!(f.launch(&["waitforexitandrun", "/Steam Library/My Game/Game.exe", "-windowed"], &f.env), 0);
+        assert_eq!(
+            f.launch(
+                &[
+                    "waitforexitandrun",
+                    "/Steam Library/My Game/Game.exe",
+                    "-windowed"
+                ],
+                &f.env
+            ),
+            0
+        );
         let game = f
             .calls()
             .into_iter()
             .find(|c| c.arguments.first().map(String::as_str) == Some(SteamBridge::STEAM_EXE))
             .unwrap();
         // The game's macOS path, raw: steam.exe converts it (Proton's run_process), to S: in a Steam library.
-        assert_eq!(game.arguments, args(&[r"C:\windows\system32\steam.exe", "/Steam Library/My Game/Game.exe", "-windowed"]));
-        let bundle = f.launcher.steam.bundle_macos().to_string_lossy().trim_end_matches('/').to_string();
+        assert_eq!(
+            game.arguments,
+            args(&[
+                r"C:\windows\system32\steam.exe",
+                "/Steam Library/My Game/Game.exe",
+                "-windowed"
+            ])
+        );
+        let bundle = f
+            .launcher
+            .steam
+            .bundle_macos()
+            .to_string_lossy()
+            .trim_end_matches('/')
+            .to_string();
         assert_eq!(game.environment["STEAM_COMPAT_CLIENT_INSTALL_PATH"], bundle);
         assert_eq!(game.environment.get("MACNEUTRON_STEAM_ACCOUNT"), None); // Proton writes no ActiveUser (parity L2)
-        assert!(f.prefix().join("drive_c/Program Files (x86)/Steam/steamclient64.dll").exists());
+        assert!(f
+            .prefix()
+            .join("drive_c/Program Files (x86)/Steam/steamclient64.dll")
+            .exists());
     }
 
     #[test]
@@ -1497,9 +1899,14 @@ pub(crate) mod tests {
     #[test]
     fn escape_hatch_starts_the_game_directly() {
         let f = make_bridge_fixture();
-        f.launch(&["run", "/g/Game.exe"], &with(&f.env, &[("MACNEUTRON_NO_STEAM_BRIDGE", "1")]));
+        f.launch(
+            &["run", "/g/Game.exe"],
+            &with(&f.env, &[("MACNEUTRON_NO_STEAM_BRIDGE", "1")]),
+        );
         assert_eq!(f.last().arguments, args(&["/g/Game.exe"]));
-        assert!(f.launcher_log().contains("note: Steam bridge disabled by launch option"));
+        assert!(f
+            .launcher_log()
+            .contains("note: Steam bridge disabled by launch option"));
     }
 
     #[test]
@@ -1507,27 +1914,47 @@ pub(crate) mod tests {
         let f = make_fixture();
         f.launch(&["run", "/g/Game.exe"], &f.env);
         assert_eq!(f.last().arguments, args(&["/g/Game.exe"]));
-        assert!(f.launcher_log().contains("note: Steam bridge not installed"));
+        assert!(f
+            .launcher_log()
+            .contains("note: Steam bridge not installed"));
     }
 
     #[test]
     fn steams_language_reaches_steam_exe() {
         let f = make_bridge_fixture();
-        write(&registry_vdf("french"), &f.launcher.steam.registry_vdf(), false);
+        write(
+            &registry_vdf("french"),
+            &f.launcher.steam.registry_vdf(),
+            false,
+        );
         f.launch(&["run", "/g/Game.exe"], &f.env);
-        assert_eq!(f.last_env("MACNEUTRON_STEAM_LANGUAGE").as_deref(), Some("french"));
+        assert_eq!(
+            f.last_env("MACNEUTRON_STEAM_LANGUAGE").as_deref(),
+            Some("french")
+        );
         // a launch option wins
-        f.launch(&["run", "/g/Game.exe"], &with(&f.env, &[("MACNEUTRON_STEAM_LANGUAGE", "latam")]));
-        assert_eq!(f.last_env("MACNEUTRON_STEAM_LANGUAGE").as_deref(), Some("latam"));
+        f.launch(
+            &["run", "/g/Game.exe"],
+            &with(&f.env, &[("MACNEUTRON_STEAM_LANGUAGE", "latam")]),
+        );
+        assert_eq!(
+            f.last_env("MACNEUTRON_STEAM_LANGUAGE").as_deref(),
+            Some("latam")
+        );
     }
 
     #[test]
     fn steams_client_path_is_logged_and_checked_for_the_library() {
         let f = make_bridge_fixture();
         std::fs::remove_file(f.launcher.steam.bundle_macos().join("steamclient.dylib")).unwrap();
-        f.launch(&["run", "/g/Game.exe"], &with(&f.env, &[("STEAM_COMPAT_CLIENT_INSTALL_PATH", "/nowhere")]));
+        f.launch(
+            &["run", "/g/Game.exe"],
+            &with(&f.env, &[("STEAM_COMPAT_CLIENT_INSTALL_PATH", "/nowhere")]),
+        );
         assert!(f.launcher_log().contains("(Steam passed /nowhere)"));
-        assert!(f.launcher_log().contains("note: steamclient.dylib not found in"));
+        assert!(f
+            .launcher_log()
+            .contains("note: steamclient.dylib not found in"));
     }
 
     #[test]
@@ -1542,9 +1969,20 @@ pub(crate) mod tests {
         ];
         for (id, path) in expected {
             let f = make_bridge_fixture();
-            f.launch(&["waitforexitandrun", "/g/Game.exe"], &with(&f.env, &[("SteamGameId", id)]));
-            let game = f.calls().into_iter().find(|c| c.arguments.first().is_some_and(|a| a.ends_with(r"\steam.exe")));
-            assert_eq!(game.and_then(|g| g.arguments.first().cloned()).as_deref(), Some(path), "SteamGameId {id}");
+            f.launch(
+                &["waitforexitandrun", "/g/Game.exe"],
+                &with(&f.env, &[("SteamGameId", id)]),
+            );
+            let game = f.calls().into_iter().find(|c| {
+                c.arguments
+                    .first()
+                    .is_some_and(|a| a.ends_with(r"\steam.exe"))
+            });
+            assert_eq!(
+                game.and_then(|g| g.arguments.first().cloned()).as_deref(),
+                Some(path),
+                "SteamGameId {id}"
+            );
         }
     }
 
@@ -1554,8 +1992,14 @@ pub(crate) mod tests {
         // still reach Mac Steam (parity plan R10).
         let f = make_bridge_fixture();
         f.launch(&["run", "/g/Game.exe"], &f.env);
-        f.launch(&["run", "/g/Game.exe"], &with(&f.env, &[("MACNEUTRON_NO_STEAM_BRIDGE", "1")]));
-        for path in ["drive_c/Program Files (x86)/Steam/steam.exe", "drive_c/windows/system32/steam.exe"] {
+        f.launch(
+            &["run", "/g/Game.exe"],
+            &with(&f.env, &[("MACNEUTRON_NO_STEAM_BRIDGE", "1")]),
+        );
+        for path in [
+            "drive_c/Program Files (x86)/Steam/steam.exe",
+            "drive_c/windows/system32/steam.exe",
+        ] {
             assert!(f.prefix().join(path).exists(), "{path}");
         }
     }
@@ -1569,7 +2013,10 @@ pub(crate) mod tests {
         f.launch(&["run", "/g/Game.exe"], &f.env);
         let folder = f.prefix().join("drive_c/Program Files (x86)/Steam");
         assert!(folder.join("steamclient64.dll").exists());
-        f.launch(&["run", "/g/Game.exe"], &with(&f.env, &[("MACNEUTRON_NO_STEAM_BRIDGE", "1")]));
+        f.launch(
+            &["run", "/g/Game.exe"],
+            &with(&f.env, &[("MACNEUTRON_NO_STEAM_BRIDGE", "1")]),
+        );
         for name in ["steamclient64.dll", "steamclient.dll"] {
             assert!(!folder.join(name).exists(), "{name}");
         }
@@ -1582,7 +2029,10 @@ pub(crate) mod tests {
         f.launch(&["run", "/g/Game.exe"], &f.env);
         std::fs::remove_file(f.launcher.layout.steam_helper()).unwrap();
         f.launch(&["run", "/g/Game.exe"], &f.env);
-        assert!(!f.prefix().join("drive_c/Program Files (x86)/Steam/steamclient64.dll").exists());
+        assert!(!f
+            .prefix()
+            .join("drive_c/Program Files (x86)/Steam/steamclient64.dll")
+            .exists());
     }
 
     #[test]
@@ -1590,7 +2040,14 @@ pub(crate) mod tests {
         // People post game logs in bug reports, and Steam passes the account's login name as SteamUser and
         // SteamAppUser. MacNeutron adds no account variable of its own. (Fake values.)
         let f = make_bridge_fixture();
-        let env = with(&f.env, &[("MACNEUTRON_LOG", "1"), ("SteamUser", "fakelogin"), ("SteamAppUser", "fakeapplogin")]);
+        let env = with(
+            &f.env,
+            &[
+                ("MACNEUTRON_LOG", "1"),
+                ("SteamUser", "fakelogin"),
+                ("SteamAppUser", "fakeapplogin"),
+            ],
+        );
         f.launch(&["run", "/g/Game.exe"], &env);
         let log = read(&f.launcher.log.game_log("42"));
         assert!(log.contains("SteamUser=<redacted>\n"));
@@ -1635,15 +2092,24 @@ pub(crate) mod tests {
             .find(|c| c.arguments.first().map(String::as_str) == Some(SteamBridge::STEAM_EXE))
             .unwrap();
         assert_eq!(game.environment["MACNEUTRON_PRESENT"], "1");
-        assert!(f.calls().iter().all(|c| !c.environment.contains_key("DYLD_INSERT_LIBRARIES")));
+        assert!(f
+            .calls()
+            .iter()
+            .all(|c| !c.environment.contains_key("DYLD_INSERT_LIBRARIES")));
     }
 
     #[test]
     fn opting_out_leaves_the_presenter_off() {
         let f = make_fixture();
-        f.launch(&["run", "/g/Game.exe"], &with(&f.env, &[("MACNEUTRON_NO_METALFX", "1")]));
+        f.launch(
+            &["run", "/g/Game.exe"],
+            &with(&f.env, &[("MACNEUTRON_NO_METALFX", "1")]),
+        );
         assert_eq!(f.last_env("MACNEUTRON_PRESENT"), None);
-        f.save(GameSettings { metal_fx: Some(false), ..Default::default() });
+        f.save(GameSettings {
+            metal_fx: Some(false),
+            ..Default::default()
+        });
         f.launch(&["run", "/g/Game.exe"], &f.env);
         assert_eq!(f.last_env("MACNEUTRON_PRESENT"), None);
     }
@@ -1652,14 +2118,21 @@ pub(crate) mod tests {
     fn post_anti_aliasing_keeps_the_presenter_with_metalfx_off() {
         // The presenter runs CMAA2 and reads MACNEUTRON_NO_METALFX itself to skip only its upscaling.
         let f = make_fixture();
-        f.save(GameSettings { metal_fx: Some(false), post_aa: Some("cmaa2".into()), ..Default::default() });
+        f.save(GameSettings {
+            metal_fx: Some(false),
+            post_aa: Some("cmaa2".into()),
+            ..Default::default()
+        });
         f.launch(&["run", "/g/Game.exe"], &f.env);
         let env = f.last().environment;
         assert_eq!(env["MACNEUTRON_PRESENT"], "1");
         assert_eq!(env["MACNEUTRON_NO_METALFX"], "1");
         assert_eq!(env["MACNEUTRON_POST_AA"], "cmaa2");
         // a launch option wins over the game's setting
-        f.launch(&["run", "/g/Game.exe"], &with(&f.env, &[("MACNEUTRON_POST_AA", "off")]));
+        f.launch(
+            &["run", "/g/Game.exe"],
+            &with(&f.env, &[("MACNEUTRON_POST_AA", "off")]),
+        );
         assert_eq!(f.last_env("MACNEUTRON_PRESENT"), None);
     }
 
@@ -1669,7 +2142,10 @@ pub(crate) mod tests {
         f.launch(&["runinprefix", "/g/tool.exe"], &f.env);
         f.launch(&["getcompatpath", "/g/save"], &f.env);
         assert!(!f.calls().is_empty());
-        assert!(f.calls().iter().all(|c| !c.environment.contains_key("MACNEUTRON_PRESENT")));
+        assert!(f
+            .calls()
+            .iter()
+            .all(|c| !c.environment.contains_key("MACNEUTRON_PRESENT")));
     }
 
     #[test]
@@ -1680,7 +2156,13 @@ pub(crate) mod tests {
         // Without shim file on disk: not set even when STEAM_DYLD_INSERT_LIBRARIES is present.
         f.launch(
             &["run", "/g/Game.exe"],
-            &with(&f.env, &[("STEAM_DYLD_INSERT_LIBRARIES", "/Steam/gameoverlayrenderer.dylib")]),
+            &with(
+                &f.env,
+                &[(
+                    "STEAM_DYLD_INSERT_LIBRARIES",
+                    "/Steam/gameoverlayrenderer.dylib",
+                )],
+            ),
         );
         assert_eq!(f.last_env("MACNEUTRON_OVERLAY_SHIM"), None);
 
@@ -1688,7 +2170,13 @@ pub(crate) mod tests {
         write("shim", &shim, false);
         f.launch(
             &["run", "/g/Game.exe"],
-            &with(&f.env, &[("STEAM_DYLD_INSERT_LIBRARIES", "/Steam/gameoverlayrenderer.dylib")]),
+            &with(
+                &f.env,
+                &[(
+                    "STEAM_DYLD_INSERT_LIBRARIES",
+                    "/Steam/gameoverlayrenderer.dylib",
+                )],
+            ),
         );
         assert_eq!(
             f.last_env("MACNEUTRON_OVERLAY_SHIM"),
@@ -1701,7 +2189,10 @@ pub(crate) mod tests {
             &with(
                 &f.env,
                 &[
-                    ("STEAM_DYLD_INSERT_LIBRARIES", "/Steam/gameoverlayrenderer.dylib"),
+                    (
+                        "STEAM_DYLD_INSERT_LIBRARIES",
+                        "/Steam/gameoverlayrenderer.dylib",
+                    ),
                     ("MACNEUTRON_NO_OVERLAY", "1"),
                 ],
             ),
@@ -1709,7 +2200,10 @@ pub(crate) mod tests {
         assert_eq!(f.last_env("MACNEUTRON_OVERLAY_SHIM"), None);
 
         // Without STEAM_DYLD_INSERT_LIBRARIES (or empty): not set.
-        f.launch(&["run", "/g/Game.exe"], &with(&f.env, &[("STEAM_DYLD_INSERT_LIBRARIES", "")]));
+        f.launch(
+            &["run", "/g/Game.exe"],
+            &with(&f.env, &[("STEAM_DYLD_INSERT_LIBRARIES", "")]),
+        );
         assert_eq!(f.last_env("MACNEUTRON_OVERLAY_SHIM"), None);
     }
 
@@ -1719,15 +2213,26 @@ pub(crate) mod tests {
         let runner = FakeRunner::new(|call| {
             if call.arguments.first().map(String::as_str) == Some("wineboot") {
                 if let Some(prefix) = call.environment.get("WINEPREFIX") {
-                    write("local", &Path::new(prefix).join("drive_c/users/u/AppData/Local/G/s.sav"), false);
+                    write(
+                        "local",
+                        &Path::new(prefix).join("drive_c/users/u/AppData/Local/G/s.sav"),
+                        false,
+                    );
                 }
             }
             0
         });
         let f = make_fixture_with(runner, Some(TEST_IDENTITY), false);
         let prefix = Path::new(&f.env["STEAM_COMPAT_DATA_PATH"]).join("pfx");
-        write("cloud", &prefix.join("drive_c/users/steamuser/Local Settings/Application Data/G/s.sav"), false);
-        f.launch(&["waitforexitandrun", "/g/Game.exe"], &with(&f.env, &[("USER", "u")]));
+        write(
+            "cloud",
+            &prefix.join("drive_c/users/steamuser/Local Settings/Application Data/G/s.sav"),
+            false,
+        );
+        f.launch(
+            &["waitforexitandrun", "/g/Game.exe"],
+            &with(&f.env, &[("USER", "u")]),
+        );
         assert_eq!(
             f.notifier.posted(),
             ["Steam Cloud saves for this game differ from the ones on this Mac, so MacNeutron kept both. Details are in launcher.log."]
@@ -1741,7 +2246,11 @@ pub(crate) mod tests {
     }
 
     fn game_run(f: &Fixture) -> Call {
-        f.calls().into_iter().rev().find(|c| c.arguments.first().map(String::as_str) == Some(LIBRARY_GAME)).unwrap()
+        f.calls()
+            .into_iter()
+            .rev()
+            .find(|c| c.arguments.first().map(String::as_str) == Some(LIBRARY_GAME))
+            .unwrap()
     }
 
     #[test]
@@ -1785,7 +2294,10 @@ pub(crate) mod tests {
         // A folder the user named is theirs: left alone.
         let theirs = folder.parent().unwrap().join("theirs");
         write("kept", &theirs.join("stats.txt"), false);
-        env.insert("DXMT_DXIL_DUMP".into(), theirs.to_string_lossy().into_owned());
+        env.insert(
+            "DXMT_DXIL_DUMP".into(),
+            theirs.to_string_lossy().into_owned(),
+        );
         f.launch(&["waitforexitandrun", LIBRARY_GAME], &env);
         assert!(theirs.join("stats.txt").exists());
     }
@@ -1800,9 +2312,14 @@ pub(crate) mod tests {
             ("DXMT_DXIL_DUMP", "/elsewhere", "DXMT_DXIL_DUMP is set"),
         ] {
             let f = make_fixture();
-            f.launch(&["waitforexitandrun", LIBRARY_GAME], &with(&perf_env(&f), &[(setting, value)]));
+            f.launch(
+                &["waitforexitandrun", LIBRARY_GAME],
+                &with(&perf_env(&f), &[(setting, value)]),
+            );
             assert!(
-                f.launcher_log().contains(&format!("MACNEUTRON_PERF=1: no frame statistics in the perf folder: {said}")),
+                f.launcher_log().contains(&format!(
+                    "MACNEUTRON_PERF=1: no frame statistics in the perf folder: {said}"
+                )),
                 "{setting}"
             );
         }
@@ -1823,7 +2340,11 @@ pub(crate) mod tests {
             let root = make_temp_dir().join("vm");
             write("#!/bin/sh\n", &root.join("macneutron-vm"), true);
             write("#!/bin/sh\n", &root.join("run-guest.sh"), true);
-            write("# run-game.sh\nwine steam.exe \"$EXE\" \"$@\"\n", &root.join("run-game.sh"), false);
+            write(
+                "# run-game.sh\nwine steam.exe \"$EXE\" \"$@\"\n",
+                &root.join("run-game.sh"),
+                false,
+            );
             write("dev\n", &root.join("images/manifest.sha256"), false);
             root
         }
@@ -1923,7 +2444,11 @@ pub(crate) mod tests {
             }
 
             fn guest_call(&self) -> Call {
-                self.calls().into_iter().rev().find(|c| c.tool == "run-guest.sh").unwrap()
+                self.calls()
+                    .into_iter()
+                    .rev()
+                    .find(|c| c.tool == "run-guest.sh")
+                    .unwrap()
             }
 
             fn profile(&self) -> PathBuf {
@@ -1944,13 +2469,16 @@ pub(crate) mod tests {
             let scripts = Scripts::default();
             let seen = scripts.clone();
             let (status, stages) = (o.status, o.stages.clone());
-            let (console, mounts_failed, install_log, crash) = (o.console, o.mounts_failed, o.install_log, o.crash);
+            let (console, mounts_failed, install_log, crash) =
+                (o.console, o.mounts_failed, o.install_log, o.crash);
             let runner = Arc::new(FakeRunner::new(move |call| {
                 if call.tool != "run-guest.sh" {
                     return 0;
                 }
                 seen.add(call.arguments.first());
-                let Some(share) = call.environment.get("MN_SHARE").map(PathBuf::from) else { return status };
+                let Some(share) = call.environment.get("MN_SHARE").map(PathBuf::from) else {
+                    return status;
+                };
                 if let Some(console) = console {
                     write(console, &share.join("console.log"), false); // macneutron-vm's guest console
                 }
@@ -1979,8 +2507,18 @@ pub(crate) mod tests {
             let home = make_temp_dir().join("home");
             std::fs::create_dir_all(home.join("Documents")).unwrap();
             let home = home.to_string_lossy().into_owned();
-            let root = if o.vm_installed { vm.clone() } else { make_temp_dir().join("no-vm") };
-            let mut launcher = test_launcher(layout, runner.clone(), notifier.clone(), Some(TEST_IDENTITY), root);
+            let root = if o.vm_installed {
+                vm.clone()
+            } else {
+                make_temp_dir().join("no-vm")
+            };
+            let mut launcher = test_launcher(
+                layout,
+                runner.clone(),
+                notifier.clone(),
+                Some(TEST_IDENTITY),
+                root,
+            );
             let display = o.display;
             launcher.display = Box::new(move || display);
             launcher.home = home.clone();
@@ -1989,7 +2527,16 @@ pub(crate) mod tests {
             }
             let data_path = make_temp_dir().join("compatdata/2437170");
             let env = steam_environment(&data_path, "2437170");
-            VMFixture { launcher, runner, notifier, vm, env, home, data_path, scripts }
+            VMFixture {
+                launcher,
+                runner,
+                notifier,
+                vm,
+                env,
+                home,
+                data_path,
+                scripts,
+            }
         }
 
         fn fixture() -> VMFixture {
@@ -2000,14 +2547,26 @@ pub(crate) mod tests {
             "/Users/someone/Library/Application Support/Steam/steamapps/common/SMITE 2/Windows/Hemingway.exe";
 
         fn exported(script: &str) -> Vec<String> {
-            let line = script.lines().find(|l| l.starts_with("export ")).unwrap_or("");
+            let line = script
+                .lines()
+                .find(|l| l.starts_with("export "))
+                .unwrap_or("");
             line.split(' ').map(str::to_string).collect()
         }
 
         #[test]
         fn every_game_runs_in_the_micro_vm() {
-            let f = make_vm_fixture(Options { status: 3, ..Default::default() });
-            assert_eq!(f.launch(&["waitforexitandrun", GAME, "-homedir=SMITE2Alpha", "-d3d12"], &f.env), 3);
+            let f = make_vm_fixture(Options {
+                status: 3,
+                ..Default::default()
+            });
+            assert_eq!(
+                f.launch(
+                    &["waitforexitandrun", GAME, "-homedir=SMITE2Alpha", "-d3d12"],
+                    &f.env
+                ),
+                3
+            );
             let call = f.first();
             assert_eq!(f.calls().len(), 1); // no host prefix, no host Wine
             assert_eq!(call.tool, "run-guest.sh");
@@ -2030,13 +2589,24 @@ pub(crate) mod tests {
                     "game=/Users/someone/Library/Application Support/Steam/steamapps/common/SMITE 2".into(),
                 ]
             );
-            assert_eq!(call.environment.get("MN_MOUNTS").map(String::as_str), Some("keep"));
+            assert_eq!(
+                call.environment.get("MN_MOUNTS").map(String::as_str),
+                Some("keep")
+            );
             assert_eq!(call.environment["MN_VM_DIR"], directory_path(&f.vm));
-            assert_eq!(call.environment["MN_STATE"], f.vm.join("state/2437170.img").to_string_lossy());
+            assert_eq!(
+                call.environment["MN_STATE"],
+                f.vm.join("state/2437170.img").to_string_lossy()
+            );
             assert_eq!(call.environment["MN_SHARE"], f.share().to_string_lossy());
             // The toast macneutron-vm shows while macOS asks for the TPM key's password.
-            assert_eq!(call.environment["MN_TOAST"], f.launcher.layout.launcher_binary().to_string_lossy());
-            assert!(f.launcher_log().contains("verb=waitforexitandrun appid=2437170 backend=vm"));
+            assert_eq!(
+                call.environment["MN_TOAST"],
+                f.launcher.layout.launcher_binary().to_string_lossy()
+            );
+            assert!(f
+                .launcher_log()
+                .contains("verb=waitforexitandrun appid=2437170 backend=vm"));
             assert!(f.launcher_log().contains("exit=3"));
         }
 
@@ -2046,19 +2616,27 @@ pub(crate) mod tests {
             // the report beside its logs, says where, and Steam sees a failure even if the guest's status came back 0.
             let marker = "when=2026-10-25T21:00:00Z\nreporter=CrashReportClie\ncommand=C:\\Game\\CrashReportClient.exe\n\
                           report=/mnt/games/SMITE 2/Saved/Crashes/ABC";
-            let f = make_vm_fixture(Options { crash: Some(marker), ..Default::default() });
+            let f = make_vm_fixture(Options {
+                crash: Some(marker),
+                ..Default::default()
+            });
             assert_eq!(f.launch(&["waitforexitandrun", GAME], &f.env), 1);
             assert_eq!(f.notifier.posted().len(), 1);
             let message = f.notifier.posted()[0].clone();
             assert!(message.contains("SMITE 2 crashed"));
             assert!(message.contains("crash report is in"));
             let crashes = f.launcher.log.directory.join("crashes/2437170");
-            let folders: Vec<_> = std::fs::read_dir(&crashes).unwrap().map(|e| e.unwrap().file_name()).collect();
+            let folders: Vec<_> = std::fs::read_dir(&crashes)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
             assert_eq!(folders.len(), 1);
             let kept = crashes.join(&folders[0]);
             assert!(kept.join("report/ps.txt").exists());
             assert!(message.contains(&*kept.to_string_lossy()));
-            assert!(f.launcher_log().contains("crash: appid=2437170 reporter=CrashReportClie"));
+            assert!(f
+                .launcher_log()
+                .contains("crash: appid=2437170 reporter=CrashReportClie"));
             assert!(f
                 .launcher_log()
                 .contains("reports=/Users/someone/Library/Application Support/Steam/steamapps/common/SMITE 2/Saved/Crashes/ABC"));
@@ -2101,13 +2679,19 @@ pub(crate) mod tests {
                     f.home
                 )
             );
-            assert!(f.scripts.first().contains(&format!("MN_MAC_HOME='{}'", f.home)));
+            assert!(f
+                .scripts
+                .first()
+                .contains(&format!("MN_MAC_HOME='{}'", f.home)));
             assert!(f.profile().exists()); // made: Steam's and Proton's layout
         }
 
         /// The `profile=` share run-guest.sh was given.
         fn profile_share(f: &VMFixture) -> Option<String> {
-            f.first().arguments.iter().find_map(|a| a.strip_prefix("profile=").map(str::to_string))
+            f.first()
+                .arguments
+                .iter()
+                .find_map(|a| a.strip_prefix("profile=").map(str::to_string))
         }
 
         #[test]
@@ -2117,7 +2701,10 @@ pub(crate) mod tests {
             let f = fixture();
             f.launch(&["waitforexitandrun", GAME], &f.env);
             let link = |name: &str| std::fs::read_link(f.profile().join(name)).unwrap();
-            assert_eq!(link("Local Settings/Application Data"), PathBuf::from("../AppData/Local"));
+            assert_eq!(
+                link("Local Settings/Application Data"),
+                PathBuf::from("../AppData/Local")
+            );
             assert_eq!(link("Application Data"), PathBuf::from("AppData/Roaming"));
             assert_eq!(link("My Documents"), PathBuf::from("Documents"));
         }
@@ -2126,9 +2713,17 @@ pub(crate) mod tests {
         fn cloud_files_steam_put_in_an_xp_folder_reach_the_game() {
             // Steam's launch download makes real XP-name folders in a profile no macOS launch prepared.
             let f = fixture();
-            write("cloud\n", &f.profile().join("Local Settings/Application Data/Game/save.sav"), false);
+            write(
+                "cloud\n",
+                &f.profile()
+                    .join("Local Settings/Application Data/Game/save.sav"),
+                false,
+            );
             f.launch(&["waitforexitandrun", GAME], &f.env);
-            assert_eq!(read(&f.profile().join("AppData/Local/Game/save.sav")), "cloud\n");
+            assert_eq!(
+                read(&f.profile().join("AppData/Local/Game/save.sav")),
+                "cloud\n"
+            );
             assert_eq!(
                 std::fs::read_link(f.profile().join("Local Settings/Application Data")).unwrap(),
                 PathBuf::from("../AppData/Local")
@@ -2143,7 +2738,10 @@ pub(crate) mod tests {
             std::fs::create_dir_all(users.join("chad")).unwrap();
             std::os::unix::fs::symlink("chad", users.join("steamuser")).unwrap();
             f.launch(&["waitforexitandrun", GAME], &f.env);
-            assert_eq!(profile_share(&f), Some(users.join("chad").to_string_lossy().into_owned()));
+            assert_eq!(
+                profile_share(&f),
+                Some(users.join("chad").to_string_lossy().into_owned())
+            );
         }
 
         #[test]
@@ -2153,9 +2751,17 @@ pub(crate) mod tests {
             std::fs::create_dir_all(&users).unwrap();
             std::os::unix::fs::symlink("chad", users.join("steamuser")).unwrap();
             f.launch(&["waitforexitandrun", GAME], &f.env);
-            assert_eq!(std::fs::read_link(users.join("steamuser")).unwrap(), PathBuf::from("chad")); // the link stays
-            assert!(std::fs::symlink_metadata(users.join("chad")).unwrap().is_dir());
-            assert_eq!(profile_share(&f), Some(users.join("chad").to_string_lossy().into_owned()));
+            assert_eq!(
+                std::fs::read_link(users.join("steamuser")).unwrap(),
+                PathBuf::from("chad")
+            ); // the link stays
+            assert!(std::fs::symlink_metadata(users.join("chad"))
+                .unwrap()
+                .is_dir());
+            assert_eq!(
+                profile_share(&f),
+                Some(users.join("chad").to_string_lossy().into_owned())
+            );
         }
 
         #[test]
@@ -2173,8 +2779,17 @@ pub(crate) mod tests {
         #[test]
         fn a_library_on_another_drive_shares_that_librarys_game() {
             let f = fixture();
-            f.launch(&["waitforexitandrun", "/Volumes/Games/SteamLibrary/steamapps/common/X/X.exe"], &f.env);
-            assert!(f.first().arguments.contains(&"game=/Volumes/Games/SteamLibrary/steamapps/common/X".into()));
+            f.launch(
+                &[
+                    "waitforexitandrun",
+                    "/Volumes/Games/SteamLibrary/steamapps/common/X/X.exe",
+                ],
+                &f.env,
+            );
+            assert!(f
+                .first()
+                .arguments
+                .contains(&"game=/Volumes/Games/SteamLibrary/steamapps/common/X".into()));
         }
 
         #[test]
@@ -2185,16 +2800,24 @@ pub(crate) mod tests {
             let documents = format!("{}/Documents", f.home);
             std::fs::set_permissions(&documents, std::fs::Permissions::from_mode(0o000)).unwrap();
             let _restore = Defer(|| {
-                let _ = std::fs::set_permissions(&documents, std::fs::Permissions::from_mode(0o755));
+                let _ =
+                    std::fs::set_permissions(&documents, std::fs::Permissions::from_mode(0o755));
             });
             assert_ne!(f.launch(&["waitforexitandrun", GAME], &f.env), 0);
             assert!(f.calls().is_empty());
-            assert!(f.notifier.posted().contains(&UserShareError::DocumentsUnreadable(documents.clone()).to_string()));
+            assert!(f
+                .notifier
+                .posted()
+                .contains(&UserShareError::DocumentsUnreadable(documents.clone()).to_string()));
         }
 
         #[test]
         fn a_failed_mount_is_told_to_the_player() {
-            let f = make_vm_fixture(Options { status: 1, mounts_failed: Some("no virtiofs tag game\n"), ..Default::default() });
+            let f = make_vm_fixture(Options {
+                status: 1,
+                mounts_failed: Some("no virtiofs tag game\n"),
+                ..Default::default()
+            });
             f.launch(&["waitforexitandrun", GAME], &f.env);
             let message = "MacNeutron couldn't share this game's saves with the game VM: no virtiofs tag game";
             assert!(f.notifier.posted().contains(&message.to_string()));
@@ -2204,9 +2827,17 @@ pub(crate) mod tests {
         #[test]
         fn an_old_mounts_failed_does_not_refuse_the_next_run() {
             let f = fixture();
-            write("an earlier run's\n", &f.share().join("traces/mounts.failed"), false);
+            write(
+                "an earlier run's\n",
+                &f.share().join("traces/mounts.failed"),
+                false,
+            );
             assert_eq!(f.launch(&["waitforexitandrun", GAME], &f.env), 0);
-            assert!(!f.notifier.posted().iter().any(|m| m.contains("couldn't share")));
+            assert!(!f
+                .notifier
+                .posted()
+                .iter()
+                .any(|m| m.contains("couldn't share")));
         }
 
         /// A 32-bit PE in a Steam library (the VM's game folder).
@@ -2220,7 +2851,13 @@ pub(crate) mod tests {
         #[test]
         fn a_32bit_game_runs_in_the_micro_vm() {
             let f = fixture();
-            assert_eq!(f.launch(&["waitforexitandrun", &i386_game_in_library("Game.exe")], &f.env), 0);
+            assert_eq!(
+                f.launch(
+                    &["waitforexitandrun", &i386_game_in_library("Game.exe")],
+                    &f.env
+                ),
+                0
+            );
             assert_eq!(f.runner.tools(), ["run-guest.sh"]);
             assert!(f.notifier.posted().is_empty());
         }
@@ -2229,7 +2866,13 @@ pub(crate) mod tests {
         fn a_32bit_installer_runs_in_the_micro_vm() {
             // Proton runs a game's 32-bit redistributable installers; in the VM they run too.
             let f = fixture();
-            assert_eq!(f.launch(&["run", &i386_game_in_library("Setup.exe"), "/quiet"], &f.env), 0);
+            assert_eq!(
+                f.launch(
+                    &["run", &i386_game_in_library("Setup.exe"), "/quiet"],
+                    &f.env
+                ),
+                0
+            );
             assert_eq!(f.runner.tools(), ["run-guest.sh"]);
             assert!(!f.launcher_log().contains("skipped 32-bit installer"));
         }
@@ -2237,8 +2880,17 @@ pub(crate) mod tests {
         #[test]
         fn a_32bit_game_waits_for_the_vm_like_any_other() {
             // Before the app's setup finishes a 32-bit game gets the VM's message, not the macOS refusal.
-            let f = make_vm_fixture(Options { vm_installed: false, ..Default::default() });
-            assert_eq!(f.launch(&["waitforexitandrun", &i386_game_in_library("Game.exe")], &f.env), 1);
+            let f = make_vm_fixture(Options {
+                vm_installed: false,
+                ..Default::default()
+            });
+            assert_eq!(
+                f.launch(
+                    &["waitforexitandrun", &i386_game_in_library("Game.exe")],
+                    &f.env
+                ),
+                1
+            );
             assert!(f.calls().is_empty());
             assert_eq!(f.notifier.posted().len(), 1);
             assert!(f.notifier.posted()[0].contains("game VM isn't ready"));
@@ -2248,7 +2900,13 @@ pub(crate) mod tests {
         fn a_32bit_game_opted_out_of_the_vm_is_refused() {
             let f = fixture();
             let env = with(&f.env, &[("MACNEUTRON_VM", "0")]);
-            assert_eq!(f.launch(&["waitforexitandrun", &i386_game_in_library("Game.exe")], &env), 1);
+            assert_eq!(
+                f.launch(
+                    &["waitforexitandrun", &i386_game_in_library("Game.exe")],
+                    &env
+                ),
+                1
+            );
             assert!(f.calls().is_empty());
             assert_eq!(f.notifier.posted(), [THIRTY_TWO_BIT_TEXT]);
         }
@@ -2267,7 +2925,16 @@ pub(crate) mod tests {
                     ("MTLD3D_CONFIG", "debug.capsAll=true"),
                 ],
             );
-            f.launch(&["waitforexitandrun", GAME, "-homedir=SMITE2Alpha", "it's quoted", ""], &env);
+            f.launch(
+                &[
+                    "waitforexitandrun",
+                    GAME,
+                    "-homedir=SMITE2Alpha",
+                    "it's quoted",
+                    "",
+                ],
+                &env,
+            );
             let script = f.scripts.first();
             assert!(!Path::new(&f.first().arguments[0]).exists());
             assert!(script.contains("APPID='2437170'\n"));
@@ -2299,7 +2966,10 @@ pub(crate) mod tests {
             write("", &window, false); // the last run's
             let window_text = window.to_string_lossy().into_owned();
             f.launch(&["waitforexitandrun", GAME], &f.env);
-            assert_eq!(f.notifier.toasts(), [format!("Setting up SMITE 2 until {window_text}")]);
+            assert_eq!(
+                f.notifier.toasts(),
+                [format!("Setting up SMITE 2 until {window_text}")]
+            );
             assert_eq!(f.notifier.toasts_closed(), 1);
             assert!(!window.exists());
             let call = f.guest_call();
@@ -2310,7 +2980,10 @@ pub(crate) mod tests {
             f.launch(&["waitforexitandrun", GAME], &f.env);
             assert_eq!(
                 f.notifier.toasts(),
-                [format!("Setting up SMITE 2 until {window_text}"), format!("Starting SMITE 2 until {window_text}")]
+                [
+                    format!("Setting up SMITE 2 until {window_text}"),
+                    format!("Starting SMITE 2 until {window_text}")
+                ]
             );
             assert_eq!(f.notifier.toasts_closed(), 2);
         }
@@ -2322,7 +2995,10 @@ pub(crate) mod tests {
                 ..Default::default()
             });
             f.launch(&["waitforexitandrun", GAME], &f.env);
-            assert_eq!(f.notifier.toast_updates(), ["Updating its Windows environment", "Loading the game"]);
+            assert_eq!(
+                f.notifier.toast_updates(),
+                ["Updating its Windows environment", "Loading the game"]
+            );
         }
 
         #[test]
@@ -2330,7 +3006,11 @@ pub(crate) mod tests {
             let f = fixture();
             let exe = make_temp_dir().join("steamapps/common/Some Game/Game.exe");
             std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
-            std::fs::write(&exe, pe_bytes_icons(&[(0, 32, vec![0x89, 0x50, 0x4E, 0x47])])).unwrap();
+            std::fs::write(
+                &exe,
+                pe_bytes_icons(&[(0, 32, vec![0x89, 0x50, 0x4E, 0x47])]),
+            )
+            .unwrap();
             f.launch(&["waitforexitandrun", &exe.to_string_lossy()], &f.env);
             let call = f.guest_call();
             assert_eq!(call.environment["MN_APP_NAME"], "Some Game");
@@ -2349,20 +3029,36 @@ pub(crate) mod tests {
                 "Steam.AppBundle/Steam/Contents/MacOS/steamapps/content/app_1826330/depot_1826331",
             ];
             for place in places {
-                let f = make_vm_fixture(Options { steam: Some(SteamLocation::new(steam_root.clone())), ..Default::default() });
+                let f = make_vm_fixture(Options {
+                    steam: Some(SteamLocation::new(steam_root.clone())),
+                    ..Default::default()
+                });
                 let runtime = steam_root.join(place);
                 std::fs::create_dir_all(&runtime).unwrap(); // no v2/: not one
                 f.launch(&["waitforexitandrun", GAME], &f.env);
-                assert!(!f.last().arguments.contains(&"--ro-share".to_string()), "{place}");
+                assert!(
+                    !f.last().arguments.contains(&"--ro-share".to_string()),
+                    "{place}"
+                );
                 assert!(!f.scripts.last().contains("PROTON_EAC_RUNTIME"), "{place}");
                 std::fs::create_dir_all(runtime.join("v2")).unwrap();
                 f.launch(&["waitforexitandrun", GAME], &f.env);
                 let call = f.guest_call();
-                let at = call.arguments.iter().position(|a| a == "--ro-share").unwrap();
-                assert_eq!(call.arguments[at + 1], format!("eac-runtime={}", runtime.to_string_lossy()));
-                assert!(read(&f.share().join("mounts")).ends_with("eac-runtime /Volumes/Proton EasyAntiCheat Runtime\n"));
+                let at = call
+                    .arguments
+                    .iter()
+                    .position(|a| a == "--ro-share")
+                    .unwrap();
+                assert_eq!(
+                    call.arguments[at + 1],
+                    format!("eac-runtime={}", runtime.to_string_lossy())
+                );
+                assert!(read(&f.share().join("mounts"))
+                    .ends_with("eac-runtime /Volumes/Proton EasyAntiCheat Runtime\n"));
                 let script = f.scripts.last();
-                assert!(script.contains("PROTON_EAC_RUNTIME='/Volumes/Proton EasyAntiCheat Runtime'\n"));
+                assert!(
+                    script.contains("PROTON_EAC_RUNTIME='/Volumes/Proton EasyAntiCheat Runtime'\n")
+                );
                 assert!(exported(&script).iter().any(|k| k == "PROTON_EAC_RUNTIME")); // Wine's processes get it
                 std::fs::remove_dir_all(&runtime).unwrap();
             }
@@ -2402,7 +3098,11 @@ pub(crate) mod tests {
             assert_eq!(f.launch(&["waitforexitandrun", &exe], &f.env), 0);
             assert_eq!(f.runner.tools(), ["run-guest.sh"]);
             assert!(f.launcher_log().contains("uses Easy Anti-Cheat (EOS) but Proton EasyAntiCheat Runtime (app 1826330) is not installed"));
-            assert!(f.notifier.posted().iter().any(|m| m.contains("Proton EasyAntiCheat Runtime isn't installed")));
+            assert!(f
+                .notifier
+                .posted()
+                .iter()
+                .any(|m| m.contains("Proton EasyAntiCheat Runtime isn't installed")));
         }
 
         #[test]
@@ -2441,12 +3141,25 @@ pub(crate) mod tests {
             let runtime = extra.join("steamapps/content/app_1826330/depot_1826331");
             make_complete_eac_runtime(&runtime);
             let exe = make_eac_game_exe("EacReady", true);
-            let f = make_vm_fixture(Options { steam: Some(steam), ..Default::default() });
+            let f = make_vm_fixture(Options {
+                steam: Some(steam),
+                ..Default::default()
+            });
             assert_eq!(f.launch(&["waitforexitandrun", &exe], &f.env), 0);
             let call = f.guest_call();
-            let at = call.arguments.iter().position(|a| a == "--ro-share").unwrap();
-            assert_eq!(call.arguments[at + 1], format!("eac-runtime={}", runtime.to_string_lossy()));
-            assert_eq!(call.environment.get("MN_MOUNTS").map(String::as_str), Some("keep"));
+            let at = call
+                .arguments
+                .iter()
+                .position(|a| a == "--ro-share")
+                .unwrap();
+            assert_eq!(
+                call.arguments[at + 1],
+                format!("eac-runtime={}", runtime.to_string_lossy())
+            );
+            assert_eq!(
+                call.environment.get("MN_MOUNTS").map(String::as_str),
+                Some("keep")
+            );
             let script = f.scripts.last();
             assert!(script.contains("PROTON_EAC_RUNTIME='/Volumes/Proton EasyAntiCheat Runtime'\n"));
             assert!(exported(&script).iter().any(|k| k == "PROTON_EAC_RUNTIME"));
@@ -2458,22 +3171,40 @@ pub(crate) mod tests {
         #[test]
         fn eac_game_with_incomplete_runtime_mounts_logs_note_and_notifies() {
             let steam = SteamLocation::new(make_temp_dir().join("Steam"));
-            let runtime = steam.root.join("steamapps/common/Proton EasyAntiCheat Runtime");
+            let runtime = steam
+                .root
+                .join("steamapps/common/Proton EasyAntiCheat Runtime");
             std::fs::create_dir_all(runtime.join("v2")).unwrap();
             let exe = make_eac_game_exe("EacIncomplete", true);
-            let f = make_vm_fixture(Options { steam: Some(steam), ..Default::default() });
+            let f = make_vm_fixture(Options {
+                steam: Some(steam),
+                ..Default::default()
+            });
             assert_eq!(f.launch(&["waitforexitandrun", &exe], &f.env), 0);
             let call = f.guest_call();
-            let at = call.arguments.iter().position(|a| a == "--ro-share").unwrap();
-            assert_eq!(call.arguments[at + 1], format!("eac-runtime={}", runtime.to_string_lossy()));
+            let at = call
+                .arguments
+                .iter()
+                .position(|a| a == "--ro-share")
+                .unwrap();
+            assert_eq!(
+                call.arguments[at + 1],
+                format!("eac-runtime={}", runtime.to_string_lossy())
+            );
             assert!(f.launcher_log().contains("is missing:"));
-            assert!(f.notifier.posted().iter().any(|m| m.contains("looks incomplete")));
+            assert!(f
+                .notifier
+                .posted()
+                .iter()
+                .any(|m| m.contains("looks incomplete")));
         }
 
         #[test]
         fn eac_32bit_with_new_wow64_logs_summary_advisory() {
             let steam = SteamLocation::new(make_temp_dir().join("Steam"));
-            let runtime = steam.root.join("steamapps/common/Proton EasyAntiCheat Runtime");
+            let runtime = steam
+                .root
+                .join("steamapps/common/Proton EasyAntiCheat Runtime");
             make_complete_eac_runtime(&runtime);
             let exe = make_eac_game_exe("Eac32Wow64", true);
             std::fs::write(&exe, pe_bytes(pe_image::I386, false)).unwrap();
@@ -2483,10 +3214,15 @@ pub(crate) mod tests {
                 ..Default::default()
             });
             assert_eq!(
-                f.launch(&["waitforexitandrun", &exe], &with(&f.env, &[("PROTON_USE_WOW64", "1")])),
+                f.launch(
+                    &["waitforexitandrun", &exe],
+                    &with(&f.env, &[("PROTON_USE_WOW64", "1")])
+                ),
                 0
             );
-            assert!(f.launcher_log().contains("32-bit EAC launcher/game with new WoW64 enabled"));
+            assert!(f
+                .launcher_log()
+                .contains("32-bit EAC launcher/game with new WoW64 enabled"));
             assert!(f.launcher_log().contains("easyanticheat_x86.so"));
             assert!(f.notifier.posted().is_empty());
         }
@@ -2494,11 +3230,17 @@ pub(crate) mod tests {
         #[test]
         fn a_tpm_that_does_not_start_is_told_to_the_player() {
             // macneutron-vm's 7, with no run.status: its TPM refused to start, so the guest never ran.
-            let f = make_vm_fixture(Options { status: 7, ..Default::default() });
+            let f = make_vm_fixture(Options {
+                status: 7,
+                ..Default::default()
+            });
             f.launch(&["waitforexitandrun", GAME], &f.env);
             assert!(f.notifier.posted().iter().any(|m| m.contains("TPM")));
             // A game that itself ends with 7 leaves run.status: nothing to tell.
-            let g = make_vm_fixture(Options { status: 7, ..Default::default() });
+            let g = make_vm_fixture(Options {
+                status: 7,
+                ..Default::default()
+            });
             write("7", &g.share().join("run.status"), false);
             g.launch(&["waitforexitandrun", GAME], &g.env);
             assert!(!g.notifier.posted().iter().any(|m| m.contains("TPM")));
@@ -2508,7 +3250,11 @@ pub(crate) mod tests {
         fn expect_refused_until_the_vm_is_ready(f: &VMFixture) {
             assert_ne!(f.launch(&["waitforexitandrun", GAME], &f.env), 0);
             assert!(f.calls().is_empty()); // no guest, no host prefix, no host Wine
-            assert!(f.notifier.posted().iter().any(|m| m.contains("game VM isn't ready")));
+            assert!(f
+                .notifier
+                .posted()
+                .iter()
+                .any(|m| m.contains("game VM isn't ready")));
             assert!(f.launcher_log().contains("game VM isn't ready"));
         }
 
@@ -2522,14 +3268,25 @@ pub(crate) mod tests {
         #[test]
         fn opting_out_runs_on_macos() {
             let f = fixture();
-            f.launch(&["waitforexitandrun", GAME], &with(&f.env, &[("MACNEUTRON_VM", "0")]));
+            f.launch(
+                &["waitforexitandrun", GAME],
+                &with(&f.env, &[("MACNEUTRON_VM", "0")]),
+            );
             assert!(!f.calls().iter().any(|c| c.tool == "run-guest.sh"));
-            assert!(f.calls().iter().any(|c| c.tool == "wine" && c.arguments.first().map(String::as_str) == Some(GAME)));
+            assert!(
+                f.calls()
+                    .iter()
+                    .any(|c| c.tool == "wine"
+                        && c.arguments.first().map(String::as_str) == Some(GAME))
+            );
         }
 
         #[test]
         fn a_game_before_the_vm_tools_are_installed_is_refused() {
-            expect_refused_until_the_vm_is_ready(&make_vm_fixture(Options { vm_installed: false, ..Default::default() }));
+            expect_refused_until_the_vm_is_ready(&make_vm_fixture(Options {
+                vm_installed: false,
+                ..Default::default()
+            }));
         }
 
         #[test]
@@ -2543,7 +3300,10 @@ pub(crate) mod tests {
         fn path_queries_and_games_outside_a_library_stay_on_macos() {
             let f = fixture();
             f.launch(&["getcompatpath", GAME], &f.env);
-            f.launch(&["waitforexitandrun", "/Applications/Other/Game.exe"], &f.env);
+            f.launch(
+                &["waitforexitandrun", "/Applications/Other/Game.exe"],
+                &f.env,
+            );
             assert!(!f.calls().iter().any(|c| c.tool == "run-guest.sh"));
             assert!(f.launcher_log().contains("not in a Steam library"));
         }
@@ -2553,11 +3313,23 @@ pub(crate) mod tests {
             // Forwarded, native DXMT runs in macneutron-vm: its shader cache and recordings in the game's VM state
             // folder, and the game's launch options in its environment (M3 Task 8).
             let f = fixture();
-            f.launch(&["waitforexitandrun", GAME], &with(&f.env, &[("MACNEUTRON_VM_D3D", "forward"), ("DXMT_D3D12_SM6", "0")]));
+            f.launch(
+                &["waitforexitandrun", GAME],
+                &with(
+                    &f.env,
+                    &[("MACNEUTRON_VM_D3D", "forward"), ("DXMT_D3D12_SM6", "0")],
+                ),
+            );
             let call = f.last();
-            assert_eq!(call.environment["MN_D3D_STATE"], f.vm.join("state/2437170.dxmt").to_string_lossy());
+            assert_eq!(
+                call.environment["MN_D3D_STATE"],
+                f.vm.join("state/2437170.dxmt").to_string_lossy()
+            );
             assert_eq!(call.environment["DXMT_D3D12_SM6"], "0");
-            f.launch(&["waitforexitandrun", GAME], &with(&f.env, &[("MACNEUTRON_VM_D3D", "guest")]));
+            f.launch(
+                &["waitforexitandrun", GAME],
+                &with(&f.env, &[("MACNEUTRON_VM_D3D", "guest")]),
+            );
             assert_eq!(f.last().environment.get("MN_D3D_STATE"), None);
         }
 
@@ -2570,7 +3342,10 @@ pub(crate) mod tests {
             assert!(f.scripts.last().contains("\nMACNEUTRON_VM_D3D='forward'\n"));
             assert_eq!(f.last().environment["MACNEUTRON_VM_D3D"], "forward");
             assert!(f.last().environment.contains_key("MN_D3D_STATE"));
-            f.launch(&["waitforexitandrun", GAME], &with(&f.env, &[("MACNEUTRON_VM_D3D", "guest")]));
+            f.launch(
+                &["waitforexitandrun", GAME],
+                &with(&f.env, &[("MACNEUTRON_VM_D3D", "guest")]),
+            );
             assert!(f.scripts.last().contains("\nMACNEUTRON_VM_D3D='guest'\n"));
             assert_eq!(f.last().environment.get("MN_D3D_STATE"), None);
         }
@@ -2581,10 +3356,19 @@ pub(crate) mod tests {
             let pipelines = f.vm.join("state/2437170.dxmt/pipelines");
             write("recorded\n", &pipelines.join("game.pipelines"), false);
             write("an older build\n", &pipelines.join("replayed"), false);
-            f.launch(&["waitforexitandrun", GAME], &with(&f.env, &[("MACNEUTRON_VM_D3D", "forward")]));
+            f.launch(
+                &["waitforexitandrun", GAME],
+                &with(&f.env, &[("MACNEUTRON_VM_D3D", "forward")]),
+            );
             assert_eq!(f.runner.tools(), ["dxmt-replay", "run-guest.sh"]);
             let replay = f.first();
-            assert_eq!(replay.arguments, [pipelines.join("game.pipelines").to_string_lossy().into_owned()]);
+            assert_eq!(
+                replay.arguments,
+                [pipelines
+                    .join("game.pipelines")
+                    .to_string_lossy()
+                    .into_owned()]
+            );
             assert_eq!(
                 replay.environment["DXMT_SHADER_CACHE_PATH"],
                 format!("{}/", f.vm.join("state/2437170.dxmt").to_string_lossy())
@@ -2596,7 +3380,13 @@ pub(crate) mod tests {
             assert!(toasts[0].contains("shaders"));
             assert!(toasts[1].contains("Setting up SMITE 2"));
             assert_eq!(f.notifier.toasts_closed(), 2);
-            assert_eq!(f.guest_call().environment.get("MN_MOUNTS").map(String::as_str), Some("keep"));
+            assert_eq!(
+                f.guest_call()
+                    .environment
+                    .get("MN_MOUNTS")
+                    .map(String::as_str),
+                Some("keep")
+            );
         }
 
         #[test]
@@ -2608,7 +3398,10 @@ pub(crate) mod tests {
             let pipelines = f.vm.join("state/2437170.dxmt/pipelines");
             write("recorded\n", &pipelines.join("game.pipelines"), false);
             write("an older build\n", &pipelines.join("replayed"), false);
-            f.launch(&["waitforexitandrun", GAME], &with(&f.env, &[("MACNEUTRON_VM_D3D", "forward")]));
+            f.launch(
+                &["waitforexitandrun", GAME],
+                &with(&f.env, &[("MACNEUTRON_VM_D3D", "forward")]),
+            );
             assert!(read(&pipelines.join("replayed")).starts_with("native-key "));
         }
 
@@ -2616,7 +3409,10 @@ pub(crate) mod tests {
         fn dlss_turns_on_native_dxmts_nvidia_extension() {
             // Forwarded, native DXMT in macneutron-vm reads its own environment: DLSS's NVIDIA extension too (M3 Task 6).
             let f = fixture();
-            f.launch(&["waitforexitandrun", GAME], &with(&f.env, &[("MACNEUTRON_DLSS", "1")]));
+            f.launch(
+                &["waitforexitandrun", GAME],
+                &with(&f.env, &[("MACNEUTRON_DLSS", "1")]),
+            );
             assert_eq!(f.last().environment["DXMT_ENABLE_NVEXT"], "1");
             let g = fixture();
             g.launch(&["waitforexitandrun", GAME], &g.env);
@@ -2626,8 +3422,14 @@ pub(crate) mod tests {
         #[test]
         fn vm_dir_from_the_environment() {
             let other = make_vm_folder();
-            let f = make_vm_fixture(Options { vm_installed: false, ..Default::default() });
-            f.launch(&["waitforexitandrun", GAME], &with(&f.env, &[("MACNEUTRON_VM_DIR", &other.to_string_lossy())]));
+            let f = make_vm_fixture(Options {
+                vm_installed: false,
+                ..Default::default()
+            });
+            f.launch(
+                &["waitforexitandrun", GAME],
+                &with(&f.env, &[("MACNEUTRON_VM_DIR", &other.to_string_lossy())]),
+            );
             assert_eq!(f.first().tool, "run-guest.sh");
             assert_eq!(f.first().environment["MN_VM_DIR"], directory_path(&other));
         }
@@ -2635,14 +3437,23 @@ pub(crate) mod tests {
         #[test]
         fn the_guests_screen_is_the_macs_display() {
             // Its pixels: the guest's X screen and the most a game is offered; the host window takes its shape.
-            let f = make_vm_fixture(Options { display: Some((3456, 2234)), ..Default::default() });
+            let f = make_vm_fixture(Options {
+                display: Some((3456, 2234)),
+                ..Default::default()
+            });
             f.launch(&["waitforexitandrun", GAME], &f.env);
             assert!(f.scripts.last().contains("\nMN_SCREEN='3456x2234'\n"));
             assert_eq!(f.last().environment["MN_SCREEN"], "3456x2234");
             // A launch option's size wins; one that isn't WxH doesn't.
-            f.launch(&["waitforexitandrun", GAME], &with(&f.env, &[("MN_SCREEN", "2560x1600")]));
+            f.launch(
+                &["waitforexitandrun", GAME],
+                &with(&f.env, &[("MN_SCREEN", "2560x1600")]),
+            );
             assert!(f.scripts.last().contains("\nMN_SCREEN='2560x1600'\n"));
-            f.launch(&["waitforexitandrun", GAME], &with(&f.env, &[("MN_SCREEN", "big; reboot")]));
+            f.launch(
+                &["waitforexitandrun", GAME],
+                &with(&f.env, &[("MN_SCREEN", "big; reboot")]),
+            );
             assert!(f.scripts.last().contains("\nMN_SCREEN='3456x2234'\n"));
             assert_eq!(f.last().environment["MN_SCREEN"], "3456x2234");
         }
@@ -2660,12 +3471,18 @@ pub(crate) mod tests {
             f.launch(&["waitforexitandrun", GAME], &f.env);
             assert!(!f.scripts.last().contains("MACNEUTRON_VM_PROFILE"));
             assert!(!f.scripts.last().contains("DXMT_STATS"));
-            f.launch(&["waitforexitandrun", GAME], &with(&f.env, &[("MACNEUTRON_PERF", "1")]));
+            f.launch(
+                &["waitforexitandrun", GAME],
+                &with(&f.env, &[("MACNEUTRON_PERF", "1")]),
+            );
             assert!(f.scripts.last().contains("\nMACNEUTRON_VM_PROFILE='1'\n"));
             // Frames are counted on the host: DXMT_STATS's timing would cost the guest a clock read under FEX per D3D12
             // call.
             assert!(!f.scripts.last().contains("DXMT_STATS"));
-            assert_eq!(f.last().environment["MN_PRESENT_STATS"], f.share().join("traces/frames.txt").to_string_lossy());
+            assert_eq!(
+                f.last().environment["MN_PRESENT_STATS"],
+                f.share().join("traces/frames.txt").to_string_lossy()
+            );
         }
 
         /// run-guest.sh as a real process group, a shell and its child (as lockf, the guest's script and macneutron-vm
@@ -2738,10 +3555,16 @@ pub(crate) mod tests {
         #[test]
         fn a_performance_runtime_launches_quietly() {
             // X.Y.Zp without MACNEUTRON_LOG: no guest console, DXMT logs nothing, one launcher line, no game log.
-            let f = make_vm_fixture(Options { version: Some("0.7.1p"), ..Default::default() });
+            let f = make_vm_fixture(Options {
+                version: Some("0.7.1p"),
+                ..Default::default()
+            });
             f.launch(&["waitforexitandrun", GAME], &f.env);
             let call = f.guest_call();
-            assert_eq!(call.arguments[call.arguments.len() - 2..], ["--console".to_string(), "/dev/null".into()]);
+            assert_eq!(
+                call.arguments[call.arguments.len() - 2..],
+                ["--console".to_string(), "/dev/null".into()]
+            );
             assert_eq!(call.environment["DXMT_LOG_LEVEL"], "none");
             let log = f.launcher_log();
             let lines: Vec<&str> = log.split('\n').filter(|l| !l.is_empty()).collect();
@@ -2752,20 +3575,35 @@ pub(crate) mod tests {
 
         #[test]
         fn a_performance_runtime_logs_when_asked() {
-            let f = make_vm_fixture(Options { version: Some("0.7.1p"), ..Default::default() });
-            f.launch(&["waitforexitandrun", GAME], &with(&f.env, &[("MACNEUTRON_LOG", "1")]));
+            let f = make_vm_fixture(Options {
+                version: Some("0.7.1p"),
+                ..Default::default()
+            });
+            f.launch(
+                &["waitforexitandrun", GAME],
+                &with(&f.env, &[("MACNEUTRON_LOG", "1")]),
+            );
             let call = f.guest_call();
             assert!(!call.arguments.contains(&"--console".to_string()));
             assert_eq!(call.environment.get("DXMT_LOG_LEVEL"), None);
             // the VM's output is the game log
-            assert_eq!(call.output, Some(f.launcher.log.directory.join("steam-2437170.log")));
+            assert_eq!(
+                call.output,
+                Some(f.launcher.log.directory.join("steam-2437170.log"))
+            );
         }
 
         #[test]
         fn a_performance_script_names_its_profile() {
             // The guest's run-game.sh keeps quiet for a p runtime; DXMT_STATS and the guest profiler aren't passed.
-            let f = make_vm_fixture(Options { version: Some("0.7.1p"), ..Default::default() });
-            f.launch(&["waitforexitandrun", GAME], &with(&f.env, &[("DXMT_STATS", "1"), ("MACNEUTRON_PERF", "1")]));
+            let f = make_vm_fixture(Options {
+                version: Some("0.7.1p"),
+                ..Default::default()
+            });
+            f.launch(
+                &["waitforexitandrun", GAME],
+                &with(&f.env, &[("DXMT_STATS", "1"), ("MACNEUTRON_PERF", "1")]),
+            );
             let script = f.scripts.first();
             assert!(script.contains("MACNEUTRON_PROFILE='p'\n"));
             assert!(script.contains("DXMT_LOG_LEVEL='none'\n"));
@@ -2787,11 +3625,18 @@ pub(crate) mod tests {
             // wins.
             for (log, user, want) in [
                 (None, None, "-all"),
-                (Some("1"), None, "warn+all,warn-seh,+loaddll,warn+steamclient"),
+                (
+                    Some("1"),
+                    None,
+                    "warn+all,warn-seh,+loaddll,warn+steamclient",
+                ),
                 (Some("2"), None, "warn+all,+loaddll,+steamclient"),
                 (Some("1"), Some("+relay"), "+relay"),
             ] {
-                let f = make_vm_fixture(Options { version: Some("0.7.1p"), ..Default::default() });
+                let f = make_vm_fixture(Options {
+                    version: Some("0.7.1p"),
+                    ..Default::default()
+                });
                 let mut env = f.env.clone();
                 if let Some(log) = log {
                     env.insert("MACNEUTRON_LOG".into(), log.into());
@@ -2800,7 +3645,10 @@ pub(crate) mod tests {
                     env.insert("WINEDEBUG".into(), user.into());
                 }
                 f.launch(&["waitforexitandrun", GAME], &env);
-                assert!(f.scripts.first().contains(&format!("WINEDEBUG='{want}'\n")), "MACNEUTRON_LOG={log:?}");
+                assert!(
+                    f.scripts.first().contains(&format!("WINEDEBUG='{want}'\n")),
+                    "MACNEUTRON_LOG={log:?}"
+                );
             }
         }
 
@@ -2808,7 +3656,10 @@ pub(crate) mod tests {
         fn a_crash_reporter_override_reaches_the_guest() {
             // A reporter with another name is a launch option, so the launcher's environment must reach run-game.sh.
             let f = fixture();
-            f.launch(&["waitforexitandrun", GAME], &with(&f.env, &[("MN_CRASH_REPORTERS", "mygamecrash")]));
+            f.launch(
+                &["waitforexitandrun", GAME],
+                &with(&f.env, &[("MN_CRASH_REPORTERS", "mygamecrash")]),
+            );
             let script = f.scripts.first();
             assert!(script.contains("MN_CRASH_REPORTERS='mygamecrash'"));
             assert!(script.contains("export ") && script.contains(" MN_CRASH_REPORTERS"));
@@ -2816,8 +3667,14 @@ pub(crate) mod tests {
 
         #[test]
         fn a_logged_vm_games_log_ends_with_the_guest_console() {
-            let f = make_vm_fixture(Options { console: Some("[    0.1] Linux version\n"), ..Default::default() });
-            f.launch(&["waitforexitandrun", GAME], &with(&f.env, &[("MACNEUTRON_LOG", "1")]));
+            let f = make_vm_fixture(Options {
+                console: Some("[    0.1] Linux version\n"),
+                ..Default::default()
+            });
+            f.launch(
+                &["waitforexitandrun", GAME],
+                &with(&f.env, &[("MACNEUTRON_LOG", "1")]),
+            );
             let log = read(&f.launcher.log.directory.join("steam-2437170.log"));
             assert!(log.ends_with("--- the VM's console ---\n[    0.1] Linux version\n"));
         }
@@ -2833,8 +3690,15 @@ pub(crate) mod tests {
                 &steamapps.join("appmanifest_2437170.acf"),
                 false,
             );
-            write(script, &steamapps.join("common/Game/installscript.vdf"), false);
-            steamapps.join("common/Game/game.exe").to_string_lossy().into_owned()
+            write(
+                script,
+                &steamapps.join("common/Game/installscript.vdf"),
+                false,
+            );
+            steamapps
+                .join("common/Game/game.exe")
+                .to_string_lossy()
+                .into_owned()
         }
 
         #[test]
@@ -2852,7 +3716,10 @@ pub(crate) mod tests {
             // The Registry entries go as a UTF-16 file in the run share (run-game.sh imports it when it changed).
             let data = std::fs::read(&registry).unwrap();
             assert_eq!(data[..2], [0xFF, 0xFE]);
-            let units: Vec<u16> = data[2..].chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            let units: Vec<u16> = data[2..]
+                .chunks(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect();
             assert!(String::from_utf16(&units).unwrap().contains(r#""v"="1""#));
             f.launch(&["run", &exe], &f.env);
             assert_eq!(f.scripts.all().len(), 2);
@@ -2871,10 +3738,17 @@ pub(crate) mod tests {
 
         #[test]
         fn install_script_results_reach_launcher_log() {
-            let f = make_vm_fixture(Options { install_log: Some("x86 Update 4 exit 0\nFmSysInfo exit 1\n"), ..Default::default() });
+            let f = make_vm_fixture(Options {
+                install_log: Some("x86 Update 4 exit 0\nFmSysInfo exit 1\n"),
+                ..Default::default()
+            });
             f.launch(&["waitforexitandrun", GAME], &f.env);
-            assert!(f.launcher_log().contains("install script 2437170: x86 Update 4 exit 0\n"));
-            assert!(f.launcher_log().contains("install script 2437170: FmSysInfo exit 1\n"));
+            assert!(f
+                .launcher_log()
+                .contains("install script 2437170: x86 Update 4 exit 0\n"));
+            assert!(f
+                .launcher_log()
+                .contains("install script 2437170: FmSysInfo exit 1\n"));
         }
 
         #[test]
@@ -2886,13 +3760,19 @@ pub(crate) mod tests {
             });
             f.launch(&["waitforexitandrun", GAME], &f.env);
             assert!(!f.launcher_log().contains("x86 Update 4"));
-            assert!(f.launcher_log().contains("install script 2437170: FmSysInfo exit 1\n"));
+            assert!(f
+                .launcher_log()
+                .contains("install script 2437170: FmSysInfo exit 1\n"));
         }
 
         #[test]
         fn an_earlier_runs_install_script_results_are_not_reported() {
             let f = fixture();
-            write("FmSysInfo exit 1\n", &f.share().join("traces/installscript.log"), false);
+            write(
+                "FmSysInfo exit 1\n",
+                &f.share().join("traces/installscript.log"),
+                false,
+            );
             f.launch(&["waitforexitandrun", GAME], &f.env);
             assert!(!f.launcher_log().contains("install script"));
         }
@@ -2900,9 +3780,14 @@ pub(crate) mod tests {
         #[test]
         fn install_script_notes_reach_launcher_log() {
             let f = fixture();
-            let exe = game_with_install_script(r#""InstallScript" { "Firewall" { "Game" "%INSTALLDIR%\\game.exe" } }"#);
+            let exe = game_with_install_script(
+                r#""InstallScript" { "Firewall" { "Game" "%INSTALLDIR%\\game.exe" } }"#,
+            );
             f.launch(&["waitforexitandrun", &exe], &f.env);
-            assert!(f.launcher_log().split('\n').any(|l| l.contains("install script 2437170: ") && l.contains("Firewall")));
+            assert!(f
+                .launcher_log()
+                .split('\n')
+                .any(|l| l.contains("install script 2437170: ") && l.contains("Firewall")));
         }
 
         // Where a game ran from, for the app's cleanup of uninstalled games' drives (UninstalledDrives): a drive whose
@@ -2911,7 +3796,10 @@ pub(crate) mod tests {
         fn a_vm_run_records_its_library() {
             let f = fixture();
             f.launch(&["waitforexitandrun", GAME], &f.env);
-            assert_eq!(read(&f.share().join("library")), "/Users/someone/Library/Application Support/Steam/steamapps");
+            assert_eq!(
+                read(&f.share().join("library")),
+                "/Users/someone/Library/Application Support/Steam/steamapps"
+            );
         }
 
         // An installer that waited for a click nobody could give costs the timeout at every launch: the player hears
@@ -2922,7 +3810,10 @@ pub(crate) mod tests {
                 install_log: Some("x86 Update 4 exit 0\nUE4 Prerequisites exit 124\n"),
                 ..Default::default()
             });
-            f.launch(&["waitforexitandrun", GAME], &with(&f.env, &[("MN_INSTALL_TIMEOUT", "120")]));
+            f.launch(
+                &["waitforexitandrun", GAME],
+                &with(&f.env, &[("MN_INSTALL_TIMEOUT", "120")]),
+            );
             assert_eq!(
                 f.notifier.posted(),
                 ["SMITE 2's install step \"UE4 Prerequisites\" was stopped after waiting too long, maybe for a click in a \
@@ -2941,7 +3832,12 @@ pub(crate) mod tests {
                 fn post(&self, title: &str, message: &str) {
                     self.inner.post(title, message);
                 }
-                fn progress(&self, title: &str, message: &str, until: Option<PathBuf>) -> crate::preflight::ToastHandle {
+                fn progress(
+                    &self,
+                    title: &str,
+                    message: &str,
+                    until: Option<PathBuf>,
+                ) -> crate::preflight::ToastHandle {
                     self.events.lock().unwrap().push(format!("open:{title}"));
                     let handle = self.inner.progress(title, message, until);
                     let events = self.events.clone();
@@ -2967,7 +3863,10 @@ pub(crate) mod tests {
             let pipelines = f.vm.join("state/2437170.dxmt/pipelines");
             write("recorded\n", &pipelines.join("game.pipelines"), false);
             write("an older build\n", &pipelines.join("replayed"), false);
-            f.launch(&["waitforexitandrun", GAME], &with(&f.env, &[("MACNEUTRON_VM_D3D", "forward")]));
+            f.launch(
+                &["waitforexitandrun", GAME],
+                &with(&f.env, &[("MACNEUTRON_VM_D3D", "forward")]),
+            );
 
             assert_eq!(
                 *events.lock().unwrap(),
@@ -2986,17 +3885,36 @@ pub(crate) mod tests {
             let f = fixture();
             f.launch(&["waitforexitandrun", GAME], &f.env);
             let call = f.guest_call();
-            let ram_idx = call.arguments.iter().position(|a| a == "--ram-mib").unwrap() + 1;
-            assert_eq!(call.arguments[ram_idx], MicroVM::ram_mib(&f.env).to_string());
+            let ram_idx = call
+                .arguments
+                .iter()
+                .position(|a| a == "--ram-mib")
+                .unwrap()
+                + 1;
+            assert_eq!(
+                call.arguments[ram_idx],
+                MicroVM::ram_mib(&f.env).to_string()
+            );
 
             // Explicit override within limits.
-            f.launch(&["waitforexitandrun", GAME], &with(&f.env, &[("MACNEUTRON_VM_RAM_MIB", "4096")]));
+            f.launch(
+                &["waitforexitandrun", GAME],
+                &with(&f.env, &[("MACNEUTRON_VM_RAM_MIB", "4096")]),
+            );
             let call2 = f.guest_call();
-            let ram_idx2 = call2.arguments.iter().position(|a| a == "--ram-mib").unwrap() + 1;
+            let ram_idx2 = call2
+                .arguments
+                .iter()
+                .position(|a| a == "--ram-mib")
+                .unwrap()
+                + 1;
             assert_eq!(call2.arguments[ram_idx2], "4096");
 
             // Excessive override caps and logs an advisory warning.
-            f.launch(&["waitforexitandrun", GAME], &with(&f.env, &[("MACNEUTRON_VM_RAM_MIB", "9999999")]));
+            f.launch(
+                &["waitforexitandrun", GAME],
+                &with(&f.env, &[("MACNEUTRON_VM_RAM_MIB", "9999999")]),
+            );
             assert!(f.launcher_log().contains("VM RAM override"));
         }
 
@@ -3019,7 +3937,11 @@ pub(crate) mod tests {
                 // VM launch is blocked cleanly.
                 assert_eq!(f.launch(&["waitforexitandrun", GAME], &f.env), 1);
                 assert!(f.calls().is_empty());
-                assert!(f.notifier.posted().iter().any(|m| m.contains(expected_fragment)));
+                assert!(f
+                    .notifier
+                    .posted()
+                    .iter()
+                    .any(|m| m.contains(expected_fragment)));
 
                 // Native macOS launch is NOT blocked by HV check.
                 assert_eq!(f.launch(&["run", "/g/Game.exe"], &f.env), 0);
@@ -3048,12 +3970,16 @@ pub(crate) mod tests {
             let notifier = Arc::new(RecordingNotifier::default());
             let home = make_temp_dir().join("home");
             std::fs::create_dir_all(home.join("Documents")).unwrap();
-            let mut launcher = test_launcher(layout, runner, notifier.clone(), Some(TEST_IDENTITY), vm);
+            let mut launcher =
+                test_launcher(layout, runner, notifier.clone(), Some(TEST_IDENTITY), vm);
             launcher.home = home.to_string_lossy().into_owned();
             let data_path = make_temp_dir().join("compatdata/2437170");
             let env = steam_environment(&data_path, "2437170");
 
-            assert_eq!(launcher.launch(&args(&["waitforexitandrun", GAME]), &env), 137);
+            assert_eq!(
+                launcher.launch(&args(&["waitforexitandrun", GAME]), &env),
+                137
+            );
             let log = read(&launcher.log.launcher_log());
             assert!(log.contains("vm-exit: appid=2437170"));
             assert!(log.contains("killed_for_memory=true"));
@@ -3071,9 +3997,18 @@ pub(crate) mod tests {
         fn non_steam_shortcut_sets_mn_non_steam_shortcut_in_vm() {
             let f = fixture();
             let shortcut_id = ((0xABCD_1234u64 << 32) | 0x0200_0000u64).to_string();
-            f.launch(&["waitforexitandrun", GAME], &with(&f.env, &[("SteamGameId", &shortcut_id)]));
+            f.launch(
+                &["waitforexitandrun", GAME],
+                &with(&f.env, &[("SteamGameId", &shortcut_id)]),
+            );
             assert!(f.scripts.first().contains("MN_NON_STEAM_SHORTCUT='1'\n"));
-            assert_eq!(f.guest_call().environment.get("MN_NON_STEAM_SHORTCUT").map(String::as_str), Some("1"));
+            assert_eq!(
+                f.guest_call()
+                    .environment
+                    .get("MN_NON_STEAM_SHORTCUT")
+                    .map(String::as_str),
+                Some("1")
+            );
         }
     }
 }

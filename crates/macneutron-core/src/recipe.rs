@@ -18,10 +18,18 @@ pub struct RecipeEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Kind {
     Directory,
-    File { size: i64, sha256: String, source: Source },
+    File {
+        size: i64,
+        sha256: String,
+        source: Source,
+    },
     Symlink(String),
     /// A character or block device node (an initramfs's /dev/console: the kernel opens it before /init).
-    Device { block: bool, major: u32, minor: u32 },
+    Device {
+        block: bool,
+        major: u32,
+        minor: u32,
+    },
 }
 
 /// Where a file's bytes come from: a Fedora package's payload, or the parts' overlay.
@@ -63,11 +71,18 @@ impl Recipe {
             "d" => Kind::Directory,
             "l" => Kind::Symlink(unescaped(f[8])),
             "c" | "b" => {
-                let numbers: Vec<u32> = f[8].split(':').filter_map(|s| s.parse::<u32>().ok()).collect();
+                let numbers: Vec<u32> = f[8]
+                    .split(':')
+                    .filter_map(|s| s.parse::<u32>().ok())
+                    .collect();
                 if numbers.len() != 2 {
                     return None;
                 }
-                Kind::Device { block: f[0] == "b", major: numbers[0], minor: numbers[1] }
+                Kind::Device {
+                    block: f[0] == "b",
+                    major: numbers[0],
+                    minor: numbers[1],
+                }
             }
             "f" => {
                 let size = f[5].parse::<i64>().ok()?;
@@ -78,7 +93,11 @@ impl Recipe {
                     "overlay" => Source::Overlay,
                     other => Source::Package(other.strip_prefix("pkg:")?.to_string()),
                 };
-                Kind::File { size, sha256: f[6].to_string(), source }
+                Kind::File {
+                    size,
+                    sha256: f[6].to_string(),
+                    source,
+                }
             }
             _ => return None,
         };
@@ -98,7 +117,14 @@ impl Recipe {
             }
             capability = Some(bytes);
         }
-        Some(RecipeEntry { path: unescaped(f[1]), mode, uid, gid, kind, capability })
+        Some(RecipeEntry {
+            path: unescaped(f[1]),
+            mode,
+            uid,
+            gid,
+            kind,
+            capability,
+        })
     }
 }
 
@@ -172,7 +198,11 @@ mod tests {
                     mode: 0o644,
                     uid: 0,
                     gid: 5,
-                    kind: Kind::File { size: 3, sha256: sha(), source: Source::Overlay },
+                    kind: Kind::File {
+                        size: 3,
+                        sha256: sha(),
+                        source: Source::Overlay
+                    },
                     capability: None,
                 },
                 RecipeEntry {
@@ -203,7 +233,11 @@ mod tests {
                 mode: 0o600,
                 uid: 0,
                 gid: 5,
-                kind: Kind::Device { block: false, major: 5, minor: 1 },
+                kind: Kind::Device {
+                    block: false,
+                    major: 5,
+                    minor: 1
+                },
                 capability: None,
             }]
         );

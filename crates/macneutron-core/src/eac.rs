@@ -108,9 +108,12 @@ pub fn inspect_path(dir: &Path) -> Option<EacRuntimeInfo> {
     if !v2.is_dir() {
         return None;
     }
-    let has_x64 = v2.join("lib64/easyanticheat_x64.so").is_file() && v2.join("lib64/easyanticheat_x64.dll").is_file();
-    let has_eos = v2.join("lib64/easyanticheat.so").is_file() && v2.join("lib64/easyanticheat.dll").is_file();
-    let has_x86 = v2.join("lib32/easyanticheat_x86.so").is_file() && v2.join("lib32/easyanticheat_x86.dll").is_file();
+    let has_x64 = v2.join("lib64/easyanticheat_x64.so").is_file()
+        && v2.join("lib64/easyanticheat_x64.dll").is_file();
+    let has_eos =
+        v2.join("lib64/easyanticheat.so").is_file() && v2.join("lib64/easyanticheat.dll").is_file();
+    let has_x86 = v2.join("lib32/easyanticheat_x86.so").is_file()
+        && v2.join("lib32/easyanticheat_x86.dll").is_file();
     Some(EacRuntimeInfo {
         path: dir.to_path_buf(),
         has_x64,
@@ -306,11 +309,17 @@ mod tests {
         assert_eq!(
             candidates,
             vec![
-                steam.root.join("steamapps/common/Proton EasyAntiCheat Runtime"),
+                steam
+                    .root
+                    .join("steamapps/common/Proton EasyAntiCheat Runtime"),
                 extra.join("steamapps/common/Proton EasyAntiCheat Runtime"),
-                steam.root.join("steamapps/content/app_1826330/depot_1826331"),
+                steam
+                    .root
+                    .join("steamapps/content/app_1826330/depot_1826331"),
                 extra.join("steamapps/content/app_1826330/depot_1826331"),
-                steam.bundle_macos().join("steamapps/content/app_1826330/depot_1826331"),
+                steam
+                    .bundle_macos()
+                    .join("steamapps/content/app_1826330/depot_1826331"),
             ]
         );
     }
@@ -332,7 +341,11 @@ mod tests {
                 assert!(!info.is_complete());
                 assert_eq!(
                     info.missing_components(),
-                    vec!["easyanticheat_x64", "easyanticheat (EOS)", "easyanticheat_x86"]
+                    vec![
+                        "easyanticheat_x64",
+                        "easyanticheat (EOS)",
+                        "easyanticheat_x86"
+                    ]
                 );
             }
             other => panic!("expected Incomplete, got {other:?}"),
@@ -366,14 +379,30 @@ mod tests {
 
         // Legacy EAC 1 without deploymentid
         let legacy = make_temp_dir().join("LegacyGame");
-        write("mz", &legacy.join("EasyAntiCheat/EasyAntiCheat_x64.dll"), false);
-        write("{\"title\":\"Legacy\"}", &legacy.join("EasyAntiCheat/Settings.json"), false);
+        write(
+            "mz",
+            &legacy.join("EasyAntiCheat/EasyAntiCheat_x64.dll"),
+            false,
+        );
+        write(
+            "{\"title\":\"Legacy\"}",
+            &legacy.join("EasyAntiCheat/Settings.json"),
+            false,
+        );
         assert_eq!(detect_game(&legacy), Some(EacKind::Legacy));
 
         // Legacy folder seen before sibling EOS indicator still upgrades to Eos
         let mixed = make_temp_dir().join("MixedGame");
-        write("{\"title\":\"Legacy\"}", &mixed.join("EasyAntiCheat/Settings.json"), false);
-        write("mz", &mixed.join("z_start_dir/EasyAntiCheat_EOS_Setup.exe"), false);
+        write(
+            "{\"title\":\"Legacy\"}",
+            &mixed.join("EasyAntiCheat/Settings.json"),
+            false,
+        );
+        write(
+            "mz",
+            &mixed.join("z_start_dir/EasyAntiCheat_EOS_Setup.exe"),
+            false,
+        );
         assert_eq!(detect_game(&mixed), Some(EacKind::Eos));
 
         // Non-EAC game
@@ -392,7 +421,11 @@ mod tests {
         // Symlinked EasyAntiCheat directory is ignored as well
         let eac_target = make_temp_dir().join("Elsewhere");
         std::fs::create_dir_all(eac_target.join("EasyAntiCheat_EOS")).unwrap();
-        std::os::unix::fs::symlink(eac_target.join("EasyAntiCheat_EOS"), dir.join("EasyAntiCheat_EOS")).unwrap();
+        std::os::unix::fs::symlink(
+            eac_target.join("EasyAntiCheat_EOS"),
+            dir.join("EasyAntiCheat_EOS"),
+        )
+        .unwrap();
         assert_eq!(detect_game(&dir), None);
     }
 
@@ -404,7 +437,11 @@ mod tests {
         for i in 0..650 {
             std::fs::write(assets.join(format!("asset_{i:04}.pak")), b"").unwrap();
         }
-        write("mz", &dir.join("ZZZ_Windows/start_protected_game.exe"), false);
+        write(
+            "mz",
+            &dir.join("ZZZ_Windows/start_protected_game.exe"),
+            false,
+        );
         assert_eq!(detect_game(&dir), Some(EacKind::Eos));
     }
 

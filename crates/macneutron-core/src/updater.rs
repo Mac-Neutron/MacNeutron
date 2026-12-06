@@ -4,13 +4,13 @@
 //! scanner (the Swift used `JSONDecoder`), and the signature/Gatekeeper checks shell out to `codesign` and `spctl`
 //! (the Swift used the Security framework).
 
-use std::collections::BTreeMap;
-use std::fmt;
-use std::path::{Path, PathBuf};
 use crate::app_installer::AppInstallerError;
 use crate::process_runner::ProcessRunner;
 use crate::valve_client::Fetch;
 use crate::vm_downloads::{standard_fetch, VMDownloads};
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
 
 /// A MacNeutron release on GitHub that the app can install over itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,18 +53,30 @@ impl fmt::Display for UpdateError {
                         "MacNeutron is running from a temporary, read-only copy macOS made because it was opened from Downloads. "
                     )?;
                 } else {
-                    write!(formatter, "MacNeutron is running from {folder}, which it can't replace. ")?;
+                    write!(
+                        formatter,
+                        "MacNeutron is running from {folder}, which it can't replace. "
+                    )?;
                 }
                 write!(formatter, "Download Install MacNeutron from the release page, or move MacNeutron to Applications.")
             }
             UpdateError::Checksum => {
-                write!(formatter, "The download doesn't match the release's SHA256SUMS.")
+                write!(
+                    formatter,
+                    "The download doesn't match the release's SHA256SUMS."
+                )
             }
             UpdateError::Signature(detail) => {
-                write!(formatter, "The download isn't signed by MacNeutron's developer: {detail}")
+                write!(
+                    formatter,
+                    "The download isn't signed by MacNeutron's developer: {detail}"
+                )
             }
             UpdateError::Version(version) => {
-                write!(formatter, "The download is version {version}, not the release's.")
+                write!(
+                    formatter,
+                    "The download is version {version}, not the release's."
+                )
             }
             UpdateError::Gatekeeper(detail) => {
                 write!(formatter, "macOS doesn't accept the download: {detail}")
@@ -75,7 +87,8 @@ impl fmt::Display for UpdateError {
 
 impl std::error::Error for UpdateError {}
 
-pub const RELEASES: &str = "https://api.github.com/repos/Mac-Neutron/MacNeutron/releases?per_page=30";
+pub const RELEASES: &str =
+    "https://api.github.com/repos/Mac-Neutron/MacNeutron/releases?per_page=30";
 pub const IDENTIFIER: &str = "io.github.mac-neutron.MacNeutron";
 /// Install MacNeutron's (spec 2026-10-25-macneutron-installer-design §3.1).
 pub const INSTALLER_IDENTIFIER: &str = "io.github.mac-neutron.MacNeutron.Installer";
@@ -85,7 +98,10 @@ pub fn identifiers() -> [&'static str; 2] {
     [IDENTIFIER, "io.github.chadouming.MacNeutron"]
 }
 pub fn installer_identifiers() -> [&'static str; 2] {
-    [INSTALLER_IDENTIFIER, "io.github.chadouming.MacNeutron.Installer"]
+    [
+        INSTALLER_IDENTIFIER,
+        "io.github.chadouming.MacNeutron.Installer",
+    ]
 }
 
 const INSTALLER_FOLDER: &str = "MacNeutron-installer-";
@@ -101,8 +117,11 @@ pub fn pick(json: &[u8], current: &str) -> Option<Release> {
             continue;
         }
         let name = entry.tag_name[1..].to_string();
-        let Some((found, found_performance)) = version(&name) else { continue };
-        if found_performance != running_performance || !lexicographically_precedes(&running, &found) {
+        let Some((found, found_performance)) = version(&name) else {
+            continue;
+        };
+        if found_performance != running_performance || !lexicographically_precedes(&running, &found)
+        {
             continue;
         }
         if let Some((best_numbers, _)) = &best {
@@ -110,15 +129,19 @@ pub fn pick(json: &[u8], current: &str) -> Option<Release> {
                 continue;
             }
         }
-        let Some(zip) = entry
-            .assets
-            .iter()
-            .find(|asset| asset.name == format!("MacNeutron-{name}.zip") || asset.name == format!("MacNeutron-{name}-macOS.zip"))
-        else {
+        let Some(zip) = entry.assets.iter().find(|asset| {
+            asset.name == format!("MacNeutron-{name}.zip")
+                || asset.name == format!("MacNeutron-{name}-macOS.zip")
+        }) else {
             continue;
         };
-        let Some(sums) = entry.assets.iter().find(|asset| asset.name == "SHA256SUMS") else { continue };
-        if !is_https(&entry.html_url) || !is_https(&zip.browser_download_url) || !is_https(&sums.browser_download_url) {
+        let Some(sums) = entry.assets.iter().find(|asset| asset.name == "SHA256SUMS") else {
+            continue;
+        };
+        if !is_https(&entry.html_url)
+            || !is_https(&zip.browser_download_url)
+            || !is_https(&sums.browser_download_url)
+        {
             continue;
         }
         let installer = entry
@@ -146,8 +169,13 @@ pub fn can_replace(app: &Path) -> bool {
 }
 
 fn writable_folder(app: &Path) -> bool {
-    let folder = app.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("/"));
-    let Ok(cpath) = std::ffi::CString::new(folder.as_os_str().as_encoded_bytes()) else { return false };
+    let folder = app
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("/"));
+    let Ok(cpath) = std::ffi::CString::new(folder.as_os_str().as_encoded_bytes()) else {
+        return false;
+    };
     unsafe { libc::access(cpath.as_ptr(), libc::W_OK) == 0 }
 }
 
@@ -163,16 +191,28 @@ pub fn install(
     fetch: &Fetch,
 ) -> Result<PathBuf, UpdateError> {
     if !can_replace(over) {
-        let folder = over.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("/"));
+        let folder = over
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("/"));
         return Err(UpdateError::CantReplace(trimmed(&folder)));
     }
     // On the app's volume, so the swap is two renames.
-    let work = item_replacement_directory(over).map_err(|_| UpdateError::CantReplace(trimmed(over)))?;
+    let work =
+        item_replacement_directory(over).map_err(|_| UpdateError::CantReplace(trimmed(over)))?;
     let result = (|| {
         let unpacked = unpack(&release.zip, &release.sums, &work, runner, fetch)?;
         let new = unpacked.join("MacNeutron.app");
-        verify(&new, team, &release.version, &work.join("spctl.txt"), runner, &identifiers())?;
-        swap(&new, over, &work.join("old.app")).map_err(|error| UpdateError::CantReplace(error.to_string()))?;
+        verify(
+            &new,
+            team,
+            &release.version,
+            &work.join("spctl.txt"),
+            runner,
+            &identifiers(),
+        )?;
+        swap(&new, over, &work.join("old.app"))
+            .map_err(|error| UpdateError::CantReplace(error.to_string()))?;
         Ok(())
     })();
     match result {
@@ -201,7 +241,14 @@ pub fn installer(
     let result = (|| {
         let unpacked = unpack(asset, &release.sums, &work, runner, fetch)?;
         let bundle = unpacked.join("Install MacNeutron.app");
-        verify(&bundle, team, &release.version, &work.join("spctl.txt"), runner, &installer_identifiers())?;
+        verify(
+            &bundle,
+            team,
+            &release.version,
+            &work.join("spctl.txt"),
+            runner,
+            &installer_identifiers(),
+        )?;
         Ok(bundle)
     })();
     match result {
@@ -216,7 +263,9 @@ pub fn installer(
 /// Every `installer` folder in `dir` removed. Install MacNeutron sweeps them once it's done (its own included, not
 /// before: the app it copies is in it), and the app when opening one fails.
 pub fn remove_installer_folders(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with(INSTALLER_FOLDER) {
@@ -238,13 +287,20 @@ pub fn update(
     fetch: &Fetch,
 ) -> Result<UpdateOutcome, UpdateFailure> {
     if !can_replace(app) && release.installer.is_some() {
-        let folder = target.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("/"));
+        let folder = target
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("/"));
         if !writable_folder(target) {
             return Err(UpdateFailure::NotWritable(trimmed(&folder)));
         }
-        return installer(release, team, runner, fetch).map(UpdateOutcome::Installer).map_err(UpdateFailure::Update);
+        return installer(release, team, runner, fetch)
+            .map(UpdateOutcome::Installer)
+            .map_err(UpdateFailure::Update);
     }
-    install(release, app, team, runner, fetch).map(UpdateOutcome::Swapped).map_err(UpdateFailure::Update)
+    install(release, app, team, runner, fetch)
+        .map(UpdateOutcome::Swapped)
+        .map_err(UpdateFailure::Update)
 }
 
 /// [`update`]'s failures: the update's own, or the target-folder check's.
@@ -258,7 +314,9 @@ impl fmt::Display for UpdateFailure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             UpdateFailure::Update(error) => error.fmt(formatter),
-            UpdateFailure::NotWritable(folder) => AppInstallerError::NotWritable(folder.clone()).fmt(formatter),
+            UpdateFailure::NotWritable(folder) => {
+                AppInstallerError::NotWritable(folder.clone()).fmt(formatter)
+            }
         }
     }
 }
@@ -267,7 +325,13 @@ impl std::error::Error for UpdateFailure {}
 
 /// `asset` and `sums` downloaded, the asset checked against its line in SHA256SUMS and unpacked with ditto into
 /// `<work>/new`, which is returned.
-fn unpack(asset: &str, sums: &str, work: &Path, runner: &dyn ProcessRunner, fetch: &Fetch) -> Result<PathBuf, UpdateError> {
+fn unpack(
+    asset: &str,
+    sums: &str,
+    work: &Path,
+    runner: &dyn ProcessRunner,
+    fetch: &Fetch,
+) -> Result<PathBuf, UpdateError> {
     let zip = fetch(asset).map_err(|_| UpdateError::Checksum)?;
     let result = (|| {
         let sums_file = fetch(sums).map_err(|_| UpdateError::Checksum)?;
@@ -279,7 +343,9 @@ fn unpack(asset: &str, sums: &str, work: &Path, runner: &dyn ProcessRunner, fetc
             (parts.len() == 2 && parts[1] == name).then(|| parts[0].to_string())
         });
         let size = std::fs::metadata(&zip).ok().map(|meta| meta.len() as i64);
-        let (Some(digest), Some(size)) = (line, size) else { return Err(UpdateError::Checksum) };
+        let (Some(digest), Some(size)) = (line, size) else {
+            return Err(UpdateError::Checksum);
+        };
         if !VMDownloads::matches(&zip, size, &digest) {
             return Err(UpdateError::Checksum);
         }
@@ -313,7 +379,11 @@ pub fn discard(work: &Path, keeping_for: &Path) {
 
 /// The code requirement of a bundle that is one of `identifiers`, signed by `team` with a Developer ID.
 pub fn requirement(team: &str, identifiers: &[&str]) -> String {
-    let either = identifiers.iter().map(|id| format!("identifier \"{id}\"")).collect::<Vec<_>>().join(" or ");
+    let either = identifiers
+        .iter()
+        .map(|id| format!("identifier \"{id}\""))
+        .collect::<Vec<_>>()
+        .join(" or ");
     format!("anchor apple generic and ({either}) and certificate leaf[subject.OU] = \"{team}\"")
 }
 
@@ -328,8 +398,13 @@ pub fn verify(
     identifiers: &[&str],
 ) -> Result<(), UpdateError> {
     if !bundle.join("Contents/Info.plist").exists() {
-        let name = bundle.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        return Err(UpdateError::Signature(format!("the download holds no {name}")));
+        let name = bundle
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        return Err(UpdateError::Signature(format!(
+            "the download holds no {name}"
+        )));
     }
     let requirement = requirement(team, identifiers);
     let arguments = vec![
@@ -340,10 +415,22 @@ pub fn verify(
         format!("={requirement}"),
         bundle.to_string_lossy().into_owned(),
     ];
-    let status = runner.run(Path::new("/usr/bin/codesign"), &arguments, &BTreeMap::new(), Some(log));
+    let status = runner.run(
+        Path::new("/usr/bin/codesign"),
+        &arguments,
+        &BTreeMap::new(),
+        Some(log),
+    );
     if !matches!(status, Ok(0)) {
-        let said = std::fs::read_to_string(log).unwrap_or_default().trim().to_string();
-        return Err(UpdateError::Signature(if said.is_empty() { "its signature can't be read".into() } else { said }));
+        let said = std::fs::read_to_string(log)
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        return Err(UpdateError::Signature(if said.is_empty() {
+            "its signature can't be read".into()
+        } else {
+            said
+        }));
     }
     let found = plist_version(bundle).unwrap_or_else(|| "unknown".into());
     if found != version {
@@ -355,17 +442,35 @@ pub fn verify(
         "exec".to_string(),
         bundle.to_string_lossy().into_owned(),
     ];
-    let status = runner.run(Path::new("/usr/sbin/spctl"), &arguments, &BTreeMap::new(), Some(log)).unwrap_or(-1);
+    let status = runner
+        .run(
+            Path::new("/usr/sbin/spctl"),
+            &arguments,
+            &BTreeMap::new(),
+            Some(log),
+        )
+        .unwrap_or(-1);
     if status != 0 {
-        let said = std::fs::read_to_string(log).unwrap_or_default().trim().to_string();
-        return Err(UpdateError::Gatekeeper(if said.is_empty() { format!("spctl exited {status}") } else { said }));
+        let said = std::fs::read_to_string(log)
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        return Err(UpdateError::Gatekeeper(if said.is_empty() {
+            format!("spctl exited {status}")
+        } else {
+            said
+        }));
     }
     Ok(())
 }
 
 fn plist_version(bundle: &Path) -> Option<String> {
     let value = plist::Value::from_file(bundle.join("Contents/Info.plist")).ok()?;
-    value.as_dictionary()?.get("CFBundleShortVersionString")?.as_string().map(str::to_string)
+    value
+        .as_dictionary()?
+        .get("CFBundleShortVersionString")?
+        .as_string()
+        .map(str::to_string)
 }
 
 /// `app` moves to `aside` and `new` takes its place; if `new` can't, `app` moves back.
@@ -393,7 +498,11 @@ pub fn relaunch(app: &Path, work_path: &Path) -> std::io::Result<()> {
 /// `X.Y.Z` or `X.Y.Zp` as numbers and the performance flag; None for anything else (a dev build's "dev").
 pub fn version(text: &str) -> Option<([i64; 3], bool)> {
     let performance = text.ends_with('p');
-    let body = if performance { &text[..text.len() - 1] } else { text };
+    let body = if performance {
+        &text[..text.len() - 1]
+    } else {
+        text
+    };
     let parts: Vec<&str> = body.split('.').collect();
     if parts.len() != 3 {
         return None;
@@ -433,22 +542,40 @@ fn item_replacement_directory(app: &Path) -> std::io::Result<PathBuf> {
 
 fn uuid_like() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
     format!("{now}-{}", std::process::id())
 }
 
 /// Just enough of GitHub's release list for [`pick`]: a `serde_json`-shaped parse without the dependency.
 fn parse_releases(json: &[u8]) -> Vec<GitHubRelease> {
-    let Ok(text) = std::str::from_utf8(json) else { return Vec::new() };
-    let mut parser = Json { bytes: text.as_bytes(), at: 0 };
-    let Some(value) = parser.value() else { return Vec::new() };
-    let Some(list) = value.as_array() else { return Vec::new() };
+    let Ok(text) = std::str::from_utf8(json) else {
+        return Vec::new();
+    };
+    let mut parser = Json {
+        bytes: text.as_bytes(),
+        at: 0,
+    };
+    let Some(value) = parser.value() else {
+        return Vec::new();
+    };
+    let Some(list) = value.as_array() else {
+        return Vec::new();
+    };
     list.iter()
         .filter_map(|entry| {
             let object = entry.as_object()?;
             let tag_name = object.get("tag_name")?.as_string()?.to_string();
-            let draft = object.get("draft").and_then(JsonValue::as_bool).unwrap_or(false);
-            let prerelease = object.get("prerelease").and_then(JsonValue::as_bool).unwrap_or(false);
+            let draft = object
+                .get("draft")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
+            let prerelease = object
+                .get("prerelease")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
             let html_url = object.get("html_url")?.as_string()?.to_string();
             let assets = object
                 .get("assets")?
@@ -458,11 +585,20 @@ fn parse_releases(json: &[u8]) -> Vec<GitHubRelease> {
                     let asset = asset.as_object()?;
                     Some(Asset {
                         name: asset.get("name")?.as_string()?.to_string(),
-                        browser_download_url: asset.get("browser_download_url")?.as_string()?.to_string(),
+                        browser_download_url: asset
+                            .get("browser_download_url")?
+                            .as_string()?
+                            .to_string(),
                     })
                 })
                 .collect();
-            Some(GitHubRelease { tag_name, draft, prerelease, html_url, assets })
+            Some(GitHubRelease {
+                tag_name,
+                draft,
+                prerelease,
+                html_url,
+                assets,
+            })
         })
         .collect()
 }
@@ -617,7 +753,8 @@ impl Json<'_> {
                         b'r' => text.push('\r'),
                         b't' => text.push('\t'),
                         b'u' => {
-                            let hex = std::str::from_utf8(self.bytes.get(self.at..self.at + 4)?).ok()?;
+                            let hex =
+                                std::str::from_utf8(self.bytes.get(self.at..self.at + 4)?).ok()?;
                             let code = u32::from_str_radix(hex, 16).ok()?;
                             self.at += 4;
                             text.push(char::from_u32(code)?);
@@ -628,7 +765,10 @@ impl Json<'_> {
                 _ => {
                     // The byte may be part of a multi-byte character; take the whole run.
                     let start = self.at - 1;
-                    while self.peek().map(|b| b & 0xC0 != 0x80).unwrap_or(false) && self.peek()? != b'"' && self.peek()? != b'\\' {
+                    while self.peek().map(|b| b & 0xC0 != 0x80).unwrap_or(false)
+                        && self.peek()? != b'"'
+                        && self.peek()? != b'\\'
+                    {
                         self.at += 1;
                     }
                     text.push_str(std::str::from_utf8(self.bytes.get(start..self.at)?).ok()?);
@@ -639,13 +779,21 @@ impl Json<'_> {
 
     fn number(&mut self) -> Option<JsonValue> {
         let start = self.at;
-        while self.peek().map(|b| b.is_ascii_digit() || matches!(b, b'-' | b'+' | b'.' | b'e' | b'E')).unwrap_or(false) {
+        while self
+            .peek()
+            .map(|b| b.is_ascii_digit() || matches!(b, b'-' | b'+' | b'.' | b'e' | b'E'))
+            .unwrap_or(false)
+        {
             self.at += 1;
         }
         if start == self.at {
             return None;
         }
-        std::str::from_utf8(self.bytes.get(start..self.at)?).ok()?.parse::<f64>().ok().map(JsonValue::Number)
+        std::str::from_utf8(self.bytes.get(start..self.at)?)
+            .ok()?
+            .parse::<f64>()
+            .ok()
+            .map(JsonValue::Number)
     }
 
     fn literal(&mut self, word: &str, value: JsonValue) -> Option<JsonValue> {
@@ -662,7 +810,11 @@ impl Json<'_> {
     }
 
     fn skip_whitespace(&mut self) {
-        while self.peek().map(|b| b.is_ascii_whitespace()).unwrap_or(false) {
+        while self
+            .peek()
+            .map(|b| b.is_ascii_whitespace())
+            .unwrap_or(false)
+        {
             self.at += 1;
         }
     }
@@ -682,22 +834,41 @@ mod tests {
 
     #[test]
     fn pick_takes_the_newest_of_the_running_channel() {
-        let assets = |version: &str| vec![format!("MacNeutron-{version}.zip"), "SHA256SUMS".to_string()];
+        let assets = |version: &str| {
+            vec![
+                format!("MacNeutron-{version}.zip"),
+                "SHA256SUMS".to_string(),
+            ]
+        };
         let owned: Vec<(String, bool, bool, Vec<String>)> = vec![
             ("v0.9.0".into(), false, false, assets("0.9.0")),
             ("v0.10.0".into(), false, false, assets("0.10.0")),
             ("v0.11.0".into(), true, false, assets("0.11.0")),
             ("v0.12.0".into(), false, true, assets("0.12.0")),
-            ("v0.13.0".into(), false, false, vec!["SHA256SUMS".to_string()]),
+            (
+                "v0.13.0".into(),
+                false,
+                false,
+                vec!["SHA256SUMS".to_string()],
+            ),
             ("v0.10.0p".into(), false, false, assets("0.10.0p")),
             ("v0.9.1p".into(), false, false, assets("0.9.1p")),
         ];
         let refs: Vec<(&str, bool, bool, Vec<&str>)> = owned
             .iter()
-            .map(|(tag, draft, pre, assets)| (tag.as_str(), *draft, *pre, assets.iter().map(String::as_str).collect()))
+            .map(|(tag, draft, pre, assets)| {
+                (
+                    tag.as_str(),
+                    *draft,
+                    *pre,
+                    assets.iter().map(String::as_str).collect(),
+                )
+            })
             .collect();
-        let borrowed: Vec<(&str, bool, bool, &[&str])> =
-            refs.iter().map(|(t, d, p, a)| (*t, *d, *p, a.as_slice())).collect();
+        let borrowed: Vec<(&str, bool, bool, &[&str])> = refs
+            .iter()
+            .map(|(t, d, p, a)| (*t, *d, *p, a.as_slice()))
+            .collect();
         let json = releases_json(&borrowed, "https://example.invalid");
         let normal = pick(&json, "0.8.0").unwrap();
         assert_eq!(normal.version, "0.10.0");
@@ -711,8 +882,12 @@ mod tests {
 
     #[test]
     fn pick_ignores_releases_without_https_links() {
-        let entries: [(&str, bool, bool, &[&str]); 1] =
-            [("v0.9.0", false, false, &["MacNeutron-0.9.0.zip", "SHA256SUMS"])];
+        let entries: [(&str, bool, bool, &[&str]); 1] = [(
+            "v0.9.0",
+            false,
+            false,
+            &["MacNeutron-0.9.0.zip", "SHA256SUMS"],
+        )];
         assert!(pick(&releases_json(&entries, "https://example.invalid"), "0.8.0").is_some());
         assert!(pick(&releases_json(&entries, "file:///Applications"), "0.8.0").is_none());
         assert!(pick(&releases_json(&entries, "http://example.invalid"), "0.8.0").is_none());
@@ -734,7 +909,9 @@ mod tests {
     #[test]
     fn can_replace_needs_a_writable_folder_outside_translocation() {
         assert!(can_replace(&make_temp_dir().join("MacNeutron.app")));
-        assert!(!can_replace(Path::new("/private/var/folders/x/AppTranslocation/y/d/MacNeutron.app")));
+        assert!(!can_replace(Path::new(
+            "/private/var/folders/x/AppTranslocation/y/d/MacNeutron.app"
+        )));
     }
 
     #[test]
@@ -778,15 +955,24 @@ mod tests {
             sums: "https://example.invalid/v0.9.0/SHA256SUMS".into(),
             installer: None,
         };
-        let files: HashMap<String, std::path::PathBuf> =
-            HashMap::from([(release.zip.clone(), zip), (release.sums.clone(), sums.clone())]);
+        let files: HashMap<String, std::path::PathBuf> = HashMap::from([
+            (release.zip.clone(), zip),
+            (release.sums.clone(), sums.clone()),
+        ]);
         let fetch: Fetch = std::sync::Arc::new(move |url: &str| {
-            let source = files.get(url).ok_or(crate::valve_client::ValveClientError::Http(404))?;
+            let source = files
+                .get(url)
+                .ok_or(crate::valve_client::ValveClientError::Http(404))?;
             let copy = make_temp_dir().join(url.rsplit('/').next().unwrap_or("f"));
-            std::fs::copy(source, &copy).map_err(|_| crate::valve_client::ValveClientError::Http(0))?;
+            std::fs::copy(source, &copy)
+                .map_err(|_| crate::valve_client::ValveClientError::Http(0))?;
             Ok(copy)
         });
-        write(&format!("{}  MacNeutron-0.9.0.zip\n", "0".repeat(64)), &sums, false);
+        write(
+            &format!("{}  MacNeutron-0.9.0.zip\n", "0".repeat(64)),
+            &sums,
+            false,
+        );
         let error = install(&release, &app, "ABCDE12345", &no_runner(), &fetch).unwrap_err();
         assert_eq!(error, UpdateError::Checksum);
         assert_eq!(std::fs::read_to_string(app.join("v")).unwrap(), "old");
@@ -807,13 +993,29 @@ mod tests {
             "v0.9.2",
             false,
             false,
-            &["MacNeutron-0.9.2.zip", "SHA256SUMS", "MacNeutron-0.9.2-Installer.zip"],
+            &[
+                "MacNeutron-0.9.2.zip",
+                "SHA256SUMS",
+                "MacNeutron-0.9.2-Installer.zip",
+            ],
         )];
         let picked = pick(&releases_json(&with, "https://example.invalid"), "0.9.1").unwrap();
-        assert!(picked.installer.unwrap().ends_with("MacNeutron-0.9.2-Installer.zip"));
-        let without: [(&str, bool, bool, &[&str]); 1] =
-            [("v0.9.2", false, false, &["MacNeutron-0.9.2.zip", "SHA256SUMS"])];
-        assert!(pick(&releases_json(&without, "https://example.invalid"), "0.9.1").unwrap().installer.is_none());
+        assert!(picked
+            .installer
+            .unwrap()
+            .ends_with("MacNeutron-0.9.2-Installer.zip"));
+        let without: [(&str, bool, bool, &[&str]); 1] = [(
+            "v0.9.2",
+            false,
+            false,
+            &["MacNeutron-0.9.2.zip", "SHA256SUMS"],
+        )];
+        assert!(
+            pick(&releases_json(&without, "https://example.invalid"), "0.9.1")
+                .unwrap()
+                .installer
+                .is_none()
+        );
     }
 
     #[test]
@@ -833,10 +1035,20 @@ mod tests {
         };
         let translocated = Path::new("/private/var/folders/x/AppTranslocation/y/d/MacNeutron.app");
         let target = Path::new("/Applications/MacNeutron.app");
-        let error = update(&release, translocated, "ABCDE12345", target, &no_runner(), &fetch).unwrap_err();
+        let error = update(
+            &release,
+            translocated,
+            "ABCDE12345",
+            target,
+            &no_runner(),
+            &fetch,
+        )
+        .unwrap_err();
         assert_eq!(
             error,
-            UpdateFailure::Update(UpdateError::CantReplace("/private/var/folders/x/AppTranslocation/y/d".into()))
+            UpdateFailure::Update(UpdateError::CantReplace(
+                "/private/var/folders/x/AppTranslocation/y/d".into()
+            ))
         );
         assert_eq!(
             UpdateError::CantReplace("/private/var/folders/x/AppTranslocation/y/d".into()).to_string(),
@@ -864,10 +1076,19 @@ mod tests {
             sums: "https://example.invalid/v0.9.2/SHA256SUMS".into(),
             installer: Some("https://example.invalid/v0.9.2/MacNeutron-0.9.2-Installer.zip".into()),
         };
-        let fetch: Fetch = std::sync::Arc::new(|_| Err(crate::valve_client::ValveClientError::Http(0)));
+        let fetch: Fetch =
+            std::sync::Arc::new(|_| Err(crate::valve_client::ValveClientError::Http(0)));
         let translocated = Path::new("/private/var/folders/x/AppTranslocation/y/d/MacNeutron.app");
         let target = apps.join("MacNeutron.app");
-        let error = update(&release, translocated, "ABCDE12345", &target, &no_runner(), &fetch).unwrap_err();
+        let error = update(
+            &release,
+            translocated,
+            "ABCDE12345",
+            &target,
+            &no_runner(),
+            &fetch,
+        )
+        .unwrap_err();
         assert_eq!(error, UpdateFailure::NotWritable(folder));
         let mut back = std::fs::metadata(&apps).unwrap().permissions();
         back.set_mode(0o755);
@@ -877,7 +1098,11 @@ mod tests {
     #[test]
     fn installer_folders_are_removed_and_nothing_else() {
         let tmp = make_temp_dir();
-        write("x", &tmp.join("MacNeutron-installer-A/new/Install MacNeutron.app/Contents/v"), false);
+        write(
+            "x",
+            &tmp.join("MacNeutron-installer-A/new/Install MacNeutron.app/Contents/v"),
+            false,
+        );
         write("x", &tmp.join("MacNeutron-installer-B/spctl.txt"), false);
         write("x", &tmp.join("MacNeutron-other/v"), false);
         write("x", &tmp.join("install-macneutron-spctl.txt"), false);
@@ -888,7 +1113,10 @@ mod tests {
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
         names.sort();
-        assert_eq!(names, vec!["MacNeutron-other", "install-macneutron-spctl.txt"]);
+        assert_eq!(
+            names,
+            vec!["MacNeutron-other", "install-macneutron-spctl.txt"]
+        );
     }
 
     #[test]
@@ -909,7 +1137,11 @@ mod tests {
             .unwrap();
         assert!(status.success());
         let hash = crate::posix::sha256_file(&zip).unwrap();
-        write(&format!("{hash}  MacNeutron-0.9.2-Installer.zip\n"), &sums, false);
+        write(
+            &format!("{hash}  MacNeutron-0.9.2-Installer.zip\n"),
+            &sums,
+            false,
+        );
         let release = Release {
             version: "0.9.2".into(),
             page: "https://example.invalid/v0.9.2".into(),
@@ -923,19 +1155,35 @@ mod tests {
         let sums_path = sums.clone();
         let fetch: Fetch = std::sync::Arc::new(move |url: &str| {
             recorder.lock().unwrap().push(url.to_string());
-            let source = if url.ends_with("SHA256SUMS") { &sums_path } else { &zip_path };
+            let source = if url.ends_with("SHA256SUMS") {
+                &sums_path
+            } else {
+                &zip_path
+            };
             let copy = make_temp_dir().join(url.rsplit('/').next().unwrap_or("f"));
-            std::fs::copy(source, &copy).map_err(|_| crate::valve_client::ValveClientError::Http(0))?;
+            std::fs::copy(source, &copy)
+                .map_err(|_| crate::valve_client::ValveClientError::Http(0))?;
             Ok(copy)
         });
         let translocated = Path::new("/private/var/folders/x/AppTranslocation/y/d/MacNeutron.app");
         let target = writable_target();
-        let error = update(&release, translocated, "ABCDE12345", &target, &no_runner(), &fetch).unwrap_err();
+        let error = update(
+            &release,
+            translocated,
+            "ABCDE12345",
+            &target,
+            &no_runner(),
+            &fetch,
+        )
+        .unwrap_err();
         let UpdateFailure::Update(UpdateError::Signature(detail)) = error else {
             panic!("expected a signature refusal, got {error:?}");
         };
         assert_ne!(detail, "the download holds no Install MacNeutron.app");
-        assert_eq!(*fetched.lock().unwrap(), vec![release.installer.clone().unwrap(), release.sums.clone()]);
+        assert_eq!(
+            *fetched.lock().unwrap(),
+            vec![release.installer.clone().unwrap(), release.sums.clone()]
+        );
     }
 
     fn writable_target() -> PathBuf {
@@ -944,18 +1192,31 @@ mod tests {
 
     #[test]
     fn pick_takes_the_mac_os_asset_name() {
-        let entry: [(&str, bool, bool, &[&str]); 1] =
-            [("v0.9.8", false, false, &["MacNeutron-0.9.8-macOS.zip", "SHA256SUMS"])];
+        let entry: [(&str, bool, bool, &[&str]); 1] = [(
+            "v0.9.8",
+            false,
+            false,
+            &["MacNeutron-0.9.8-macOS.zip", "SHA256SUMS"],
+        )];
         let picked = pick(&releases_json(&entry, "https://example.invalid"), "0.9.7").unwrap();
         assert!(picked.zip.ends_with("MacNeutron-0.9.8-macOS.zip"));
     }
 
     #[test]
     fn updates_may_carry_either_bundle_id() {
-        assert_eq!(identifiers(), ["io.github.mac-neutron.MacNeutron", "io.github.chadouming.MacNeutron"]);
+        assert_eq!(
+            identifiers(),
+            [
+                "io.github.mac-neutron.MacNeutron",
+                "io.github.chadouming.MacNeutron"
+            ]
+        );
         assert_eq!(
             installer_identifiers(),
-            ["io.github.mac-neutron.MacNeutron.Installer", "io.github.chadouming.MacNeutron.Installer"]
+            [
+                "io.github.mac-neutron.MacNeutron.Installer",
+                "io.github.chadouming.MacNeutron.Installer"
+            ]
         );
     }
 }

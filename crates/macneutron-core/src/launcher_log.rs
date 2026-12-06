@@ -31,7 +31,10 @@ pub struct LauncherLog {
 
 impl LauncherLog {
     pub fn new(directory: PathBuf) -> Self {
-        LauncherLog { directory, quiet: QuietFlag::default() }
+        LauncherLog {
+            directory,
+            quiet: QuietFlag::default(),
+        }
     }
 
     pub fn standard() -> Self {
@@ -49,7 +52,10 @@ impl LauncherLog {
         let _ = std::fs::create_dir_all(&self.directory);
         let log = self.directory.join(format!("steam-{app_id}.log"));
         let _ = with_file_lock(&self.directory.join("launcher.log.lock"), || {
-            if file_size(&log).map(|s| s > GAME_LOG_ROTATE_BYTES).unwrap_or(false) {
+            if file_size(&log)
+                .map(|s| s > GAME_LOG_ROTATE_BYTES)
+                .unwrap_or(false)
+            {
                 let rotated = self.directory.join(format!("steam-{app_id}.log.1"));
                 let _ = std::fs::remove_file(&rotated);
                 let _ = std::fs::rename(&log, &rotated);
@@ -89,7 +95,11 @@ impl LauncherLog {
                 let _ = std::fs::rename(&path, &rotated);
             }
             use std::io::Write;
-            if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+            {
                 let _ = file.write_all(text.as_bytes());
             }
         });
@@ -101,7 +111,9 @@ fn file_size(path: &Path) -> Option<u64> {
 }
 
 fn home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"))
 }
 
 /// The current time as ISO-8601 UTC (`2026-11-04T16:30:00Z`), enough for a log line without pulling in a date crate.
@@ -156,14 +168,23 @@ mod tests {
         assert!(text.ends_with(" hello\n"));
         log.set_quiet(true);
         log.append("ignored");
-        assert!(!std::fs::read_to_string(log.launcher_log()).unwrap().contains("ignored"));
+        assert!(!std::fs::read_to_string(log.launcher_log())
+            .unwrap()
+            .contains("ignored"));
         log.summary("kept");
-        assert!(std::fs::read_to_string(log.launcher_log()).unwrap().contains("kept"));
+        assert!(std::fs::read_to_string(log.launcher_log())
+            .unwrap()
+            .contains("kept"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn lines(path: &Path) -> Vec<String> {
-        std::fs::read_to_string(path).unwrap().split('\n').filter(|l| !l.is_empty()).map(String::from).collect()
+        std::fs::read_to_string(path)
+            .unwrap()
+            .split('\n')
+            .filter(|l| !l.is_empty())
+            .map(String::from)
+            .collect()
     }
 
     #[test]
@@ -183,7 +204,9 @@ mod tests {
         std::fs::write(log.launcher_log(), vec![0u8; ROTATE_BYTES as usize + 1]).unwrap();
         log.append("fresh");
         assert!(log.directory.join("launcher.log.1").exists());
-        assert!(std::fs::read_to_string(log.launcher_log()).unwrap().ends_with(" fresh\n"));
+        assert!(std::fs::read_to_string(log.launcher_log())
+            .unwrap()
+            .ends_with(" fresh\n"));
     }
 
     #[test]

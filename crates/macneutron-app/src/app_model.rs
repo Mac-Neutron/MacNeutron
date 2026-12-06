@@ -8,15 +8,17 @@ use std::sync::{Arc, Mutex, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use macneutron_core::runtime_installer::{default_identity, default_running_executables, standard_runner};
+use macneutron_core::runtime_installer::{
+    default_identity, default_running_executables, standard_runner,
+};
 use macneutron_core::steam_watcher::{SteamEvent, SteamWatcher};
 use macneutron_core::vm_downloads::standard_fetch;
 use macneutron_core::{
-    app_info, AppInfo, CodeIdentity, EacKind, EacRuntimeStatus, GameSettings, GameSettingsStore, LaunchOptions,
-    LauncherLog, MappingPlanner, MicroVM, OrphanPrefix, OrphanPrefixes, RunAs, RuntimeInstallError,
-    RuntimeInstallOutcome, RuntimeInstaller, SteamLocation, SteamPlayError, SteamPlayMode, SteamPlayStatus,
-    SystemProcessRunner, ToolLayout, ToolMapping, UninstalledDrives, VMSetup, VMToolsInstallOutcome, VMToolsInstaller,
-    ValveClient,
+    app_info, AppInfo, CodeIdentity, EacKind, EacRuntimeStatus, GameSettings, GameSettingsStore,
+    LaunchOptions, LauncherLog, MappingPlanner, MicroVM, OrphanPrefix, OrphanPrefixes, RunAs,
+    RuntimeInstallError, RuntimeInstallOutcome, RuntimeInstaller, SteamLocation, SteamPlayError,
+    SteamPlayMode, SteamPlayStatus, SystemProcessRunner, ToolLayout, ToolMapping,
+    UninstalledDrives, VMSetup, VMToolsInstallOutcome, VMToolsInstaller, ValveClient,
 };
 
 use crate::OnChange;
@@ -50,7 +52,8 @@ impl GameRow {
     }
 
     pub fn runs_with_macneutron(&self) -> bool {
-        !self.app.oslist.contains("macos") || (self.is_dual_platform() && self.settings.run_as == Some(RunAs::Windows))
+        !self.app.oslist.contains("macos")
+            || (self.is_dual_platform() && self.settings.run_as == Some(RunAs::Windows))
     }
 }
 
@@ -91,7 +94,10 @@ pub struct InstalledRuntime {
 
 impl InstalledRuntime {
     /// None when `wine.app` is missing, has no version or isn't signed.
-    pub fn read(layout: &ToolLayout, identity: &dyn Fn(&Path) -> Option<String>) -> Option<InstalledRuntime> {
+    pub fn read(
+        layout: &ToolLayout,
+        identity: &dyn Fn(&Path) -> Option<String>,
+    ) -> Option<InstalledRuntime> {
         let version = layout.runtime_version()?;
         let identity = identity(&layout.wine_app())?;
         Some(InstalledRuntime { version, identity })
@@ -120,10 +126,14 @@ pub struct Snapshot {
 }
 
 /// `RuntimeInstaller::install(wine_app, layout, launcher_binary, force)`.
-pub type RuntimeInstall =
-    Arc<dyn Fn(&Path, &ToolLayout, &Path, bool) -> Result<RuntimeInstallOutcome, RuntimeInstallError> + Send + Sync>;
+pub type RuntimeInstall = Arc<
+    dyn Fn(&Path, &ToolLayout, &Path, bool) -> Result<RuntimeInstallOutcome, RuntimeInstallError>
+        + Send
+        + Sync,
+>;
 /// `VMToolsInstaller::install(tools, vm)`.
-pub type VMToolsInstall = Arc<dyn Fn(&Path, &Path) -> Result<VMToolsInstallOutcome, RuntimeInstallError> + Send + Sync>;
+pub type VMToolsInstall =
+    Arc<dyn Fn(&Path, &Path) -> Result<VMToolsInstallOutcome, RuntimeInstallError> + Send + Sync>;
 /// A bundle's identity (`CodeIdentity::of`).
 pub type Identity = Arc<dyn Fn(&Path) -> Option<String> + Send + Sync>;
 
@@ -196,7 +206,13 @@ impl AppModelConfig {
             vm_tools: AppModel::bundled_vm_tools(),
             vm_root: None,
             vm_installer: Arc::new(move |tools, vm| {
-                VMToolsInstaller::install(tools, scripts.as_deref(), vm, &standard_runner(), &default_running_executables)
+                VMToolsInstaller::install(
+                    tools,
+                    scripts.as_deref(),
+                    vm,
+                    &standard_runner(),
+                    &default_running_executables,
+                )
             }),
             vm_manifest: AppModel::bundled_vm_manifest(),
             vm_helper: None,
@@ -290,7 +306,9 @@ impl Default for State {
 impl State {
     pub fn status(&self) -> SteamPlayStatus {
         match &self.read_status {
-            SteamPlayStatus::On if self.tools_changed_under_steam => SteamPlayStatus::RestartNeeded(1),
+            SteamPlayStatus::On if self.tools_changed_under_steam => {
+                SteamPlayStatus::RestartNeeded(1)
+            }
             SteamPlayStatus::RestartNeeded(count) if self.tools_changed_under_steam => {
                 SteamPlayStatus::RestartNeeded(count + 1)
             }
@@ -300,7 +318,10 @@ impl State {
 
     /// On, or waiting for the user's approval in System Settings.
     pub fn launches_at_login(&self) -> bool {
-        matches!(self.login_item_status, LoginItemStatus::Enabled | LoginItemStatus::RequiresApproval)
+        matches!(
+            self.login_item_status,
+            LoginItemStatus::Enabled | LoginItemStatus::RequiresApproval
+        )
     }
 }
 
@@ -341,11 +362,16 @@ impl AppModel {
     /// Reads what the scene decides at launch whether to open the setup window on; `start` begins the rest.
     pub fn new(config: AppModelConfig) -> Arc<AppModel> {
         let valve_client = config.valve_client.unwrap_or_else(|| {
-            ValveClient::new(config.layout.valve_cache(), standard_fetch(), Arc::new(SystemProcessRunner::new()))
+            ValveClient::new(
+                config.layout.valve_cache(),
+                standard_fetch(),
+                Arc::new(SystemProcessRunner::new()),
+            )
         });
         let state = State {
             runtime: InstalledRuntime::read(&config.layout, &*config.identity),
-            valve_version: ValveClient::installed(&valve_client.cache).map(|install| install.version),
+            valve_version: ValveClient::installed(&valve_client.cache)
+                .map(|install| install.version),
             eac_runtime: macneutron_core::eac::runtime_status(&config.steam),
             ..State::default()
         };
@@ -437,9 +463,16 @@ impl AppModel {
     /// `Bundle.main.bundleURL`: the .app when this runs from `Contents/MacOS`, else the executable's folder.
     fn bundle_url() -> PathBuf {
         let executable = std::env::current_exe().unwrap_or_default();
-        let folder = executable.parent().map(Path::to_path_buf).unwrap_or_default();
+        let folder = executable
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
         if folder.ends_with("Contents/MacOS") {
-            folder.parent().and_then(Path::parent).map(Path::to_path_buf).unwrap_or(folder)
+            folder
+                .parent()
+                .and_then(Path::parent)
+                .map(Path::to_path_buf)
+                .unwrap_or(folder)
         } else {
             folder
         }
@@ -456,7 +489,13 @@ impl AppModel {
         let info = Self::bundle_url().join("Contents/Info.plist");
         plist::Value::from_file(info)
             .ok()
-            .and_then(|value| value.as_dictionary()?.get("CFBundleVersion")?.as_string().map(str::to_string))
+            .and_then(|value| {
+                value
+                    .as_dictionary()?
+                    .get("CFBundleVersion")?
+                    .as_string()
+                    .map(str::to_string)
+            })
             .unwrap_or_else(|| "dev".to_string())
     }
 
@@ -482,8 +521,13 @@ impl AppModel {
     pub fn helper() -> PathBuf {
         let executable = std::env::current_exe()
             .unwrap_or_else(|_| PathBuf::from(std::env::args().next().unwrap_or_default()));
-        let folder = executable.parent().map(Path::to_path_buf).unwrap_or_default();
-        let bundled = folder.parent().map(|contents| contents.join("Helpers/macneutron"));
+        let folder = executable
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        let bundled = folder
+            .parent()
+            .map(|contents| contents.join("Helpers/macneutron"));
         match bundled {
             Some(bundled) if bundled.exists() => bundled,
             _ => folder.join("macneutron"),
@@ -495,7 +539,14 @@ impl AppModel {
             let state = self.state.lock().unwrap();
             (state.generation, state.apps.clone())
         };
-        let snapshot = Self::load_snapshot(&self.steam, &self.layout, &self.store, &self.mode, &fallback, &*self.identity);
+        let snapshot = Self::load_snapshot(
+            &self.steam,
+            &self.layout,
+            &self.store,
+            &self.mode,
+            &fallback,
+            &*self.identity,
+        );
         self.apply(snapshot, mine);
         // A game Steam uninstalled loses its VM drive, as Linux Steam deletes its Proton prefix (spec
         // 2026-10-24-macneutron-install-scripts-design §4.9): the launcher only runs during launches, the app all along.
@@ -526,7 +577,11 @@ impl AppModel {
                 .map(|app| GameRow {
                     app: app.clone(),
                     installed: snapshot.installed.contains(&app.app_id),
-                    settings: snapshot.settings.get(&app.app_id.to_string()).cloned().unwrap_or_default(),
+                    settings: snapshot
+                        .settings
+                        .get(&app.app_id.to_string())
+                        .cloned()
+                        .unwrap_or_default(),
                     steam_launch_options: snapshot.steam_launch_options.get(&app.app_id).cloned(),
                     eac: snapshot.eac_games.get(&app.app_id).copied(),
                 })
@@ -559,7 +614,9 @@ impl AppModel {
         let eac_games = steam
             .installed_app_dirs()
             .into_iter()
-            .filter_map(|(app_id, dir)| macneutron_core::eac::detect_game(&dir).map(|kind| (app_id, kind)))
+            .filter_map(|(app_id, dir)| {
+                macneutron_core::eac::detect_game(&dir).map(|kind| (app_id, kind))
+            })
             .collect();
         Snapshot {
             runtime: InstalledRuntime::read(layout, identity),
@@ -568,7 +625,10 @@ impl AppModel {
             settings: store.all(),
             orphans: OrphanPrefixes::find(steam),
             status: mode.status(&plan),
-            steam_launch_options: steam.local_config().map(|file| LaunchOptions::steam_lines(&file)).unwrap_or_default(),
+            steam_launch_options: steam
+                .local_config()
+                .map(|file| LaunchOptions::steam_lines(&file))
+                .unwrap_or_default(),
             eac_runtime,
             eac_games,
             apps,
@@ -584,7 +644,9 @@ impl AppModel {
 
     /// Installs the bundled `wine.app` (spec §3.9). Deferred while a game runs from the old one.
     pub fn install_runtime(&self, force: bool) {
-        let Some(source) = self.wine_app_source.clone() else { return };
+        let Some(source) = self.wine_app_source.clone() else {
+            return;
+        };
         let started = self.mutate(|state| {
             if state.installing {
                 return false;
@@ -601,7 +663,10 @@ impl AppModel {
         let launcher = self.launcher_override.clone().unwrap_or_else(Self::helper);
         let entry_points = [
             self.layout.root.join("proton"),
-            self.mode.tools.join(format!("{}/passthrough.sh", SteamPlayMode::NATIVE_TOOL_NAME)),
+            self.mode.tools.join(format!(
+                "{}/passthrough.sh",
+                SteamPlayMode::NATIVE_TOOL_NAME
+            )),
         ];
         let had_old_entry_points = entry_points.iter().any(|entry| entry.exists());
         let result = (self.installer)(&source, &self.layout, &launcher, force);
@@ -649,7 +714,8 @@ impl AppModel {
         // D2: no question asked; the files come from Valve's CDN to this Mac, as Linux Steam's legacycompat does for
         // Proton (macOS Steam has no legacycompat). Only for a runtime that can use them (Wine 0036).
         if result.is_ok() && self.layout.supports_genuine_steamclient() {
-            *self.valve_task.lock().unwrap() = Some(self.spawn(|model| model.update_valve_client(false)));
+            *self.valve_task.lock().unwrap() =
+                Some(self.spawn(|model| model.update_valve_client(false)));
         }
         self.refresh();
     }
@@ -663,7 +729,9 @@ impl AppModel {
             let state = self.state.lock().unwrap();
             state.vm_setup_deferred
                 && !state.vm_setup_running
-                && state.vm_setup_deferred_at.is_none_or(|at| at.elapsed() >= self.vm_retry_interval)
+                && state
+                    .vm_setup_deferred_at
+                    .is_none_or(|at| at.elapsed() >= self.vm_retry_interval)
         };
         if retry_setup {
             self.set_up_vm();
@@ -700,7 +768,8 @@ impl AppModel {
         } else {
             self.valve_client.update_if_needed(&self.app_version).err()
         };
-        let version = ValveClient::installed(&self.valve_client.cache).map(|install| install.version);
+        let version =
+            ValveClient::installed(&self.valve_client.cache).map(|install| install.version);
         self.mutate(|state| {
             state.valve_updating = false;
             state.valve_notice = failure.map(|error| error.to_string());
@@ -713,7 +782,8 @@ impl AppModel {
     /// Download again.
     pub fn remove_valve_client(&self) {
         let removed = self.valve_client.remove();
-        let version = ValveClient::installed(&self.valve_client.cache).map(|install| install.version);
+        let version =
+            ValveClient::installed(&self.valve_client.cache).map(|install| install.version);
         self.mutate(|state| {
             match removed {
                 Ok(()) => state.valve_notice = None,
@@ -729,7 +799,9 @@ impl AppModel {
     /// From `Contents/Helpers/vm` into the VM folder after each runtime install; deferred while a VM runs from the
     /// folder or the folder is missing (the poll retries). Never into a developer's folder.
     pub fn install_vm_tools(&self) {
-        let (Some(tools), Some(root)) = (&self.vm_tools, &self.vm_root) else { return };
+        let (Some(tools), Some(root)) = (&self.vm_tools, &self.vm_root) else {
+            return;
+        };
         let started = self.mutate(|state| {
             if state.vm_tools_installing {
                 return false;
@@ -755,7 +827,8 @@ impl AppModel {
             Ok(_) => {
                 self.copy_valve_client_to_vm();
                 if self.vm_setup_needed() && !self.state.lock().unwrap().vm_setup_running {
-                    *self.vm_setup_task.lock().unwrap() = Some(self.spawn(|model| model.set_up_vm()));
+                    *self.vm_setup_task.lock().unwrap() =
+                        Some(self.spawn(|model| model.set_up_vm()));
                 }
             }
             Err(error) => self.mutate(|state| state.error_message = Some(error.to_string())),
@@ -766,7 +839,9 @@ impl AppModel {
 
     /// The app ships a manifest, the folder isn't a developer's, and its images aren't the manifest's.
     pub fn vm_setup_needed(&self) -> bool {
-        let (Some(manifest), Some(root)) = (&self.vm_manifest, &self.vm_root) else { return false };
+        let (Some(manifest), Some(root)) = (&self.vm_manifest, &self.vm_root) else {
+            return false;
+        };
         if VMToolsInstaller::is_developer_folder(root) {
             return false;
         }
@@ -776,14 +851,16 @@ impl AppModel {
 
     /// The folder is a link to a folder that isn't there (its drive disconnected): the link's target.
     pub fn vm_folder_missing(&self) -> Option<String> {
-        self.vm_root.as_deref().and_then(VMToolsInstaller::missing_target)
+        self.vm_root
+            .as_deref()
+            .and_then(VMToolsInstaller::missing_target)
     }
 
     /// The folder is a developer's own, not a link to one (which Rebuild replaces): never written, so Rebuild is off.
     pub fn vm_rebuild_off(&self) -> bool {
-        self.vm_root
-            .as_deref()
-            .is_some_and(|root| VMToolsInstaller::is_developer_folder(root) && !VMToolsInstaller::is_link(root))
+        self.vm_root.as_deref().is_some_and(|root| {
+            VMToolsInstaller::is_developer_folder(root) && !VMToolsInstaller::is_link(root)
+        })
     }
 
     /// The Game VM line Setup and Settings show: a missing folder's, a developer's own folder's, else the setup's.
@@ -813,7 +890,9 @@ impl AppModel {
     /// `macneutron vm-setup` for the app's manifest (spec §4.6), its progress lines read into `vm_notice` and both its
     /// streams appended to vm-setup.log. One at a time; a deferral (75) waits for the poll, a failure for Retry.
     pub fn set_up_vm(&self) {
-        let (Some(manifest), Some(root)) = (&self.vm_manifest, &self.vm_root) else { return };
+        let (Some(manifest), Some(root)) = (&self.vm_manifest, &self.vm_root) else {
+            return;
+        };
         let started = self.mutate(|state| {
             if state.vm_setup_running {
                 return false;
@@ -881,7 +960,11 @@ impl AppModel {
                 let stderr = errors.join().unwrap_or_default();
                 record(&stderr);
                 let text = String::from_utf8_lossy(&stderr);
-                last_error = text.split('\n').rfind(|line| !line.is_empty()).unwrap_or("").to_string();
+                last_error = text
+                    .split('\n')
+                    .rfind(|line| !line.is_empty())
+                    .unwrap_or("")
+                    .to_string();
                 status = child.wait().map(exit_status).unwrap_or(-1);
             }
             Err(error) => {
@@ -921,7 +1004,11 @@ impl AppModel {
         if let Some(folder) = self.vm_setup_log.parent() {
             let _ = std::fs::create_dir_all(folder);
         }
-        std::fs::OpenOptions::new().create(true).append(true).open(&self.vm_setup_log).ok()
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.vm_setup_log)
+            .ok()
     }
 
     /// Settings' Rebuild: the setup's downloads and any half-built set go, then a fresh set is built and swapped in (the
@@ -934,7 +1021,8 @@ impl AppModel {
         // A link to a missing folder (a disconnected drive, a developer's deleted build/) or to a developer's folder: a
         // real folder with the app's tools takes its place (the link's target is never touched), and their install starts
         // the setup (the new folder has no images).
-        if VMToolsInstaller::remove_dead_link(root) || VMToolsInstaller::remove_developer_link(root) {
+        if VMToolsInstaller::remove_dead_link(root) || VMToolsInstaller::remove_developer_link(root)
+        {
             self.install_vm_tools();
             self.wait_vm_setup();
             return;
@@ -949,8 +1037,12 @@ impl AppModel {
     /// "progress download <done> <total>" and "progress assemble <k> <n>" as the status line says them; None otherwise.
     pub fn notice_for_progress_line(line: &str) -> Option<String> {
         let words: Vec<&str> = line.split(' ').filter(|word| !word.is_empty()).collect();
-        let [first, kind, done, total] = words[..] else { return None };
-        let (Ok(done_value), Ok(total_value)) = (done.parse::<f64>(), total.parse::<f64>()) else { return None };
+        let [first, kind, done, total] = words[..] else {
+            return None;
+        };
+        let (Ok(done_value), Ok(total_value)) = (done.parse::<f64>(), total.parse::<f64>()) else {
+            return None;
+        };
         if first != "progress" {
             return None;
         }
@@ -988,19 +1080,26 @@ impl AppModel {
             self.mutate(|state| state.error_message = Some(app_info_unreadable(&error)));
             return;
         }
-        self.run("Turning on Steam Play mode and restarting Steam…", |model| {
-            // enable quits Steam itself (after its checks, so a failure leaves Steam running) and then asks for the
-            // plan: Steam rewrites its app list on exit.
-            model.mode.enable_with(|| {
-                let apps = app_info::read(&model.steam.app_info())
-                    .map_err(|error| SteamPlayError::Io(app_info_unreadable(&error.to_string())))?;
-                Ok(MappingPlanner::plan(&apps, &model.store.run_as_overrides()))
-            })
-        });
+        self.run(
+            "Turning on Steam Play mode and restarting Steam…",
+            |model| {
+                // enable quits Steam itself (after its checks, so a failure leaves Steam running) and then asks for the
+                // plan: Steam rewrites its app list on exit.
+                model.mode.enable_with(|| {
+                    let apps = app_info::read(&model.steam.app_info()).map_err(|error| {
+                        SteamPlayError::Io(app_info_unreadable(&error.to_string()))
+                    })?;
+                    Ok(MappingPlanner::plan(&apps, &model.store.run_as_overrides()))
+                })
+            },
+        );
     }
 
     pub fn disable_steam_play(&self) {
-        self.run("Turning off Steam Play mode and restarting Steam…", |model| model.mode.disable());
+        self.run(
+            "Turning off Steam Play mode and restarting Steam…",
+            |model| model.mode.disable(),
+        );
     }
 
     /// Quit Steam, write pending mappings (or restore lost files), start Steam again.
@@ -1028,13 +1127,23 @@ impl AppModel {
             let index = state.games.iter().position(|row| row.id() == app_id)?;
             state.generation += 1; // a refresh already reading from disk would put the old settings back
             change(&mut state.games[index].settings);
-            Some((state.games[index].settings.clone(), state.games[index].name()))
+            Some((
+                state.games[index].settings.clone(),
+                state.games[index].name(),
+            ))
         });
-        let Some((settings, name)) = changed else { return };
+        let Some((settings, name)) = changed else {
+            return;
+        };
         if let Err(error) = self.store.save(&settings, &app_id.to_string()) {
-            self.mutate(|state| state.error_message = Some(format!("Couldn't save settings for {name}: {error}")));
+            self.mutate(|state| {
+                state.error_message = Some(format!("Couldn't save settings for {name}: {error}"))
+            });
         }
-        let (plan, readable) = (self.plan(), self.state.lock().unwrap().app_info_error.is_none());
+        let (plan, readable) = (
+            self.plan(),
+            self.state.lock().unwrap().app_info_error.is_none(),
+        );
         let mut failure = None;
         if readable && !self.mode.process.is_running() {
             failure = self.mode.sync(&plan).err().map(|error| error.to_string());
@@ -1059,7 +1168,11 @@ impl AppModel {
     // MARK: Settings
 
     pub fn set_launch_at_login(&self, on: bool) {
-        let result = if on { (self.login_item.register)() } else { (self.login_item.unregister)() };
+        let result = if on {
+            (self.login_item.register)()
+        } else {
+            (self.login_item.unregister)()
+        };
         let status = (self.login_item.status)();
         self.mutate(|state| {
             if let Err(error) = result {
@@ -1118,7 +1231,7 @@ impl AppModel {
                 ticks += 1;
                 let Some(model) = me.upgrade() else { return };
                 model.poll_runtime();
-                if ticks.is_multiple_of(20) &&model.state.lock().unwrap().busy.is_none() {
+                if ticks.is_multiple_of(20) && model.state.lock().unwrap().busy.is_none() {
                     model.refresh();
                 }
                 match watcher.observe(model.mode.process.is_running()) {
@@ -1184,7 +1297,10 @@ impl StatusDisplay for SteamPlayStatus {
             SteamPlayStatus::Off => "Steam Play mode off".into(),
             SteamPlayStatus::On => "Steam Play mode on".into(),
             SteamPlayStatus::RestartNeeded(count) => {
-                format!("Restart Steam to apply {count} {}", if *count == 1 { "change" } else { "changes" })
+                format!(
+                    "Restart Steam to apply {count} {}",
+                    if *count == 1 { "change" } else { "changes" }
+                )
             }
             SteamPlayStatus::Lost => "Steam Play mode was turned off by a Steam update".into(),
             SteamPlayStatus::Problem(message) => message.clone(),

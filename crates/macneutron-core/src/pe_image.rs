@@ -88,7 +88,12 @@ fn has_certificate_table_inner(path: &Path) -> Option<bool> {
     if size_of_optional_header < dirs_offset + 40 {
         return None;
     }
-    let cert_dir = read_at(&file, file_len, lfanew.checked_add(24 + dirs_offset as u64 + 32)?, 8)?;
+    let cert_dir = read_at(
+        &file,
+        file_len,
+        lfanew.checked_add(24 + dirs_offset as u64 + 32)?,
+        8,
+    )?;
     let size = le32(&cert_dir, 4)?;
     Some(size > 0)
 }
@@ -132,7 +137,12 @@ pub fn icon(path: &Path) -> Option<Vec<u8>> {
         return None;
     }
 
-    let section_bytes = read_at(&file, file_len, optional.checked_add(optional_size)?, num_sections * 40)?;
+    let section_bytes = read_at(
+        &file,
+        file_len,
+        optional.checked_add(optional_size)?,
+        num_sections * 40,
+    )?;
     let mut sections = Vec::with_capacity(num_sections);
     for chunk in section_bytes.as_chunks::<40>().0 {
         let va = le32(chunk, 12)?;
@@ -213,7 +223,10 @@ pub fn icon(path: &Path) -> Option<Vec<u8>> {
     }
     // A width byte of 0 is 256.
     let rank = |e: usize| -> (usize, usize) {
-        (((group_bytes[e] as usize) + 255) % 256, le16(&group_bytes, e + 6).unwrap_or(0) as usize)
+        (
+            ((group_bytes[e] as usize) + 255) % 256,
+            le16(&group_bytes, e + 6).unwrap_or(0) as usize,
+        )
     };
     let mut best = 6usize;
     for i in 1..n {
@@ -282,7 +295,11 @@ mod tests {
     #[test]
     fn a_script_is_not_pe() {
         let script = make_temp_dir().join("run.sh");
-        write(&format!("#!/bin/sh\necho MZ PE\n{}", "x".repeat(200)), &script, true);
+        write(
+            &format!("#!/bin/sh\necho MZ PE\n{}", "x".repeat(200)),
+            &script,
+            true,
+        );
         assert_eq!(machine(&script), None);
     }
 
@@ -314,7 +331,12 @@ mod tests {
     fn machine_reads_only_the_header_of_a_huge_file() {
         let exe = make_temp_dir().join("Huge.exe");
         std::fs::write(&exe, pe_bytes(AMD64, false)).unwrap();
-        std::fs::OpenOptions::new().write(true).open(&exe).unwrap().set_len(4 << 30).unwrap(); // sparse, 4 GiB
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&exe)
+            .unwrap()
+            .set_len(4 << 30)
+            .unwrap(); // sparse, 4 GiB
         let start = std::time::Instant::now();
         assert_eq!(machine(&exe), Some(AMD64));
         assert!(start.elapsed() < std::time::Duration::from_secs(1));
@@ -340,8 +362,18 @@ mod tests {
         let small = vec![0x11u8; 40];
         let big = vec![0x89u8, 0x50, 0x4E, 0x47, 1, 2, 3];
         let exe = make_temp_dir().join("Game.exe");
-        std::fs::write(&exe, pe_bytes_icons(&[(32, 32, small.clone()), (0, 32, big.clone()), (48, 8, small)])).unwrap();
-        let mut ico: Vec<u8> = vec![0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 0, 32, 0, 7, 0, 0, 0, 22, 0, 0, 0];
+        std::fs::write(
+            &exe,
+            pe_bytes_icons(&[
+                (32, 32, small.clone()),
+                (0, 32, big.clone()),
+                (48, 8, small),
+            ]),
+        )
+        .unwrap();
+        let mut ico: Vec<u8> = vec![
+            0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 0, 32, 0, 7, 0, 0, 0, 22, 0, 0, 0,
+        ];
         ico.extend(&big);
         assert_eq!(icon(&exe), Some(ico));
     }
@@ -382,7 +414,9 @@ mod tests {
             .unwrap()
             .set_len(4 << 30)
             .unwrap(); // sparse, 4 GiB
-        let mut expected: Vec<u8> = vec![0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 0, 32, 0, 7, 0, 0, 0, 22, 0, 0, 0];
+        let mut expected: Vec<u8> = vec![
+            0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 0, 32, 0, 7, 0, 0, 0, 22, 0, 0, 0,
+        ];
         expected.extend(&big);
         let start = std::time::Instant::now();
         assert_eq!(icon(&exe), Some(expected));

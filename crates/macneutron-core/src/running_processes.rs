@@ -48,7 +48,10 @@ mod tests {
 
     #[test]
     fn a_spawned_sleep_is_listed_by_its_executable() {
-        let mut sleep = std::process::Command::new("/bin/sleep").arg("5").spawn().unwrap();
+        let mut sleep = std::process::Command::new("/bin/sleep")
+            .arg("5")
+            .spawn()
+            .unwrap();
         let listed = executable_paths().contains(&"/bin/sleep".to_string());
         let _ = sleep.kill();
         let _ = sleep.wait();

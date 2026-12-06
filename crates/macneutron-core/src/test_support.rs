@@ -46,7 +46,10 @@ pub struct Call {
 
 impl FakeRunner {
     pub fn new(respond: impl Fn(&Call) -> ExitStatus + Send + Sync + 'static) -> Self {
-        FakeRunner { calls: Mutex::new(Vec::new()), respond: Box::new(respond) }
+        FakeRunner {
+            calls: Mutex::new(Vec::new()),
+            respond: Box::new(respond),
+        }
     }
 
     pub fn always(status: ExitStatus) -> Self {
@@ -82,7 +85,10 @@ impl ProcessRunner for FakeRunner {
         started: &mut dyn FnMut(i32),
     ) -> std::io::Result<ExitStatus> {
         let call = Call {
-            tool: executable.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            tool: executable
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
             arguments: arguments.to_vec(),
             environment: environment.clone(),
             output: output.map(|p| p.to_path_buf()),
@@ -131,12 +137,27 @@ impl RecordingNotifier {
 
 impl crate::preflight::Notifier for RecordingNotifier {
     fn post(&self, _title: &str, message: &str) {
-        self.state.lock().unwrap().messages.push(message.to_string());
+        self.state
+            .lock()
+            .unwrap()
+            .messages
+            .push(message.to_string());
     }
 
-    fn progress(&self, title: &str, _message: &str, until: Option<PathBuf>) -> crate::preflight::ToastHandle {
-        let until = until.map(|u| format!(" until {}", u.to_string_lossy())).unwrap_or_default();
-        self.state.lock().unwrap().shown.push(format!("{title}{until}"));
+    fn progress(
+        &self,
+        title: &str,
+        _message: &str,
+        until: Option<PathBuf>,
+    ) -> crate::preflight::ToastHandle {
+        let until = until
+            .map(|u| format!(" until {}", u.to_string_lossy()))
+            .unwrap_or_default();
+        self.state
+            .lock()
+            .unwrap()
+            .shown
+            .push(format!("{title}{until}"));
         let (update, close) = (self.state.clone(), self.state.clone());
         crate::preflight::ToastHandle {
             update: Box::new(move |line| update.lock().unwrap().lines.push(line.to_string())),
@@ -197,7 +218,10 @@ pub fn set_runtime_version(version: &str, layout: &ToolLayout) {
 fn write_info_plist(bundle: &Path, version: &str) {
     let mut plist = plist::Dictionary::new();
     plist.insert("CFBundleExecutable".into(), plist::Value::from("wine"));
-    plist.insert("CFBundleShortVersionString".into(), plist::Value::from(version));
+    plist.insert(
+        "CFBundleShortVersionString".into(),
+        plist::Value::from(version),
+    );
     let path = bundle.join("Contents/Info.plist");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     plist::Value::Dictionary(plist).to_file_xml(&path).unwrap();
@@ -208,7 +232,10 @@ pub const TEST_IDENTITY: &str = "0123456789abcdef0123456789abcdef01234567";
 
 pub fn steam_environment(data_path: &Path, app_id: &str) -> BTreeMap<String, String> {
     let mut environment = BTreeMap::new();
-    environment.insert("STEAM_COMPAT_DATA_PATH".into(), data_path.to_string_lossy().into_owned());
+    environment.insert(
+        "STEAM_COMPAT_DATA_PATH".into(),
+        data_path.to_string_lossy().into_owned(),
+    );
     environment.insert("SteamAppId".into(), app_id.to_string());
     environment.insert("PATH".into(), "/usr/bin:/bin".into());
     environment
@@ -252,16 +279,26 @@ fn put(bytes: &mut [u8], value: usize, at: usize, size: usize) {
 
 /// An ad-hoc-signed `dir/wine.app` whose `Contents/MacOS/wine` is a copy of `loader` (never run). Sign it last:
 /// anything written into the bundle afterwards breaks `codesign --verify`.
-pub fn make_signed_wine_app(at: &Path, loader: &Path, short_version: &str, bundle_version: &str) -> PathBuf {
+pub fn make_signed_wine_app(
+    at: &Path,
+    loader: &Path,
+    short_version: &str,
+    bundle_version: &str,
+) -> PathBuf {
     let bundle = at.join("wine.app");
     let macos = bundle.join("Contents/MacOS");
     std::fs::create_dir_all(&macos).unwrap();
     let mut plist = plist::Dictionary::new();
     plist.insert("CFBundleExecutable".into(), plist::Value::from("wine"));
     plist.insert("CFBundleIdentifier".into(), plist::Value::from("test.wine"));
-    plist.insert("CFBundleShortVersionString".into(), plist::Value::from(short_version));
+    plist.insert(
+        "CFBundleShortVersionString".into(),
+        plist::Value::from(short_version),
+    );
     plist.insert("CFBundleVersion".into(), plist::Value::from(bundle_version));
-    plist::Value::Dictionary(plist).to_file_xml(bundle.join("Contents/Info.plist")).unwrap();
+    plist::Value::Dictionary(plist)
+        .to_file_xml(bundle.join("Contents/Info.plist"))
+        .unwrap();
     std::fs::copy(loader, macos.join("wine")).unwrap();
     let status = Command::new("/usr/bin/codesign")
         .args(["-s", "-", "-f"])
@@ -281,7 +318,11 @@ pub fn make_log() -> LauncherLog {
 /// 1...n and one RT_GROUP_ICON listing them in order, each resource in language 0x409.
 pub fn pe_bytes_icons(icons: &[(u8, u16, Vec<u8>)]) -> Vec<u8> {
     let (rva, raw, sub, n) = (0x1000usize, 0x400usize, 0x8000_0000usize, icons.len());
-    let le = |value: usize, size: usize| -> Vec<u8> { (0..size).map(|i| ((value >> (8 * i)) & 0xFF) as u8).collect() };
+    let le = |value: usize, size: usize| -> Vec<u8> {
+        (0..size)
+            .map(|i| ((value >> (8 * i)) & 0xFF) as u8)
+            .collect()
+    };
     let dir = |entries: &[(usize, usize)]| -> Vec<u8> {
         let mut out = vec![0u8; 14];
         out.extend(le(entries.len(), 2));
@@ -298,7 +339,9 @@ pub fn pe_bytes_icons(icons: &[(u8, u16, Vec<u8>)]) -> Vec<u8> {
     let leaves = group_language + 24;
     let group = leaves + 16 * (n + 1);
     let mut rsrc = dir(&[(3, sub | icon_names), (14, sub | group_names)]);
-    let names: Vec<(usize, usize)> = (0..n).map(|i| (i + 1, sub | (icon_languages + 24 * i))).collect();
+    let names: Vec<(usize, usize)> = (0..n)
+        .map(|i| (i + 1, sub | (icon_languages + 24 * i)))
+        .collect();
     rsrc.extend(dir(&names));
     for i in 0..n {
         rsrc.extend(dir(&[(0x409, leaves + 16 * i)]));
@@ -356,7 +399,9 @@ pub fn make_app_info_v29(apps: &[crate::app_info::AppInfo], magic: u32) -> Vec<u
     }
     fn capitalized(s: &str) -> String {
         let mut c = s.chars();
-        c.next().map(|f| f.to_uppercase().collect::<String>() + &c.as_str().to_lowercase()).unwrap_or_default()
+        c.next()
+            .map(|f| f.to_uppercase().collect::<String>() + &c.as_str().to_lowercase())
+            .unwrap_or_default()
     }
     let mut strings: Vec<String> = Vec::new();
     let mut body: Vec<u8> = Vec::new();
@@ -371,8 +416,16 @@ pub fn make_app_info_v29(apps: &[crate::app_info::AppInfo], magic: u32) -> Vec<u
         kv.extend(index(&mut strings, "common").to_le_bytes());
         let mut oslist: Vec<&String> = app.oslist.iter().collect();
         oslist.sort();
-        let oslist = oslist.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(",");
-        for (key, value) in [("name", app.name.clone()), ("type", capitalized(&app.r#type)), ("oslist", oslist)] {
+        let oslist = oslist
+            .iter()
+            .map(|s| s.as_str())
+            .collect::<Vec<_>>()
+            .join(",");
+        for (key, value) in [
+            ("name", app.name.clone()),
+            ("type", capitalized(&app.r#type)),
+            ("oslist", oslist),
+        ] {
             kv.push(0x01);
             kv.extend(index(&mut strings, key).to_le_bytes());
             kv.extend(value.as_bytes());
@@ -408,7 +461,11 @@ pub fn make_app_info_v29(apps: &[crate::app_info::AppInfo], magic: u32) -> Vec<u
 pub fn make_steam_location(steam_client: bool) -> crate::steam_location::SteamLocation {
     let steam = crate::steam_location::SteamLocation::new(make_temp_dir().join("Steam"));
     if steam_client {
-        write("dylib", &steam.bundle_macos().join("steamclient.dylib"), false);
+        write(
+            "dylib",
+            &steam.bundle_macos().join("steamclient.dylib"),
+            false,
+        );
     }
     steam
 }
@@ -445,8 +502,16 @@ pub fn make_fake_steam(config: &str) -> (SteamLocation, PathBuf) {
     std::fs::create_dir_all(steam.bundle_macos()).unwrap();
     write(config, &steam.config_vdf(), false);
     let root = base.join("MacNeutron");
-    write("\"manifest\" {}", &root.join("compatibilitytools.d/macneutron/toolmanifest.vdf"), false);
-    write("#!/bin/sh\necho fake macneutron\n", &root.join("compatibilitytools.d/macneutron/bin/macneutron"), true);
+    write(
+        "\"manifest\" {}",
+        &root.join("compatibilitytools.d/macneutron/toolmanifest.vdf"),
+        false,
+    );
+    write(
+        "#!/bin/sh\necho fake macneutron\n",
+        &root.join("compatibilitytools.d/macneutron/bin/macneutron"),
+        true,
+    );
     (steam, root)
 }
 
@@ -503,7 +568,10 @@ impl SteamControlling for FakeSteam {
         let has_dev_config = self.steam.steam_dev_config().exists();
         let has_intent = self.intent_file.as_ref().is_some_and(|f| f.exists());
         *self.running.lock().unwrap() = true;
-        self.dev_config_at_launch.lock().unwrap().push(has_dev_config);
+        self.dev_config_at_launch
+            .lock()
+            .unwrap()
+            .push(has_dev_config);
         self.intent_at_launch.lock().unwrap().push(has_intent);
         let old = if self.replace_log_on_launch {
             String::new()
@@ -526,7 +594,9 @@ pub fn releases_json(entries: &[(&str, bool, bool, &[&str])], base: &str) -> Vec
         }
         let assets = assets
             .iter()
-            .map(|name| format!(r#"{{"name":"{name}","browser_download_url":"{base}/{tag}/{name}"}}"#))
+            .map(|name| {
+                format!(r#"{{"name":"{name}","browser_download_url":"{base}/{tag}/{name}"}}"#)
+            })
             .collect::<Vec<_>>()
             .join(",");
         text.push_str(&format!(
@@ -561,13 +631,23 @@ impl FakeValveCDN {
             std::fs::write(file, pe_bytes(machine, true)).unwrap();
         }
         let zip = dir.join("bins_win64.zip");
-        let status = Command::new("/usr/bin/ditto").args(["-c", "-k", "--norsrc"]).arg(&folder).arg(&zip).status().unwrap();
+        let status = Command::new("/usr/bin/ditto")
+            .args(["-c", "-k", "--norsrc"])
+            .arg(&folder)
+            .arg(&zip)
+            .status()
+            .unwrap();
         assert!(status.success());
         let data = std::fs::read(&zip).unwrap();
         let sha2 = crate::posix::sha256(&data);
         let package_name = format!("bins_win64.zip.{}", &sha2[..40]);
         let text = Self::manifest("1788652215", &package_name, data.len() as i64, &sha2);
-        let state = Mutex::new(CdnState { served: Vec::new(), offline: false, text, package_name });
+        let state = Mutex::new(CdnState {
+            served: Vec::new(),
+            offline: false,
+            text,
+            package_name,
+        });
         std::sync::Arc::new(FakeValveCDN { zip, state })
     }
 
@@ -580,7 +660,11 @@ impl FakeValveCDN {
     }
 
     pub fn package_url(&self) -> String {
-        format!("{}{}", crate::valve_client::ValveClient::PACKAGE_BASE, self.state.lock().unwrap().package_name)
+        format!(
+            "{}{}",
+            crate::valve_client::ValveClient::PACKAGE_BASE,
+            self.state.lock().unwrap().package_name
+        )
     }
 
     pub fn fetch(self: &std::sync::Arc<Self>) -> crate::valve_client::Fetch {
@@ -617,9 +701,19 @@ impl FakeValveCDN {
         };
         format!(
             "\"win64\"\n{{\n\t\"version\"\t\t\"{version}\"\n{}{}{}}}\n",
-            package("bins_codecs_win64", "bins_codecs_win64.zip.1", "7", &"1".repeat(64)),
+            package(
+                "bins_codecs_win64",
+                "bins_codecs_win64.zip.1",
+                "7",
+                &"1".repeat(64)
+            ),
             package("bins_win64", file, &size.to_string(), sha2),
-            package("bins_cef_win64", "bins_cef_win64.zip.2", "9", &"2".repeat(64)),
+            package(
+                "bins_cef_win64",
+                "bins_cef_win64.zip.2",
+                "9",
+                &"2".repeat(64)
+            ),
         )
     }
 }

@@ -33,9 +33,13 @@ pub struct CPIOReader;
 impl CPIOReader {
     pub fn read<F>(source: &mut dyn ByteSource, mut body: F) -> Result<(), VMSetupError>
     where
-        F: FnMut(&[String], &mut dyn FnMut() -> Result<Option<Vec<u8>>, VMSetupError>) -> Result<(), VMSetupError>,
+        F: FnMut(
+            &[String],
+            &mut dyn FnMut() -> Result<Option<Vec<u8>>, VMSetupError>,
+        ) -> Result<(), VMSetupError>,
     {
-        let mut held: std::collections::BTreeMap<u32, Vec<String>> = std::collections::BTreeMap::new();
+        let mut held: std::collections::BTreeMap<u32, Vec<String>> =
+            std::collections::BTreeMap::new();
         loop {
             let header = read_exactly(source, 110)?;
             if &header[..6] != b"070701" {
@@ -96,7 +100,10 @@ fn emit<F>(
     body: &mut F,
 ) -> Result<(), VMSetupError>
 where
-    F: FnMut(&[String], &mut dyn FnMut() -> Result<Option<Vec<u8>>, VMSetupError>) -> Result<(), VMSetupError>,
+    F: FnMut(
+        &[String],
+        &mut dyn FnMut() -> Result<Option<Vec<u8>>, VMSetupError>,
+    ) -> Result<(), VMSetupError>,
 {
     let mut left = size;
     let mut next = || -> Result<Option<Vec<u8>>, VMSetupError> {
@@ -128,18 +135,46 @@ pub struct CPIOWriter<W: Write> {
 
 impl<W: Write> CPIOWriter<W> {
     pub fn new(out: W) -> Self {
-        CPIOWriter { out, inode: 0, written: 0 }
+        CPIOWriter {
+            out,
+            inode: 0,
+            written: 0,
+        }
     }
 
-    pub fn add(&mut self, entry: &RecipeEntry, contents: Option<&Path>) -> Result<(), VMSetupError> {
+    pub fn add(
+        &mut self,
+        entry: &RecipeEntry,
+        contents: Option<&Path>,
+    ) -> Result<(), VMSetupError> {
         self.inode += 1;
-        let name = if entry.path == "/" { ".".to_string() } else { entry.path.trim_start_matches('/').to_string() };
+        let name = if entry.path == "/" {
+            ".".to_string()
+        } else {
+            entry.path.trim_start_matches('/').to_string()
+        };
         match &entry.kind {
-            Kind::Directory => self.write(&name, 0o040000 | entry.mode as u32, Some(entry), 2, &[], (0, 0)),
-            Kind::Symlink(target) => {
-                self.write(&name, 0o120000 | entry.mode as u32, Some(entry), 1, target.as_bytes(), (0, 0))
-            }
-            Kind::Device { block, major, minor } => self.write(
+            Kind::Directory => self.write(
+                &name,
+                0o040000 | entry.mode as u32,
+                Some(entry),
+                2,
+                &[],
+                (0, 0),
+            ),
+            Kind::Symlink(target) => self.write(
+                &name,
+                0o120000 | entry.mode as u32,
+                Some(entry),
+                1,
+                target.as_bytes(),
+                (0, 0),
+            ),
+            Kind::Device {
+                block,
+                major,
+                minor,
+            } => self.write(
                 &name,
                 (if *block { 0o060000 } else { 0o020000 }) | entry.mode as u32,
                 Some(entry),
@@ -149,7 +184,9 @@ impl<W: Write> CPIOWriter<W> {
             ),
             Kind::File { .. } => {
                 let Some(contents) = contents else {
-                    return Err(VMSetupError::Unsupported("a file entry with no contents".into()));
+                    return Err(VMSetupError::Unsupported(
+                        "a file entry with no contents".into(),
+                    ));
                 };
                 let bytes = std::fs::read(contents).map_err(|_| VMSetupError::Missing {
                     path: contents.to_string_lossy().into_owned(),
@@ -157,7 +194,14 @@ impl<W: Write> CPIOWriter<W> {
                 let mut hash = Sha256::new();
                 hash.update(&bytes);
                 TarWriter::<Vec<u8>>::check(entry, hash.finalize())?;
-                self.write(&name, 0o100000 | entry.mode as u32, Some(entry), 1, &bytes, (0, 0))
+                self.write(
+                    &name,
+                    0o100000 | entry.mode as u32,
+                    Some(entry),
+                    1,
+                    &bytes,
+                    (0, 0),
+                )
             }
         }
     }
@@ -203,7 +247,9 @@ impl<W: Write> CPIOWriter<W> {
         record.extend_from_slice(bytes);
         let pad = (4 - (self.written + record.len()) % 4) % 4;
         record.extend(std::iter::repeat_n(0u8, pad));
-        self.out.write_all(&record).map_err(|_| VMSetupError::Corrupt)?;
+        self.out
+            .write_all(&record)
+            .map_err(|_| VMSetupError::Corrupt)?;
         self.written += record.len();
         Ok(())
     }

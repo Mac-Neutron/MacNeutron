@@ -25,7 +25,11 @@ impl RPMReader {
     /// Calls `body` for each file in the payload, in archive order. `next` yields the file's bytes in order.
     pub fn read_files<F>(rpm: &Path, mut body: F) -> Result<(), VMSetupError>
     where
-        F: FnMut(&RPMHeader, &[String], &mut dyn FnMut() -> Result<Option<Vec<u8>>, VMSetupError>) -> Result<(), VMSetupError>,
+        F: FnMut(
+            &RPMHeader,
+            &[String],
+            &mut dyn FnMut() -> Result<Option<Vec<u8>>, VMSetupError>,
+        ) -> Result<(), VMSetupError>,
     {
         let mut file = FileSource::open(rpm)?;
         let _lead = read_exactly(&mut file, 96)?;
@@ -60,7 +64,10 @@ fn intro(source: &mut dyn ByteSource) -> Result<(usize, usize), VMSetupError> {
 }
 
 /// The header's STRING (6) and I18NSTRING (9) values for `wanted` tags.
-fn strings(source: &mut dyn ByteSource, wanted: &[u32]) -> Result<std::collections::BTreeMap<u32, String>, VMSetupError> {
+fn strings(
+    source: &mut dyn ByteSource,
+    wanted: &[u32],
+) -> Result<std::collections::BTreeMap<u32, String>, VMSetupError> {
     let (entries, store_size) = intro(source)?;
     let index_size = 16 * entries;
     let rest = read_exactly(source, index_size + store_size)?;
@@ -73,8 +80,15 @@ fn strings(source: &mut dyn ByteSource, wanted: &[u32]) -> Result<std::collectio
         if !wanted.contains(&tag) || (type_ != 6 && type_ != 9) || offset >= store.len() {
             continue;
         }
-        let end = store[offset..].iter().position(|b| *b == 0).map(|p| offset + p).unwrap_or(store.len());
-        out.insert(tag, String::from_utf8_lossy(&store[offset..end]).into_owned());
+        let end = store[offset..]
+            .iter()
+            .position(|b| *b == 0)
+            .map(|p| offset + p)
+            .unwrap_or(store.len());
+        out.insert(
+            tag,
+            String::from_utf8_lossy(&store[offset..end]).into_owned(),
+        );
     }
     Ok(out)
 }
@@ -93,8 +107,14 @@ pub struct FileSource {
 
 impl FileSource {
     pub fn open(path: &Path) -> Result<Self, VMSetupError> {
-        let handle = File::open(path).map_err(|_| VMSetupError::Missing { path: path.to_string_lossy().into_owned() })?;
-        Ok(FileSource { handle, buffer: Vec::new(), offset: 0 })
+        let handle = File::open(path).map_err(|_| VMSetupError::Missing {
+            path: path.to_string_lossy().into_owned(),
+        })?;
+        Ok(FileSource {
+            handle,
+            buffer: Vec::new(),
+            offset: 0,
+        })
     }
 }
 
@@ -102,7 +122,10 @@ impl ByteSource for FileSource {
     fn read(&mut self, up_to: usize) -> Result<Vec<u8>, VMSetupError> {
         if self.offset == self.buffer.len() {
             let mut buf = vec![0u8; 1 << 20];
-            let read = self.handle.read(&mut buf).map_err(|_| VMSetupError::Corrupt)?;
+            let read = self
+                .handle
+                .read(&mut buf)
+                .map_err(|_| VMSetupError::Corrupt)?;
             buf.truncate(read);
             self.buffer = buf;
             self.offset = 0;
@@ -125,7 +148,13 @@ pub struct PayloadSource {
 
 impl PayloadSource {
     pub fn new(file: FileSource, decoder: PayloadDecoder) -> Self {
-        PayloadSource { file, decoder, buffer: Vec::new(), offset: 0, ended: false }
+        PayloadSource {
+            file,
+            decoder,
+            buffer: Vec::new(),
+            offset: 0,
+            ended: false,
+        }
     }
 }
 
@@ -156,10 +185,20 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::Path;
 
-    fn write_rpm(name: &str, version: &str, release: &str, arch: &str, payload_format: &str, files: &[File]) -> std::path::PathBuf {
+    fn write_rpm(
+        name: &str,
+        version: &str,
+        release: &str,
+        arch: &str,
+        payload_format: &str,
+        files: &[File],
+    ) -> std::path::PathBuf {
         let dir = rpm_fixture::temp(name);
         let path = dir.join("demo.rpm");
-        rpm_fixture::write(&path, &rpm_fixture::rpm_bytes(name, version, release, arch, payload_format, files));
+        rpm_fixture::write(
+            &path,
+            &rpm_fixture::rpm_bytes(name, version, release, arch, payload_format, files),
+        );
         path
     }
 
@@ -181,10 +220,25 @@ mod tests {
 
     #[test]
     fn reads_the_header_and_every_file() {
-        let rpm = write_rpm("demo", "1.0", "1.fc44", "aarch64", "cpio", &[
-            File { path: "/usr/bin/demo".into(), bytes: b"#!/bin/sh\n".to_vec(), inode: 1 },
-            File { path: "/etc/demo.conf".into(), bytes: vec![7u8; 300_000], inode: 2 },
-        ]);
+        let rpm = write_rpm(
+            "demo",
+            "1.0",
+            "1.fc44",
+            "aarch64",
+            "cpio",
+            &[
+                File {
+                    path: "/usr/bin/demo".into(),
+                    bytes: b"#!/bin/sh\n".to_vec(),
+                    inode: 1,
+                },
+                File {
+                    path: "/etc/demo.conf".into(),
+                    bytes: vec![7u8; 300_000],
+                    inode: 2,
+                },
+            ],
+        );
         let (header, files) = read(&rpm);
         assert_eq!(
             header,
@@ -198,25 +252,55 @@ mod tests {
         );
         assert_eq!(files.len(), 2);
         assert_eq!(files[&vec!["/usr/bin/demo".to_string()]], b"#!/bin/sh\n");
-        assert_eq!(files[&vec!["/etc/demo.conf".to_string()]], vec![7u8; 300_000]);
+        assert_eq!(
+            files[&vec!["/etc/demo.conf".to_string()]],
+            vec![7u8; 300_000]
+        );
     }
 
     #[test]
     fn hardlinked_files_all_get_their_bytes() {
-        let rpm = write_rpm("links", "1.0", "1.fc44", "aarch64", "cpio", &[
-            File { path: "/usr/bin/a".into(), bytes: b"same\n".to_vec(), inode: 5 },
-            File { path: "/usr/bin/b".into(), bytes: b"same\n".to_vec(), inode: 5 },
-        ]);
+        let rpm = write_rpm(
+            "links",
+            "1.0",
+            "1.fc44",
+            "aarch64",
+            "cpio",
+            &[
+                File {
+                    path: "/usr/bin/a".into(),
+                    bytes: b"same\n".to_vec(),
+                    inode: 5,
+                },
+                File {
+                    path: "/usr/bin/b".into(),
+                    bytes: b"same\n".to_vec(),
+                    inode: 5,
+                },
+            ],
+        );
         let (_, files) = read(&rpm);
         assert_eq!(files.len(), 1);
-        assert_eq!(files[&vec!["/usr/bin/a".to_string(), "/usr/bin/b".to_string()]], b"same\n");
+        assert_eq!(
+            files[&vec!["/usr/bin/a".to_string(), "/usr/bin/b".to_string()]],
+            b"same\n"
+        );
     }
 
     #[test]
     fn a_non_cpio_payload_is_refused() {
-        let rpm = write_rpm("delta", "1.0", "1.fc44", "aarch64", "drpm", &[
-            File { path: "/x".into(), bytes: Vec::new(), inode: 1 },
-        ]);
+        let rpm = write_rpm(
+            "delta",
+            "1.0",
+            "1.fc44",
+            "aarch64",
+            "drpm",
+            &[File {
+                path: "/x".into(),
+                bytes: Vec::new(),
+                inode: 1,
+            }],
+        );
         let err = RPMReader::read_files(&rpm, |_, _, _| Ok(())).unwrap_err();
         assert_eq!(err, VMSetupError::Unsupported("drpm".into()));
     }
@@ -225,7 +309,9 @@ mod tests {
     /// pinned kernel comes out with the bytes of the image build's own copy. Without it, nothing to check.
     #[test]
     fn real_fedora_packages_read() {
-        let Ok(folder) = std::env::var("MN_RPM_SAMPLES") else { return };
+        let Ok(folder) = std::env::var("MN_RPM_SAMPLES") else {
+            return;
+        };
         let mut rpms: Vec<_> = std::fs::read_dir(&folder)
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -237,7 +323,10 @@ mod tests {
             let mut count = 0;
             RPMReader::read_files(&rpm, |_, paths, next| {
                 count += 1;
-                if paths.iter().any(|p| p == "/lib/modules/7.3.4-200.fc44.aarch64/vmlinuz") {
+                if paths
+                    .iter()
+                    .any(|p| p == "/lib/modules/7.3.4-200.fc44.aarch64/vmlinuz")
+                {
                     let mut hash = crate::posix::Sha256::new();
                     while let Some(chunk) = next()? {
                         hash.update(&chunk);

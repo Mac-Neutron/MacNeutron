@@ -12,9 +12,9 @@ fn main() {
             }
         }
         // Steam's Stop reaches an app (stop_requests.rs)
-        Some("launch") => {
-            macneutron_cli::stop_requests::run(move || macneutron_cli::run(&args, &environment, &executable))
-        }
+        Some("launch") => macneutron_cli::stop_requests::run(move || {
+            macneutron_cli::run(&args, &environment, &executable)
+        }),
         _ => {}
     }
     std::process::exit(macneutron_cli::run(&args, &environment, &executable));

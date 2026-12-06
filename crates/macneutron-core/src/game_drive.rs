@@ -2,8 +2,8 @@
 //! itself at `S:\steamapps\common\<Game>` (Wine converts a path to its deepest drive). On by default, as in Proton;
 //! `PROTON_SET_GAME_DRIVE=0` (or empty) turns it off for a game.
 
-use std::path::Path;
 use std::collections::VecDeque;
+use std::path::Path;
 
 use crate::posix;
 
@@ -38,16 +38,22 @@ impl GameDrive {
             let meta = std::fs::metadata(&path);
             if let Ok(meta) = meta {
                 if meta.is_dir() && Self::python_name(&entry) == "steamapps" {
-                    let parent = Path::new(&path).parent().map(|p| p.to_string_lossy().into_owned());
+                    let parent = Path::new(&path)
+                        .parent()
+                        .map(|p| p.to_string_lossy().into_owned());
                     if let Some(parent) = parent {
-                        if is_writable(Path::new(&parent)) && device(Path::new(&path)) == device(Path::new(&parent)) {
+                        if is_writable(Path::new(&parent))
+                            && device(Path::new(&path)) == device(Path::new(&parent))
+                        {
                             return Some(parent);
                         }
                     }
                 }
             }
         }
-        notes.push(format!("Proton: Error: unable to use parent for game drive, path {entry}"));
+        notes.push(format!(
+            "Proton: Error: unable to use parent for game drive, path {entry}"
+        ));
         Some(entry)
     }
 
@@ -57,8 +63,11 @@ impl GameDrive {
     /// folder would fail the check.
     pub fn python_name(path: &str) -> String {
         let mut resolved: Vec<String> = Vec::new();
-        let mut pending: std::collections::VecDeque<String> =
-            path.split('/').filter(|s| !s.is_empty()).map(|s| s.to_string()).collect();
+        let mut pending: std::collections::VecDeque<String> = path
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .collect();
         let mut hops = 0;
         while let Some(part) = pending.pop_front() {
             if part == "." {
@@ -68,7 +77,12 @@ impl GameDrive {
                 resolved.pop();
                 continue;
             }
-            let candidate = format!("/{}{}{}", resolved.join("/"), if resolved.is_empty() { "" } else { "/" }, part);
+            let candidate = format!(
+                "/{}{}{}",
+                resolved.join("/"),
+                if resolved.is_empty() { "" } else { "/" },
+                part
+            );
             if hops < 40 {
                 if let Ok(text) = std::fs::read_link(&candidate) {
                     hops += 1;
@@ -76,7 +90,11 @@ impl GameDrive {
                     if text.starts_with('/') {
                         resolved.clear();
                     }
-                    let mut parts: VecDeque<String> = text.split('/').filter(|s| !s.is_empty()).map(|s| s.to_string()).collect();
+                    let mut parts: VecDeque<String> = text
+                        .split('/')
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.to_string())
+                        .collect();
                     parts.append(&mut pending);
                     pending = parts;
                     continue;
@@ -88,7 +106,10 @@ impl GameDrive {
     }
 
     /// Proton's setup_dir_drive for `s:` (proton:330-345). Returns notes for launcher.log.
-    pub fn apply(prefix: &Path, environment: &std::collections::BTreeMap<String, String>) -> Vec<String> {
+    pub fn apply(
+        prefix: &Path,
+        environment: &std::collections::BTreeMap<String, String>,
+    ) -> Vec<String> {
         let mut notes: Vec<String> = Vec::new();
         // Proton works the target out whether or not the drive is on (proton:348), so its message is logged either way.
         let target = Self::target(environment, &mut notes);
@@ -120,7 +141,9 @@ impl GameDrive {
                     let _ = std::fs::create_dir_all(parent);
                 }
                 if !posix::replace_link(&link, &target) {
-                    notes.push(format!("game drive: couldn't link dosdevices/s: to {target}"));
+                    notes.push(format!(
+                        "game drive: couldn't link dosdevices/s: to {target}"
+                    ));
                 }
             }
             _ => {
@@ -135,7 +158,9 @@ impl GameDrive {
 
 fn is_writable(path: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
-    let Ok(cpath) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return false };
+    let Ok(cpath) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
     unsafe { libc::access(cpath.as_ptr(), libc::W_OK) == 0 }
 }
 
@@ -187,12 +212,19 @@ mod tests {
 
     fn p(path: &Path) -> String {
         let text = path.to_string_lossy().into_owned();
-        if text.len() > 1 { text.trim_end_matches('/').to_string() } else { text }
+        if text.len() > 1 {
+            text.trim_end_matches('/').to_string()
+        } else {
+            text
+        }
     }
 
     fn env(libraries: &str, install: &str) -> BTreeMap<String, String> {
         BTreeMap::from([
-            ("STEAM_COMPAT_LIBRARY_PATHS".to_string(), libraries.to_string()),
+            (
+                "STEAM_COMPAT_LIBRARY_PATHS".to_string(),
+                libraries.to_string(),
+            ),
             ("STEAM_COMPAT_INSTALL_PATH".to_string(), install.to_string()),
         ])
     }
@@ -203,7 +235,9 @@ mod tests {
 
     /// `pfx/dosdevices/s:`'s target, or None when there is no link.
     fn drive_link(prefix: &Path) -> Option<String> {
-        std::fs::read_link(prefix.join("dosdevices/s:")).ok().map(|t| t.to_string_lossy().into_owned())
+        std::fs::read_link(prefix.join("dosdevices/s:"))
+            .ok()
+            .map(|t| t.to_string_lossy().into_owned())
     }
 
     fn target(environment: &BTreeMap<String, String>, notes: &mut Vec<String>) -> Option<String> {
@@ -215,7 +249,10 @@ mod tests {
         let (lib, apps, game) = default_library();
         let other = make_temp_dir().join("Other/steamapps");
         let mut notes = vec![];
-        let t = target(&env(&format!("{}:{}", p(&other), p(&apps)), &p(&game)), &mut notes);
+        let t = target(
+            &env(&format!("{}:{}", p(&other), p(&apps)), &p(&game)),
+            &mut notes,
+        );
         assert_eq!(t, Some(real(&p(&lib))));
         assert!(notes.is_empty());
     }
@@ -230,8 +267,19 @@ mod tests {
         std::fs::create_dir_all(&game).unwrap();
         let mut notes = vec![];
         let first = p(&root.join("L"));
-        assert_eq!(target(&env(&format!("{first}:{}", p(&apps)), &p(&game)), &mut notes), Some(first.clone()));
-        assert_eq!(notes, vec![format!("Proton: Error: unable to use parent for game drive, path {first}")]);
+        assert_eq!(
+            target(
+                &env(&format!("{first}:{}", p(&apps)), &p(&game)),
+                &mut notes
+            ),
+            Some(first.clone())
+        );
+        assert_eq!(
+            notes,
+            vec![format!(
+                "Proton: Error: unable to use parent for game drive, path {first}"
+            )]
+        );
     }
 
     #[test]
@@ -241,7 +289,10 @@ mod tests {
         let environment = env(&format!("::{}", p(&apps)), &p(&game));
         let mut notes = vec![];
         assert_eq!(target(&environment, &mut notes), Some(String::new()));
-        assert_eq!(notes, vec!["Proton: Error: unable to use parent for game drive, path ".to_string()]);
+        assert_eq!(
+            notes,
+            vec!["Proton: Error: unable to use parent for game drive, path ".to_string()]
+        );
         let prefix = make_temp_dir().join("pfx");
         GameDrive::apply(&prefix, &env(&p(&apps), &p(&game)));
         assert!(drive_link(&prefix).is_some());
@@ -270,7 +321,10 @@ mod tests {
         posix::symlink(&format!("{}/steamapps", p(&lib)), &link);
         let mut notes = vec![];
         let l = p(&link);
-        assert_eq!(target(&env(&l, &format!("{l}/common/Game")), &mut notes), Some(real(&p(&lib))));
+        assert_eq!(
+            target(&env(&l, &format!("{l}/common/Game")), &mut notes),
+            Some(real(&p(&lib)))
+        );
         assert!(notes.is_empty());
 
         // A link spelled "SteamApps" fails it, as under Proton.
@@ -278,7 +332,10 @@ mod tests {
         posix::symlink(&format!("{}/SteamApps", p(&lib)), &wrong);
         notes.clear();
         let w = p(&wrong);
-        assert_eq!(target(&env(&w, &format!("{w}/common/Game")), &mut notes), Some(w.clone()));
+        assert_eq!(
+            target(&env(&w, &format!("{w}/common/Game")), &mut notes),
+            Some(w.clone())
+        );
         assert_eq!(notes.len(), 1);
 
         // Hop by hop (a relative link to that link), a trailing slash, and a link text ending in "/.", which Python drops.
@@ -300,7 +357,10 @@ mod tests {
         // The basename is checked as written, after realpath: "SteamApps" isn't "steamapps".
         let (_, wrong_case, wrong_case_game) = make_library("Lib \u{dc}n\u{ef}", "SteamApps");
         let mut notes = vec![];
-        assert_eq!(target(&env(&p(&wrong_case), &p(&wrong_case_game)), &mut notes), Some(p(&wrong_case)));
+        assert_eq!(
+            target(&env(&p(&wrong_case), &p(&wrong_case_game)), &mut notes),
+            Some(p(&wrong_case))
+        );
         assert_eq!(notes.len(), 1);
 
         // A parent the player can't write.
@@ -317,7 +377,13 @@ mod tests {
         notes.clear();
         let t = GameDrive::target_with(
             &env(&p(&mounted), &p(&mounted_game)),
-            |path| Some(if path.to_string_lossy().ends_with("/steamapps") { 1 } else { 2 }),
+            |path| {
+                Some(if path.to_string_lossy().ends_with("/steamapps") {
+                    1
+                } else {
+                    2
+                })
+            },
             &mut notes,
         );
         assert_eq!(t, Some(p(&mounted)));
@@ -328,7 +394,10 @@ mod tests {
     fn no_match_or_missing_variables_means_no_drive() {
         let (_, apps, game) = default_library();
         let mut notes = vec![];
-        assert_eq!(target(&env("/nowhere/steamapps", &p(&game)), &mut notes), None);
+        assert_eq!(
+            target(&env("/nowhere/steamapps", &p(&game)), &mut notes),
+            None
+        );
         let mut only_libraries = env(&p(&apps), "");
         only_libraries.remove("STEAM_COMPAT_INSTALL_PATH");
         assert_eq!(target(&only_libraries, &mut notes), None);
@@ -376,6 +445,9 @@ mod tests {
         let (_, apps, game) = default_library();
         let notes = GameDrive::apply(&prefix, &env(&p(&apps), &p(&game)));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "the player's");
-        assert_eq!(notes, vec!["game drive: dosdevices/s: is not a link, left alone".to_string()]);
+        assert_eq!(
+            notes,
+            vec!["game drive: dosdevices/s: is not a link, left alone".to_string()]
+        );
     }
 }

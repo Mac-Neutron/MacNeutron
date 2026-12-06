@@ -41,10 +41,19 @@ impl SteamBridge {
     pub const STEAMCLIENT64_VARIABLE: &'static str = "MACNEUTRON_STEAMCLIENT64";
 
     /// What the launcher copies into a prefix: (source, destination relative to the prefix).
-    pub fn prefix_files(layout: &ToolLayout, steam_client64: Option<PathBuf>) -> Vec<(PathBuf, String)> {
+    pub fn prefix_files(
+        layout: &ToolLayout,
+        steam_client64: Option<PathBuf>,
+    ) -> Vec<(PathBuf, String)> {
         vec![
-            (layout.steam_helper(), "drive_c/windows/system32/steam.exe".to_string()),
-            (layout.steam_helper(), format!("{}/steam.exe", Self::PREFIX_FOLDER)),
+            (
+                layout.steam_helper(),
+                "drive_c/windows/system32/steam.exe".to_string(),
+            ),
+            (
+                layout.steam_helper(),
+                format!("{}/steam.exe", Self::PREFIX_FOLDER),
+            ),
             (
                 steam_client64.unwrap_or_else(|| layout.lsteamclient()),
                 format!("{}/steamclient64.dll", Self::PREFIX_FOLDER),
@@ -95,10 +104,22 @@ mod tests {
     #[test]
     fn steam_exe_uses_the_steam_folder_for_the_three_games() {
         assert_eq!(SteamBridge::steam_exe(None), SteamBridge::STEAM_EXE);
-        assert_eq!(SteamBridge::steam_exe(Some("311210")), SteamBridge::PROGRAM_FILES_STEAM_EXE);
-        assert_eq!(SteamBridge::steam_exe(Some("1985810")), SteamBridge::PROGRAM_FILES_STEAM_EXE);
-        assert_eq!(SteamBridge::steam_exe(Some("1549250")), SteamBridge::PROGRAM_FILES_STEAM_EXE);
-        assert_eq!(SteamBridge::steam_exe(Some("12345")), SteamBridge::STEAM_EXE);
+        assert_eq!(
+            SteamBridge::steam_exe(Some("311210")),
+            SteamBridge::PROGRAM_FILES_STEAM_EXE
+        );
+        assert_eq!(
+            SteamBridge::steam_exe(Some("1985810")),
+            SteamBridge::PROGRAM_FILES_STEAM_EXE
+        );
+        assert_eq!(
+            SteamBridge::steam_exe(Some("1549250")),
+            SteamBridge::PROGRAM_FILES_STEAM_EXE
+        );
+        assert_eq!(
+            SteamBridge::steam_exe(Some("12345")),
+            SteamBridge::STEAM_EXE
+        );
     }
 
     #[test]
@@ -113,7 +134,11 @@ mod tests {
     #[test]
     fn client_directory_falls_back_to_the_steam_bundle() {
         let steam = steam_location("fallback", true);
-        let bundle = steam.bundle_macos().to_string_lossy().trim_end_matches('/').to_string();
+        let bundle = steam
+            .bundle_macos()
+            .to_string_lossy()
+            .trim_end_matches('/')
+            .to_string();
         let root = steam.root.to_string_lossy().into_owned();
         assert_eq!(SteamBridge::client_directory(Some(&root), &steam), bundle);
         assert_eq!(SteamBridge::client_directory(None, &steam), bundle);
@@ -126,7 +151,10 @@ mod tests {
         let steam = crate::test_support::make_steam_location(true);
         crate::test_support::write(&registry_vdf("french"), &steam.registry_vdf(), false);
         assert_eq!(steam.ui_language().as_deref(), Some("french"));
-        assert_eq!(crate::test_support::make_steam_location(true).ui_language(), None);
+        assert_eq!(
+            crate::test_support::make_steam_location(true).ui_language(),
+            None
+        );
     }
 
     #[test]

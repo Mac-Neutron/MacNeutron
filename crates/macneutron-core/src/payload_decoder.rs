@@ -105,9 +105,17 @@ impl Zstd {
         }
         let mut out = Vec::new();
         let mut buffer = vec![0u8; CHUNK];
-        let mut input = ZstdInBuffer { src: data.as_ptr(), size: data.len(), pos: 0 };
+        let mut input = ZstdInBuffer {
+            src: data.as_ptr(),
+            size: data.len(),
+            pos: 0,
+        };
         loop {
-            let mut output = ZstdOutBuffer { dst: buffer.as_mut_ptr(), size: buffer.len(), pos: 0 };
+            let mut output = ZstdOutBuffer {
+                dst: buffer.as_mut_ptr(),
+                size: buffer.len(),
+                pos: 0,
+            };
             let hint = unsafe { ZSTD_decompressStream(self.stream, &mut output, &mut input) };
             if unsafe { ZSTD_isError(hint) } != 0 {
                 return Err(VMSetupError::Corrupt);
@@ -155,7 +163,11 @@ const COMPRESSION_STATUS_END: i32 = 1;
 
 #[link(name = "compression")]
 extern "C" {
-    fn compression_stream_init(stream: *mut CompressionStream, operation: i32, algorithm: i32) -> i32;
+    fn compression_stream_init(
+        stream: *mut CompressionStream,
+        operation: i32,
+        algorithm: i32,
+    ) -> i32;
     fn compression_stream_process(stream: *mut CompressionStream, flags: i32) -> i32;
     fn compression_stream_destroy(stream: *mut CompressionStream) -> i32;
 }
@@ -174,11 +186,16 @@ impl std::fmt::Debug for Xz {
 impl Xz {
     fn new() -> Result<Self, VMSetupError> {
         let mut stream: Box<CompressionStream> = Box::new(unsafe { std::mem::zeroed() });
-        let status = unsafe { compression_stream_init(&mut *stream, COMPRESSION_STREAM_DECODE, COMPRESSION_LZMA) };
+        let status = unsafe {
+            compression_stream_init(&mut *stream, COMPRESSION_STREAM_DECODE, COMPRESSION_LZMA)
+        };
         if status != COMPRESSION_STATUS_OK {
             return Err(VMSetupError::Unsupported("xz".into()));
         }
-        Ok(Xz { stream, ended: false })
+        Ok(Xz {
+            stream,
+            ended: false,
+        })
     }
 
     fn process(&mut self, data: &[u8], finalize: bool) -> Result<Vec<u8>, VMSetupError> {
@@ -187,9 +204,17 @@ impl Xz {
         }
         let mut out = Vec::new();
         let mut buffer = vec![0u8; CHUNK];
-        self.stream.src_ptr = if data.is_empty() { buffer.as_ptr() } else { data.as_ptr() };
+        self.stream.src_ptr = if data.is_empty() {
+            buffer.as_ptr()
+        } else {
+            data.as_ptr()
+        };
         self.stream.src_size = data.len();
-        let flags = if finalize { COMPRESSION_STREAM_FINALIZE } else { 0 };
+        let flags = if finalize {
+            COMPRESSION_STREAM_FINALIZE
+        } else {
+            0
+        };
         loop {
             self.stream.dst_ptr = buffer.as_mut_ptr();
             self.stream.dst_size = CHUNK;
@@ -222,7 +247,10 @@ mod tests {
 
     fn hex(text: &str) -> Vec<u8> {
         let digits: Vec<u8> = text.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
-        digits.chunks(2).map(|p| u8::from_str_radix(std::str::from_utf8(p).unwrap(), 16).unwrap()).collect()
+        digits
+            .chunks(2)
+            .map(|p| u8::from_str_radix(std::str::from_utf8(p).unwrap(), 16).unwrap())
+            .collect()
     }
 
     /// 2000 lines of "MacNeutron payload\n" (38000 bytes), compressed by `zstd -19` and `xz -9`.
@@ -262,13 +290,22 @@ mod tests {
     #[test]
     fn a_cut_stream_is_truncated() {
         let z = zstd_vector();
-        assert_eq!(decode("zstd", &z[..z.len() - 4]).unwrap_err(), VMSetupError::Truncated);
+        assert_eq!(
+            decode("zstd", &z[..z.len() - 4]).unwrap_err(),
+            VMSetupError::Truncated
+        );
         let x = xz_vector();
-        assert_eq!(decode("xz", &x[..x.len() - 4]).unwrap_err(), VMSetupError::Truncated);
+        assert_eq!(
+            decode("xz", &x[..x.len() - 4]).unwrap_err(),
+            VMSetupError::Truncated
+        );
     }
 
     #[test]
     fn an_unknown_compressor_is_unsupported() {
-        assert_eq!(PayloadDecoder::new("lzip").unwrap_err(), VMSetupError::Unsupported("lzip".into()));
+        assert_eq!(
+            PayloadDecoder::new("lzip").unwrap_err(),
+            VMSetupError::Unsupported("lzip".into())
+        );
     }
 }

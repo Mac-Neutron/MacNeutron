@@ -45,7 +45,9 @@ impl VMDownloads {
         if Self::matches(&kept, size, sha256) {
             return Ok(kept);
         }
-        std::fs::create_dir_all(cache).map_err(|_| VMSetupError::Download { name: name.to_string() })?;
+        std::fs::create_dir_all(cache).map_err(|_| VMSetupError::Download {
+            name: name.to_string(),
+        })?;
         for round in 0..3 {
             if round > 0 {
                 pause(if round == 1 { 1 } else { 4 });
@@ -58,14 +60,17 @@ impl VMDownloads {
                 };
                 if Self::matches(&file, size, sha256) {
                     let _ = std::fs::remove_file(&kept);
-                    std::fs::rename(&file, &kept)
-                        .map_err(|_| VMSetupError::Download { name: name.to_string() })?;
+                    std::fs::rename(&file, &kept).map_err(|_| VMSetupError::Download {
+                        name: name.to_string(),
+                    })?;
                     return Ok(kept);
                 }
                 let _ = std::fs::remove_file(&file);
             }
         }
-        Err(VMSetupError::Download { name: name.to_string() })
+        Err(VMSetupError::Download {
+            name: name.to_string(),
+        })
     }
 
     /// Every item, four at a time; `progress` gets the bytes of the files done (cached ones count at once) and the total.
@@ -84,25 +89,32 @@ impl VMDownloads {
         let workers = items.len().min(4);
         std::thread::scope(|scope| {
             for _ in 0..workers {
-                scope.spawn(|| {
-                    loop {
-                        if failure.lock().unwrap().is_some() {
-                            return;
+                scope.spawn(|| loop {
+                    if failure.lock().unwrap().is_some() {
+                        return;
+                    }
+                    let i = next.fetch_add(1, Ordering::SeqCst);
+                    let Some(item) = items.get(i) else { return };
+                    match Self::fetch(
+                        &item.sources,
+                        item.size,
+                        &item.sha256,
+                        &item.name,
+                        cache,
+                        fetch,
+                        pause,
+                    ) {
+                        Ok(_) => {
+                            let bytes = done.fetch_add(item.size as usize, Ordering::SeqCst) as i64
+                                + item.size;
+                            progress(bytes, total);
                         }
-                        let i = next.fetch_add(1, Ordering::SeqCst);
-                        let Some(item) = items.get(i) else { return };
-                        match Self::fetch(&item.sources, item.size, &item.sha256, &item.name, cache, fetch, pause) {
-                            Ok(_) => {
-                                let bytes = done.fetch_add(item.size as usize, Ordering::SeqCst) as i64 + item.size;
-                                progress(bytes, total);
+                        Err(error) => {
+                            let mut slot = failure.lock().unwrap();
+                            if slot.is_none() {
+                                *slot = Some(error);
                             }
-                            Err(error) => {
-                                let mut slot = failure.lock().unwrap();
-                                if slot.is_none() {
-                                    *slot = Some(error);
-                                }
-                                return;
-                            }
+                            return;
                         }
                     }
                 });
@@ -115,7 +127,9 @@ impl VMDownloads {
     }
 
     pub fn matches(file: &Path, size: i64, sha256: &str) -> bool {
-        let Ok(metadata) = std::fs::metadata(file) else { return false };
+        let Ok(metadata) = std::fs::metadata(file) else {
+            return false;
+        };
         if metadata.len() as i64 != size {
             return false;
         }
@@ -133,7 +147,11 @@ pub fn standard_fetch() -> Fetch {
         let name = url.rsplit('/').next().unwrap_or("download").to_string();
         // Each file alone in a fresh folder, as Fetch promises: ValveClient::update deletes the folder of what it
         // fetched, so a shared one would take a parallel download with it.
-        let directory = std::env::temp_dir().join(format!("macneutron-download-{}-{}", std::process::id(), unique_stamp()));
+        let directory = std::env::temp_dir().join(format!(
+            "macneutron-download-{}-{}",
+            std::process::id(),
+            unique_stamp()
+        ));
         std::fs::create_dir(&directory).map_err(|_| ValveClientError::Http(0))?;
         let out = directory.join(name);
         let status = match std::process::Command::new("/usr/bin/curl")
@@ -162,7 +180,10 @@ fn unique_stamp() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
     format!("{nanos}-{}", NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
@@ -204,7 +225,10 @@ mod tests {
 
     impl FakeMirror {
         fn new(files: HashMap<String, Vec<u8>>) -> Self {
-            FakeMirror { files, served: Mutex::new(Vec::new()) }
+            FakeMirror {
+                files,
+                served: Mutex::new(Vec::new()),
+            }
         }
 
         fn requests(&self) -> Vec<String> {
@@ -217,8 +241,8 @@ mod tests {
                 this.served.lock().unwrap().push(url.to_string());
                 let data = this.files.get(url).ok_or(ValveClientError::Http(404))?;
                 let name = url.rsplit('/').next().unwrap_or("file").to_string();
-                let out = temp(&format!("mirror-{}-{}", std::process::id(), uuid_like()))
-                    .join(name);
+                let out =
+                    temp(&format!("mirror-{}-{}", std::process::id(), uuid_like())).join(name);
                 std::fs::write(&out, data).map_err(|_| ValveClientError::Http(0))?;
                 Ok(out)
             })
@@ -227,7 +251,10 @@ mod tests {
 
     fn uuid_like() -> String {
         use std::time::{SystemTime, UNIX_EPOCH};
-        let n = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let n = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         format!("{n}")
     }
 
@@ -292,7 +319,16 @@ mod tests {
         files.insert(sources[2].clone(), b"core\n".to_vec());
         let mirror = Arc::new(FakeMirror::new(files));
         let cache = temp("fallback");
-        let got = VMDownloads::fetch(&sources, 5, &kernel().sha256, &kernel().file, &cache, &mirror.fetch(), &no_pause()).unwrap();
+        let got = VMDownloads::fetch(
+            &sources,
+            5,
+            &kernel().sha256,
+            &kernel().file,
+            &cache,
+            &mirror.fetch(),
+            &no_pause(),
+        )
+        .unwrap();
         assert_eq!(got, cache.join(&kernel().sha256));
         assert_eq!(std::fs::read(&got).unwrap(), b"core\n");
         assert_eq!(mirror.requests(), sources);
@@ -308,12 +344,28 @@ mod tests {
         let mirror = Arc::new(FakeMirror::new(files));
         let cache = temp("wrong");
         let items = vec![
-            DownloadItem { sources: vec![good.clone()], size: 5, sha256: sha(b"good\n"), name: "good.rpm".into() },
-            DownloadItem { sources: vec![bad.clone()], size: 5, sha256: sha(b"bad\n"), name: "x.rpm".into() },
+            DownloadItem {
+                sources: vec![good.clone()],
+                size: 5,
+                sha256: sha(b"good\n"),
+                name: "good.rpm".into(),
+            },
+            DownloadItem {
+                sources: vec![bad.clone()],
+                size: 5,
+                sha256: sha(b"bad\n"),
+                name: "x.rpm".into(),
+            },
         ];
         let progress: Progress = Arc::new(|_, _| {});
-        let error = VMDownloads::fetch_all(&items, &cache, &mirror.fetch(), &no_pause(), &progress).unwrap_err();
-        assert_eq!(error, VMSetupError::Download { name: "x.rpm".into() });
+        let error = VMDownloads::fetch_all(&items, &cache, &mirror.fetch(), &no_pause(), &progress)
+            .unwrap_err();
+        assert_eq!(
+            error,
+            VMSetupError::Download {
+                name: "x.rpm".into()
+            }
+        );
         assert_eq!(mirror.requests().iter().filter(|u| **u == bad).count(), 3);
         assert!(cache.join(sha(b"good\n")).exists());
     }
@@ -344,8 +396,22 @@ mod tests {
         files.insert(bad[0].clone(), b"evil\n".to_vec());
         let mirror = Arc::new(FakeMirror::new(files));
         let pauses = Arc::new(Mutex::new(Vec::<i64>::new()));
-        let error = VMDownloads::fetch(&bad, 5, &sha(b"good\n"), "x.rpm", &temp("rounds"), &mirror.fetch(), &recording_pause(Arc::clone(&pauses))).unwrap_err();
-        assert_eq!(error, VMSetupError::Download { name: "x.rpm".into() });
+        let error = VMDownloads::fetch(
+            &bad,
+            5,
+            &sha(b"good\n"),
+            "x.rpm",
+            &temp("rounds"),
+            &mirror.fetch(),
+            &recording_pause(Arc::clone(&pauses)),
+        )
+        .unwrap_err();
+        assert_eq!(
+            error,
+            VMSetupError::Download {
+                name: "x.rpm".into()
+            }
+        );
         assert_eq!(*pauses.lock().unwrap(), vec![1, 4]);
     }
 
@@ -371,10 +437,21 @@ mod tests {
         let m = manifest();
         let sources = m.sources(&kernel());
         let fex = m.sources(&m.fex_rootfs.package);
-        let only_kernel = VMSetupManifest { packages: vec![kernel()], ..m.clone() };
+        let only_kernel = VMSetupManifest {
+            packages: vec![kernel()],
+            ..m.clone()
+        };
         let (k, f) = (sources[2].clone(), fex[0].clone());
         // the FEX root answers, at the wrong size
-        let head = move |url: &str| if url == k { Some(5) } else if url == f { Some(7) } else { None };
+        let head = move |url: &str| {
+            if url == k {
+                Some(5)
+            } else if url == f {
+                Some(7)
+            } else {
+                None
+            }
+        };
         let missing = crate::vm_setup::VMSetup::missing_sources(&only_kernel, &head);
         assert_eq!(missing, vec![m.fex_rootfs.package.file.clone()]);
     }

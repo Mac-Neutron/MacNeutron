@@ -7,14 +7,17 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::{
-    NSApplicationDelegate, NSBox, NSBoxType, NSButton, NSColor, NSControlSize, NSControlTextEditingDelegate, NSFont,
-    NSFontTextStyle, NSImage, NSImageSymbolConfiguration, NSImageView, NSLayoutAttribute, NSLayoutConstraintOrientation,
-    NSMenu, NSMenuDelegate, NSPopUpButton, NSProgressIndicator, NSProgressIndicatorStyle,
-    NSStackView, NSSwitch, NSTableColumn, NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSTextField,
-    NSTitlePosition, NSToolbar, NSToolbarDelegate, NSToolbarItem, NSToolbarItemIdentifier, NSUserInterfaceLayoutOrientation,
-    NSView, NSWindowDelegate,
+    NSApplicationDelegate, NSBox, NSBoxType, NSButton, NSColor, NSControlSize,
+    NSControlTextEditingDelegate, NSFont, NSFontTextStyle, NSImage, NSImageSymbolConfiguration,
+    NSImageView, NSLayoutAttribute, NSLayoutConstraintOrientation, NSMenu, NSMenuDelegate,
+    NSPopUpButton, NSProgressIndicator, NSProgressIndicatorStyle, NSStackView, NSSwitch,
+    NSTableColumn, NSTableView, NSTableViewDataSource, NSTableViewDelegate, NSTextField,
+    NSTitlePosition, NSToolbar, NSToolbarDelegate, NSToolbarItem, NSToolbarItemIdentifier,
+    NSUserInterfaceLayoutOrientation, NSView, NSWindowDelegate,
 };
-use objc2_foundation::{NSArray, NSDictionary, NSEdgeInsets, NSInteger, NSNotification, NSRect, NSString};
+use objc2_foundation::{
+    NSArray, NSDictionary, NSEdgeInsets, NSInteger, NSNotification, NSRect, NSString,
+};
 
 use crate::views::{Act, Tone};
 
@@ -81,8 +84,15 @@ define_class!(
 
     unsafe impl NSTableViewDelegate for Delegate {
         #[unsafe(method_id(tableView:viewForTableColumn:row:))]
-        fn view_for(&self, _table: &NSTableView, column: Option<&NSTableColumn>, row: NSInteger) -> Option<Retained<NSView>> {
-            let column = column.map(|column| column.identifier().to_string()).unwrap_or_default();
+        fn view_for(
+            &self,
+            _table: &NSTableView,
+            column: Option<&NSTableColumn>,
+            row: NSInteger,
+        ) -> Option<Retained<NSView>> {
+            let column = column
+                .map(|column| column.identifier().to_string())
+                .unwrap_or_default();
             super::with_app(|app| app.games_cell(&column, row as usize)).flatten()
         }
 
@@ -94,17 +104,28 @@ define_class!(
 
     unsafe impl NSToolbarDelegate for Delegate {
         #[unsafe(method_id(toolbar:itemForItemIdentifier:willBeInsertedIntoToolbar:))]
-        fn toolbar_item(&self, _toolbar: &NSToolbar, identifier: &NSToolbarItemIdentifier, _inserted: bool) -> Option<Retained<NSToolbarItem>> {
+        fn toolbar_item(
+            &self,
+            _toolbar: &NSToolbar,
+            identifier: &NSToolbarItemIdentifier,
+            _inserted: bool,
+        ) -> Option<Retained<NSToolbarItem>> {
             super::with_app(|app| app.games_toolbar_item(identifier)).flatten()
         }
 
         #[unsafe(method_id(toolbarDefaultItemIdentifiers:))]
-        fn default_items(&self, _toolbar: &NSToolbar) -> Retained<NSArray<NSToolbarItemIdentifier>> {
+        fn default_items(
+            &self,
+            _toolbar: &NSToolbar,
+        ) -> Retained<NSArray<NSToolbarItemIdentifier>> {
             super::games_toolbar_items()
         }
 
         #[unsafe(method_id(toolbarAllowedItemIdentifiers:))]
-        fn allowed_items(&self, _toolbar: &NSToolbar) -> Retained<NSArray<NSToolbarItemIdentifier>> {
+        fn allowed_items(
+            &self,
+            _toolbar: &NSToolbar,
+        ) -> Retained<NSArray<NSToolbarItemIdentifier>> {
             super::games_toolbar_items()
         }
     }
@@ -200,7 +221,13 @@ impl Kit<'_> {
     }
 
     /// A label that wraps at `width`; `selectable` for `.textSelection(.enabled)`.
-    pub fn wrapping(&self, text: &str, tone: Option<Tone>, width: f64, selectable: bool) -> Retained<NSTextField> {
+    pub fn wrapping(
+        &self,
+        text: &str,
+        tone: Option<Tone>,
+        width: f64,
+        selectable: bool,
+    ) -> Retained<NSTextField> {
         let field = NSTextField::wrappingLabelWithString(&ns(text), self.mtm);
         if let Some(tone) = tone {
             field.setTextColor(Some(&color(tone)));
@@ -212,15 +239,28 @@ impl Kit<'_> {
 
     pub fn button(&self, title: &str, act: Act, enabled: bool) -> Retained<NSButton> {
         let target = self.target(act);
-        let button = unsafe { NSButton::buttonWithTitle_target_action(&ns(title), Some(&target), Some(sel!(fire:)), self.mtm) };
+        let button = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &ns(title),
+                Some(&target),
+                Some(sel!(fire:)),
+                self.mtm,
+            )
+        };
         button.setEnabled(enabled);
         button
     }
 
     pub fn checkbox(&self, title: &str, on: bool, act: Act, enabled: bool) -> Retained<NSButton> {
         let target = self.target(act);
-        let button =
-            unsafe { NSButton::checkboxWithTitle_target_action(&ns(title), Some(&target), Some(sel!(fire:)), self.mtm) };
+        let button = unsafe {
+            NSButton::checkboxWithTitle_target_action(
+                &ns(title),
+                Some(&target),
+                Some(sel!(fire:)),
+                self.mtm,
+            )
+        };
         button.setState(on as NSInteger);
         button.setEnabled(enabled);
         button
@@ -236,12 +276,27 @@ impl Kit<'_> {
     }
 
     /// A pop-up button of `options` (tag, title) showing `selected`.
-    pub fn popup(&self, options: &[(&str, &str)], selected: &str, act: Act, enabled: bool) -> Retained<NSPopUpButton> {
-        let popup = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(self.mtm), NSRect::ZERO, false);
+    pub fn popup(
+        &self,
+        options: &[(&str, &str)],
+        selected: &str,
+        act: Act,
+        enabled: bool,
+    ) -> Retained<NSPopUpButton> {
+        let popup = NSPopUpButton::initWithFrame_pullsDown(
+            NSPopUpButton::alloc(self.mtm),
+            NSRect::ZERO,
+            false,
+        );
         for (_, title) in options {
             popup.addItemWithTitle(&ns(title));
         }
-        popup.selectItemAtIndex(options.iter().position(|(tag, _)| *tag == selected).unwrap_or(0) as NSInteger);
+        popup.selectItemAtIndex(
+            options
+                .iter()
+                .position(|(tag, _)| *tag == selected)
+                .unwrap_or(0) as NSInteger,
+        );
         popup.setEnabled(enabled);
         self.bind(&popup, act);
         popup
@@ -258,7 +313,12 @@ impl Kit<'_> {
     }
 
     /// An SF Symbol at a font style's size, tinted.
-    pub fn symbol(&self, name: &str, style: &NSFontTextStyle, tint: Option<&NSColor>) -> Retained<NSImageView> {
+    pub fn symbol(
+        &self,
+        name: &str,
+        style: &NSFontTextStyle,
+        tint: Option<&NSColor>,
+    ) -> Retained<NSImageView> {
         let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(&ns(name), None)
             .and_then(|image| {
                 let configuration = NSImageSymbolConfiguration::configurationWithTextStyle_scale(
@@ -270,11 +330,20 @@ impl Kit<'_> {
             .unwrap_or_default();
         let view = NSImageView::imageViewWithImage(&image, self.mtm);
         view.setContentTintColor(tint);
-        view.setContentHuggingPriority_forOrientation(750.0, NSLayoutConstraintOrientation::Horizontal);
+        view.setContentHuggingPriority_forOrientation(
+            750.0,
+            NSLayoutConstraintOrientation::Horizontal,
+        );
         view
     }
 
-    pub fn stack(&self, views: &[Retained<NSView>], vertical: bool, spacing: f64, insets: NSEdgeInsets) -> Retained<NSStackView> {
+    pub fn stack(
+        &self,
+        views: &[Retained<NSView>],
+        vertical: bool,
+        spacing: f64,
+        insets: NSEdgeInsets,
+    ) -> Retained<NSStackView> {
         let array = NSArray::from_retained_slice(views);
         let stack = NSStackView::stackViewWithViews(&array, self.mtm);
         if vertical {
@@ -300,29 +369,52 @@ impl Kit<'_> {
     /// `Spacer()`: takes the stack's extra room.
     pub fn spacer(&self) -> Retained<NSView> {
         let view = NSView::new(self.mtm);
-        view.setContentHuggingPriority_forOrientation(1.0, NSLayoutConstraintOrientation::Horizontal);
-        view.setContentCompressionResistancePriority_forOrientation(1.0, NSLayoutConstraintOrientation::Horizontal);
+        view.setContentHuggingPriority_forOrientation(
+            1.0,
+            NSLayoutConstraintOrientation::Horizontal,
+        );
+        view.setContentCompressionResistancePriority_forOrientation(
+            1.0,
+            NSLayoutConstraintOrientation::Horizontal,
+        );
         view
     }
 
     /// A box around `content`: a rounded border (Setup's steps) or a grouped form's section.
-    pub fn group(&self, content: &NSView, border: &NSColor, fill: Option<&NSColor>, radius: f64) -> Retained<NSBox> {
+    pub fn group(
+        &self,
+        content: &NSView,
+        border: &NSColor,
+        fill: Option<&NSColor>,
+        radius: f64,
+    ) -> Retained<NSBox> {
         let group = NSBox::new(self.mtm);
         group.setBoxType(NSBoxType::Custom);
         group.setTitlePosition(NSTitlePosition::NoTitle);
         group.setCornerRadius(radius);
         group.setBorderWidth(1.0);
         group.setBorderColor(border);
-        group.setFillColor(fill.map_or_else(NSColor::clearColor, |fill| fill.retain()).as_ref());
+        group.setFillColor(
+            fill.map_or_else(NSColor::clearColor, |fill| fill.retain())
+                .as_ref(),
+        );
         group.setContentViewMargins(objc2_foundation::NSSize::new(0.0, 0.0));
         group.setContentView(Some(content));
         // NSBox sizes its content view to itself; pinned instead, the box takes the content's size.
         content.setTranslatesAutoresizingMaskIntoConstraints(false);
         for constraint in [
-            content.leadingAnchor().constraintEqualToAnchor(&group.leadingAnchor()),
-            content.trailingAnchor().constraintEqualToAnchor(&group.trailingAnchor()),
-            content.topAnchor().constraintEqualToAnchor(&group.topAnchor()),
-            content.bottomAnchor().constraintEqualToAnchor(&group.bottomAnchor()),
+            content
+                .leadingAnchor()
+                .constraintEqualToAnchor(&group.leadingAnchor()),
+            content
+                .trailingAnchor()
+                .constraintEqualToAnchor(&group.trailingAnchor()),
+            content
+                .topAnchor()
+                .constraintEqualToAnchor(&group.topAnchor()),
+            content
+                .bottomAnchor()
+                .constraintEqualToAnchor(&group.bottomAnchor()),
         ] {
             constraint.setActive(true);
         }
@@ -338,11 +430,15 @@ impl Kit<'_> {
 }
 
 pub fn insets(all: f64) -> NSEdgeInsets {
-    NSEdgeInsets { top: all, left: all, bottom: all, right: all }
+    NSEdgeInsets {
+        top: all,
+        left: all,
+        bottom: all,
+        right: all,
+    }
 }
 
 /// A view as an `NSView`, for the stacks.
 pub fn upcast(view: &NSView) -> Retained<NSView> {
     view.retain()
 }
-

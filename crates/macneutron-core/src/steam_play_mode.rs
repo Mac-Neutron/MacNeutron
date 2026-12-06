@@ -45,7 +45,11 @@ pub struct SteamPlayMode {
 
 impl Default for SteamPlayMode {
     fn default() -> Self {
-        Self::new(SteamLocation::default(), &MacNeutronPaths::root(), Arc::new(SteamProcess))
+        Self::new(
+            SteamLocation::default(),
+            &MacNeutronPaths::root(),
+            Arc::new(SteamProcess),
+        )
     }
 }
 
@@ -54,7 +58,13 @@ impl SteamPlayMode {
     pub const RUNTIME_FOLDER_NAME: &'static str = "macneutron";
     pub const NATIVE_TOOL_NAME: &'static str = MappingPlanner::NATIVE_TOOL;
     pub const DEV_CONFIG: &'static str = "@sSteamCmdForcePlatformType linux\n";
-    const MAPPING_PATH: [&'static str; 5] = ["InstallConfigStore", "Software", "Valve", "Steam", "CompatToolMapping"];
+    const MAPPING_PATH: [&'static str; 5] = [
+        "InstallConfigStore",
+        "Software",
+        "Valve",
+        "Steam",
+        "CompatToolMapping",
+    ];
 
     pub fn new(steam: SteamLocation, root: &Path, process: Arc<dyn SteamControlling>) -> Self {
         SteamPlayMode {
@@ -89,8 +99,14 @@ impl SteamPlayMode {
     /// Everything `enable` writes is still in place (a Steam update can wipe its bundle).
     pub fn files_intact(&self) -> bool {
         self.steam.steam_dev_config().exists()
-            && self.link(Self::RUNTIME_FOLDER_NAME).join("toolmanifest.vdf").exists()
-            && self.link(Self::NATIVE_TOOL_NAME).join("toolmanifest.vdf").exists()
+            && self
+                .link(Self::RUNTIME_FOLDER_NAME)
+                .join("toolmanifest.vdf")
+                .exists()
+            && self
+                .link(Self::NATIVE_TOOL_NAME)
+                .join("toolmanifest.vdf")
+                .exists()
     }
 
     pub fn status(&self, plan: &BTreeMap<String, ToolMapping>) -> SteamPlayStatus {
@@ -157,7 +173,9 @@ impl SteamPlayMode {
         write("", &self.intent_file)?;
         let log_before = std::fs::read(self.steam.compat_log()).unwrap_or_default();
         self.process.launch()?;
-        if let Some(problem) = self.wait_for_verification(log_before.len(), &log_before[..log_before.len().min(256)]) {
+        if let Some(problem) =
+            self.wait_for_verification(log_before.len(), &log_before[..log_before.len().min(256)])
+        {
             self.roll_back(backup.as_deref());
             return Err(SteamPlayError::VerificationFailed(problem));
         }
@@ -184,7 +202,9 @@ impl SteamPlayMode {
         let dropped = self
             .current_mappings()?
             .iter()
-            .filter(|(app, mapping)| mapping.tool == Self::NATIVE_TOOL_NAME && !plan.contains_key(*app))
+            .filter(|(app, mapping)| {
+                mapping.tool == Self::NATIVE_TOOL_NAME && !plan.contains_key(*app)
+            })
             .count();
         if dropped > 0 {
             return Err(SteamPlayError::PlanDropsMacGames(dropped as i64));
@@ -196,7 +216,10 @@ impl SteamPlayMode {
     }
 
     pub(crate) fn has_legacy_mappings(&self) -> Result<bool, SteamPlayError> {
-        Ok(self.current_mappings()?.values().any(|m| m.tool == MappingPlanner::LEGACY_RUNTIME_TOOL))
+        Ok(self
+            .current_mappings()?
+            .values()
+            .any(|m| m.tool == MappingPlanner::LEGACY_RUNTIME_TOOL))
     }
 
     /// After `apply_mappings` moved every mapping off the runtime's pre-rename name, Steam no longer needs that name.
@@ -205,7 +228,9 @@ impl SteamPlayMode {
         if was_migrating {
             self.link_profiles();
         }
-        if !RuntimeInstaller::registers_legacy_name(&self.runtime_tool()) || self.has_legacy_mappings().ok() != Some(false) {
+        if !RuntimeInstaller::registers_legacy_name(&self.runtime_tool())
+            || self.has_legacy_mappings().ok() != Some(false)
+        {
             return;
         }
         let _ = RuntimeInstaller::write_compatibility_tool(&self.runtime_tool(), false);
@@ -217,14 +242,22 @@ impl SteamPlayMode {
     pub(crate) fn link_profiles(&self) {
         for library in self.steam.libraries() {
             let compatdata = library.join("compatdata");
-            let Ok(entries) = std::fs::read_dir(&compatdata) else { continue };
+            let Ok(entries) = std::fs::read_dir(&compatdata) else {
+                continue;
+            };
             for entry in entries.flatten() {
                 let path = compatdata.join(entry.file_name());
-                let environment =
-                    BTreeMap::from([("STEAM_COMPAT_DATA_PATH".to_string(), path.to_string_lossy().into_owned())]);
-                let Ok(context) = CompatContext::new(&environment) else { continue };
+                let environment = BTreeMap::from([(
+                    "STEAM_COMPAT_DATA_PATH".to_string(),
+                    path.to_string_lossy().into_owned(),
+                )]);
+                let Ok(context) = CompatContext::new(&environment) else {
+                    continue;
+                };
                 // Another tool's prefix has no profile of this name: it gets no lock file either.
-                let profile = context.prefix().join(format!("drive_c/users/{}", self.profile_user));
+                let profile = context
+                    .prefix()
+                    .join(format!("drive_c/users/{}", self.profile_user));
                 if !profile.is_dir() {
                     continue;
                 }
@@ -237,12 +270,22 @@ impl SteamPlayMode {
 
     // MARK: Building blocks
 
-    pub fn pending_changes(&self, plan: &BTreeMap<String, ToolMapping>) -> Result<usize, SteamPlayError> {
+    pub fn pending_changes(
+        &self,
+        plan: &BTreeMap<String, ToolMapping>,
+    ) -> Result<usize, SteamPlayError> {
         let block = self.mapping_block()?;
         let current = MappingPlanner::current(&block);
         let claimed = MappingPlanner::claimed_by_other_tools(&block);
-        let keys: BTreeSet<&String> = current.keys().chain(plan.keys()).filter(|k| !claimed.contains(*k)).collect();
-        Ok(keys.into_iter().filter(|k| current.get(*k) != plan.get(*k)).count())
+        let keys: BTreeSet<&String> = current
+            .keys()
+            .chain(plan.keys())
+            .filter(|k| !claimed.contains(*k))
+            .collect();
+        Ok(keys
+            .into_iter()
+            .filter(|k| current.get(*k) != plan.get(*k))
+            .count())
     }
 
     pub fn current_mappings(&self) -> Result<BTreeMap<String, ToolMapping>, SteamPlayError> {
@@ -250,20 +293,33 @@ impl SteamPlayMode {
     }
 
     fn mapping_block(&self) -> Result<Vec<KVNode>, SteamPlayError> {
-        Ok(node_at(&self.read_config()?, &Self::MAPPING_PATH).map(|n| n.children().to_vec()).unwrap_or_default())
+        Ok(node_at(&self.read_config()?, &Self::MAPPING_PATH)
+            .map(|n| n.children().to_vec())
+            .unwrap_or_default())
     }
 
     /// Replaces MacNeutron's entries in `CompatToolMapping` with `plan`: backup, edit, re-parse check, atomic write.
-    pub fn apply_mappings(&self, plan: &BTreeMap<String, ToolMapping>) -> Result<(), SteamPlayError> {
+    pub fn apply_mappings(
+        &self,
+        plan: &BTreeMap<String, ToolMapping>,
+    ) -> Result<(), SteamPlayError> {
         if self.process.is_running() {
             return Err(SteamPlayError::SteamRunning);
         }
         let mut nodes = self.read_config()?;
-        let existing = node_at(&nodes, &Self::MAPPING_PATH).map(|n| n.children().to_vec()).unwrap_or_default();
-        set_block_at(&mut nodes, &Self::MAPPING_PATH, MappingPlanner::merged(&existing, plan));
+        let existing = node_at(&nodes, &Self::MAPPING_PATH)
+            .map(|n| n.children().to_vec())
+            .unwrap_or_default();
+        set_block_at(
+            &mut nodes,
+            &Self::MAPPING_PATH,
+            MappingPlanner::merged(&existing, plan),
+        );
         let text = KeyValues::serialize(&nodes);
         if KeyValues::parse(&text).ok().as_ref() != Some(&nodes) {
-            return Err(SteamPlayError::ConfigUnreadable("the edited file didn't read back identically".into()));
+            return Err(SteamPlayError::ConfigUnreadable(
+                "the edited file didn't read back identically".into(),
+            ));
         }
         self.backup_config()?;
         write(&text, &self.steam.config_vdf())?;
@@ -275,7 +331,8 @@ impl SteamPlayMode {
         if !file.exists() {
             return Ok(Vec::new());
         }
-        let text = std::fs::read_to_string(&file).map_err(|e| SteamPlayError::ConfigUnreadable(e.to_string()))?;
+        let text = std::fs::read_to_string(&file)
+            .map_err(|e| SteamPlayError::ConfigUnreadable(e.to_string()))?;
         KeyValues::parse(&text).map_err(|e| SteamPlayError::ConfigUnreadable(e.to_string()))
     }
 
@@ -309,7 +366,10 @@ impl SteamPlayMode {
     /// launches a thin arm64 tool binary). The runtime install writes that CLI first.
     pub fn install_native_tool(&self) -> Result<(), SteamPlayError> {
         let native = self.native_tool();
-        RuntimeInstaller::install_file(&self.runtime_tool().join("bin/macneutron"), &native.join("bin/macneutron"))?; // before the manifest
+        RuntimeInstaller::install_file(
+            &self.runtime_tool().join("bin/macneutron"),
+            &native.join("bin/macneutron"),
+        )?; // before the manifest
         write(
             &format!(
                 "\"compatibilitytools\"\n{{\n  \"compat_tools\"\n  {{\n    \"{}\"\n    {{\n      \"install_path\" \".\"\n      \"display_name\" \"macOS native\"\n      \"from_oslist\"  \"macos\"\n      \"to_oslist\"    \"linux\"\n    }}\n  }}\n}}\n",
@@ -327,7 +387,10 @@ impl SteamPlayMode {
 
     pub(crate) fn link_tools(&self) -> Result<(), SteamPlayError> {
         std::fs::create_dir_all(self.steam.bundle_compat_tools())?;
-        for (name, target) in [(Self::RUNTIME_FOLDER_NAME, self.runtime_tool()), (Self::NATIVE_TOOL_NAME, self.native_tool())] {
+        for (name, target) in [
+            (Self::RUNTIME_FOLDER_NAME, self.runtime_tool()),
+            (Self::NATIVE_TOOL_NAME, self.native_tool()),
+        ] {
             let link = self.link(name);
             let _ = posix::remove_item(&link);
             std::os::unix::fs::symlink(&target, &link)?;
@@ -360,7 +423,11 @@ impl SteamPlayMode {
             if let Ok(data) = std::fs::read(self.steam.compat_log()) {
                 // Steam appends each session; a file that no longer begins as it did (the first line has a
                 // timestamp) was started over, so all of it is the new session.
-                let session = if data.len() >= size && data.starts_with(head) { &data[size..] } else { &data[..] };
+                let session = if data.len() >= size && data.starts_with(head) {
+                    &data[size..]
+                } else {
+                    &data[..]
+                };
                 if !session.is_empty() {
                     match Self::verify(&String::from_utf8_lossy(session)) {
                         None => return None,
@@ -381,9 +448,12 @@ impl SteamPlayMode {
             return Some("Steam started as a Mac client and ignored MacNeutron".into());
         }
         // Either name: a Steam session started before the rename registered only the old one.
-        let runtime = [MappingPlanner::RUNTIME_TOOL, MappingPlanner::LEGACY_RUNTIME_TOOL]
-            .iter()
-            .any(|tool| log.contains(&format!("Registering tool {tool},")));
+        let runtime = [
+            MappingPlanner::RUNTIME_TOOL,
+            MappingPlanner::LEGACY_RUNTIME_TOOL,
+        ]
+        .iter()
+        .any(|tool| log.contains(&format!("Registering tool {tool},")));
         if !runtime || !log.contains(&format!("Registering tool {},", Self::NATIVE_TOOL_NAME)) {
             return Some("Steam didn't find MacNeutron's tools".into());
         }
@@ -395,16 +465,24 @@ impl SteamPlayMode {
 
     /// The text from the last "Client version:" line on: the current Steam session.
     pub(crate) fn last_session(log: &str) -> &str {
-        log.rfind("Client version:").map_or(log, |start| &log[start..])
+        log.rfind("Client version:")
+            .map_or(log, |start| &log[start..])
     }
 }
 
 /// `Date()` as Swift's `.iso8601` year/month/day/time with milliseconds (UTC, no zone), colons made dashes:
 /// `2026-11-06T04-57-24.855`.
 fn backup_stamp() -> String {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
     let seconds = iso8601_from_unix(now.as_secs() as i64);
-    format!("{}.{:03}", seconds.trim_end_matches('Z'), now.subsec_millis()).replace(':', "-")
+    format!(
+        "{}.{:03}",
+        seconds.trim_end_matches('Z'),
+        now.subsec_millis()
+    )
+    .replace(':', "-")
 }
 
 /// Swift's `write(atomically: true)`, parents created.
@@ -415,13 +493,21 @@ fn write(text: &str, to: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{make_fake_steam, write, FakeSteam, MAC_MODE_SESSION, OK_SESSION, STEAM_CONFIG_FIXTURE};
+    use crate::test_support::{
+        make_fake_steam, write, FakeSteam, MAC_MODE_SESSION, OK_SESSION, STEAM_CONFIG_FIXTURE,
+    };
 
     const BROKEN_CONFIG: &str = "\"InstallConfigStore\"\n{\n";
 
     fn make_mode(session: &str, config: &str, running: bool) -> (SteamPlayMode, Arc<FakeSteam>) {
         let (steam, root) = make_fake_steam(config);
-        let fake = Arc::new(FakeSteam::new(steam.clone(), running, session, Some(root.join("steam-play-enabled")), false));
+        let fake = Arc::new(FakeSteam::new(
+            steam.clone(),
+            running,
+            session,
+            Some(root.join("steam-play-enabled")),
+            false,
+        ));
         let mut mode = SteamPlayMode::new(steam, &root, fake.clone());
         mode.verify_timeout = Duration::from_secs(2);
         (mode, fake)
@@ -434,7 +520,10 @@ mod tests {
     fn sample_plan() -> BTreeMap<String, ToolMapping> {
         BTreeMap::from([
             ("0".to_string(), ToolMapping::new("macneutron", 75)),
-            ("1062090".to_string(), ToolMapping::new("macneutron-native", 250)),
+            (
+                "1062090".to_string(),
+                ToolMapping::new("macneutron-native", 250),
+            ),
             ("2977660".to_string(), ToolMapping::new("macneutron", 250)),
         ])
     }
@@ -452,7 +541,10 @@ mod tests {
         assert_eq!(mode.current_mappings().unwrap(), sample_plan());
         assert_eq!(fake.launches_with_dev_config(), [true]);
         assert_eq!(mode.status(&sample_plan()), SteamPlayStatus::On);
-        assert_eq!(read(&mode.steam.steam_dev_config()), "@sSteamCmdForcePlatformType linux\n");
+        assert_eq!(
+            read(&mode.steam.steam_dev_config()),
+            "@sSteamCmdForcePlatformType linux\n"
+        );
     }
 
     #[test]
@@ -461,7 +553,9 @@ mod tests {
         let original = read(&mode.steam.config_vdf());
         assert_eq!(
             mode.enable(&sample_plan()),
-            Err(SteamPlayError::VerificationFailed("Steam started as a Mac client and ignored MacNeutron".into()))
+            Err(SteamPlayError::VerificationFailed(
+                "Steam started as a Mac client and ignored MacNeutron".into()
+            ))
         );
         assert!(!mode.steam.steam_dev_config().exists());
         assert!(!mode.link("macneutron").exists());
@@ -473,7 +567,10 @@ mod tests {
     #[test]
     fn unreadable_config_changes_nothing() {
         let (mode, fake) = make_mode(OK_SESSION, BROKEN_CONFIG, false);
-        assert!(matches!(mode.enable(&sample_plan()), Err(SteamPlayError::ConfigUnreadable(_))));
+        assert!(matches!(
+            mode.enable(&sample_plan()),
+            Err(SteamPlayError::ConfigUnreadable(_))
+        ));
         assert!(!mode.steam.steam_dev_config().exists());
         assert!(!mode.link("macneutron").exists());
         assert!(fake.launches_with_dev_config().is_empty());
@@ -482,7 +579,10 @@ mod tests {
     #[test]
     fn mappings_are_never_written_while_steam_runs() {
         let (mode, _) = make_mode(OK_SESSION, STEAM_CONFIG_FIXTURE, true);
-        assert_eq!(mode.apply_mappings(&sample_plan()), Err(SteamPlayError::SteamRunning));
+        assert_eq!(
+            mode.apply_mappings(&sample_plan()),
+            Err(SteamPlayError::SteamRunning)
+        );
     }
 
     #[test]
@@ -490,7 +590,10 @@ mod tests {
         let (mode, _) = ok_mode();
         let original = std::fs::read(mode.steam.config_vdf()).unwrap();
         mode.apply_mappings(&sample_plan()).unwrap();
-        let backups: Vec<PathBuf> = std::fs::read_dir(&mode.backups).unwrap().map(|e| e.unwrap().path()).collect();
+        let backups: Vec<PathBuf> = std::fs::read_dir(&mode.backups)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
         assert_eq!(backups.len(), 1);
         assert_eq!(std::fs::read(&backups[0]).unwrap(), original);
         assert!(read(&mode.steam.config_vdf()).contains("\"proton_9\""));
@@ -557,7 +660,10 @@ mod tests {
     fn last_session_ignores_earlier_runs() {
         let mac_then_ok = format!("{MAC_MODE_SESSION}{OK_SESSION}");
         let ok_then_mac = format!("{OK_SESSION}{MAC_MODE_SESSION}");
-        assert_eq!(SteamPlayMode::verify(SteamPlayMode::last_session(&mac_then_ok)), None);
+        assert_eq!(
+            SteamPlayMode::verify(SteamPlayMode::last_session(&mac_then_ok)),
+            None
+        );
         assert!(SteamPlayMode::verify(SteamPlayMode::last_session(&ok_then_mac)).is_some());
     }
 
@@ -569,7 +675,10 @@ mod tests {
         fake.quit(Duration::from_secs(1)).unwrap();
         let plan = BTreeMap::from([("0".to_string(), ToolMapping::new("macneutron", 75))]);
         assert_eq!(mode.sync(&plan), Err(SteamPlayError::PlanDropsMacGames(1)));
-        assert_eq!(mode.current_mappings().unwrap()["1062090"].tool, "macneutron-native");
+        assert_eq!(
+            mode.current_mappings().unwrap()["1062090"].tool,
+            "macneutron-native"
+        );
     }
 
     #[test]
@@ -612,7 +721,10 @@ mod tests {
     #[test]
     fn unreadable_config_leaves_steam_running() {
         let (mode, fake) = make_mode(OK_SESSION, BROKEN_CONFIG, true);
-        assert!(matches!(mode.enable(&sample_plan()), Err(SteamPlayError::ConfigUnreadable(_))));
+        assert!(matches!(
+            mode.enable(&sample_plan()),
+            Err(SteamPlayError::ConfigUnreadable(_))
+        ));
         assert!(fake.is_running());
         assert!(fake.launches_with_dev_config().is_empty());
     }
@@ -648,7 +760,8 @@ mod tests {
     #[test]
     fn verification_handles_a_started_over_log_that_outgrew_the_old_one() {
         // Steam appends every session to one log; a log started over can grow past the old size before the first poll.
-        let mode = mode_replacing_log(&"[2026-09-26 09:00:00] Client version: 1788652215\n".repeat(2));
+        let mode =
+            mode_replacing_log(&"[2026-09-26 09:00:00] Client version: 1788652215\n".repeat(2));
         mode.enable(&sample_plan()).unwrap();
         assert!(mode.is_wanted());
     }
@@ -659,7 +772,9 @@ mod tests {
         mode.enable(&sample_plan()).unwrap();
         write(BROKEN_CONFIG, &mode.steam.config_vdf(), false);
         match mode.status(&sample_plan()) {
-            SteamPlayStatus::Problem(message) => assert!(message.contains("couldn't be read"), "{message}"),
+            SteamPlayStatus::Problem(message) => {
+                assert!(message.contains("couldn't be read"), "{message}")
+            }
             other => panic!("expected .problem, got {other:?}"),
         }
     }
@@ -674,8 +789,14 @@ mod tests {
         let manifest = read(&native.join("toolmanifest.vdf"));
         assert!(manifest.contains("\"commandline\" \"/bin/macneutron passthrough %verb%\""));
         let cli = native.join("bin/macneutron");
-        assert_eq!(std::fs::read(&cli).unwrap(), std::fs::read(mode.runtime_tool().join("bin/macneutron")).unwrap());
-        assert_ne!(std::fs::metadata(&cli).unwrap().permissions().mode() & 0o111, 0);
+        assert_eq!(
+            std::fs::read(&cli).unwrap(),
+            std::fs::read(mode.runtime_tool().join("bin/macneutron")).unwrap()
+        );
+        assert_ne!(
+            std::fs::metadata(&cli).unwrap().permissions().mode() & 0o111,
+            0
+        );
     }
 
     #[test]
@@ -691,7 +812,12 @@ mod tests {
     fn verify_accepts_either_runtime_name() {
         // A Steam session started before the update registered only the old name.
         assert_eq!(SteamPlayMode::verify(OK_SESSION), None);
-        assert_eq!(SteamPlayMode::verify(&OK_SESSION.replace("tool macneutron,", "tool macneutron-proton,")), None);
+        assert_eq!(
+            SteamPlayMode::verify(
+                &OK_SESSION.replace("tool macneutron,", "tool macneutron-proton,")
+            ),
+            None
+        );
     }
 
     #[test]
@@ -712,7 +838,11 @@ mod tests {
     fn renamed_plan(plan: &BTreeMap<String, ToolMapping>) -> BTreeMap<String, ToolMapping> {
         plan.iter()
             .map(|(app, m)| {
-                let tool = if m.tool == "macneutron" { "macneutron-proton" } else { &m.tool };
+                let tool = if m.tool == "macneutron" {
+                    "macneutron-proton"
+                } else {
+                    &m.tool
+                };
                 (app.clone(), ToolMapping::new(tool, m.priority))
             })
             .collect()
@@ -720,7 +850,10 @@ mod tests {
 
     /// `compatdata/<id>/pfx/drive_c/users` in the fake Steam's own library, with the Wine profile `u` in it.
     fn make_prefix_users(mode: &SteamPlayMode, id: &str) -> PathBuf {
-        let users = mode.steam.root.join(format!("steamapps/compatdata/{id}/pfx/drive_c/users"));
+        let users = mode
+            .steam
+            .root
+            .join(format!("steamapps/compatdata/{id}/pfx/drive_c/users"));
         for folder in ["AppData/Local", "AppData/Roaming", "Documents"] {
             // as wineboot makes them
             std::fs::create_dir_all(users.join("u").join(folder)).unwrap();
@@ -742,7 +875,10 @@ mod tests {
         let users = make_prefix_users(&mode, "10");
         fake.quit(Duration::from_secs(1)).unwrap();
         assert_eq!(mode.sync(&renamed_plan(&sample_plan())), Ok(true));
-        assert_eq!(std::fs::read_link(users.join("steamuser")).unwrap(), PathBuf::from("u"));
+        assert_eq!(
+            std::fs::read_link(users.join("steamuser")).unwrap(),
+            PathBuf::from("u")
+        );
     }
 
     #[test]
@@ -750,10 +886,16 @@ mod tests {
         let (mode, fake) = mode_for_user_u();
         mode.enable(&sample_plan()).unwrap();
         let users = make_prefix_users(&mode, "11");
-        write("cloud", &users.join("steamuser/Application Data/G/x"), false);
+        write(
+            "cloud",
+            &users.join("steamuser/Application Data/G/x"),
+            false,
+        );
         fake.quit(Duration::from_secs(1)).unwrap();
         assert_eq!(mode.sync(&renamed_plan(&sample_plan())), Ok(true));
-        assert!(std::fs::symlink_metadata(users.join("steamuser")).unwrap().is_dir());
+        assert!(std::fs::symlink_metadata(users.join("steamuser"))
+            .unwrap()
+            .is_dir());
     }
 
     #[test]

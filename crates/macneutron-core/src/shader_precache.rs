@@ -24,7 +24,11 @@ impl ShaderPrecache {
     pub fn new(context: &CompatContext, layout: &ToolLayout, os_build: &str) -> Self {
         ShaderPrecache {
             folder: Self::folder(context),
-            builds: format!("{} {}", layout.dxmt_translator().as_deref().unwrap_or("none"), os_build),
+            builds: format!(
+                "{} {}",
+                layout.dxmt_translator().as_deref().unwrap_or("none"),
+                os_build
+            ),
         }
     }
 
@@ -40,7 +44,11 @@ impl ShaderPrecache {
 
     /// Recording and replay are DXMT's; `MACNEUTRON_PRECACHE=0` turns both off.
     pub fn enabled(backend: GraphicsBackend, environment: &BTreeMap<String, String>) -> bool {
-        backend == GraphicsBackend::Dxmt && environment.get("MACNEUTRON_PRECACHE").map(|v| v != "0").unwrap_or(true)
+        backend == GraphicsBackend::Dxmt
+            && environment
+                .get("MACNEUTRON_PRECACHE")
+                .map(|v| v != "0")
+                .unwrap_or(true)
     }
 
     pub fn stamp_file(&self) -> PathBuf {
@@ -48,7 +56,9 @@ impl ShaderPrecache {
     }
 
     pub fn stamp(&self) -> Option<String> {
-        std::fs::read_to_string(self.stamp_file()).ok().map(|s| s.trim().to_string())
+        std::fs::read_to_string(self.stamp_file())
+            .ok()
+            .map(|s| s.trim().to_string())
     }
 
     pub fn recordings(&self) -> Vec<PathBuf> {
@@ -107,13 +117,21 @@ impl ShaderPrecache {
         progress: &(dyn Fn(&str) + Sync),
         poll_interval: Duration,
     ) -> Vec<String> {
-        self.each(environment, stopped, progress, poll_interval, |recording, env, output| {
-            let arguments = vec![
-                layout.dxmt_replay().to_string_lossy().into_owned(),
-                format!("Z:{}", recording.to_string_lossy()),
-            ];
-            runner.run(&layout.wine(), &arguments, env, Some(output)).unwrap_or(-1)
-        })
+        self.each(
+            environment,
+            stopped,
+            progress,
+            poll_interval,
+            |recording, env, output| {
+                let arguments = vec![
+                    layout.dxmt_replay().to_string_lossy().into_owned(),
+                    format!("Z:{}", recording.to_string_lossy()),
+                ];
+                runner
+                    .run(&layout.wine(), &arguments, env, Some(output))
+                    .unwrap_or(-1)
+            },
+        )
     }
 
     /// The same natively (Direct3D forwarding: native DXMT in the VM host): the native `tool` on each recording, into the
@@ -130,11 +148,22 @@ impl ShaderPrecache {
         poll_interval: Duration,
     ) -> Vec<String> {
         let mut env = environment.clone();
-        env.insert("DXMT_SHADER_CACHE_PATH".into(), format!("{}/", cache.to_string_lossy()));
-        self.each(&env, stopped, progress, poll_interval, |recording, env, output| {
-            let arguments = vec![recording.to_string_lossy().into_owned()];
-            runner.run(tool, &arguments, env, Some(output)).unwrap_or(-1)
-        })
+        env.insert(
+            "DXMT_SHADER_CACHE_PATH".into(),
+            format!("{}/", cache.to_string_lossy()),
+        );
+        self.each(
+            &env,
+            stopped,
+            progress,
+            poll_interval,
+            |recording, env, output| {
+                let arguments = vec![recording.to_string_lossy().into_owned()];
+                runner
+                    .run(tool, &arguments, env, Some(output))
+                    .unwrap_or(-1)
+            },
+        )
     }
 
     fn each(
@@ -161,7 +190,8 @@ impl ShaderPrecache {
                     while !done.load(Ordering::Acquire) {
                         std::thread::sleep(poll_interval);
                         // ponytail: rereads the whole output each poll; it stays a few hundred bytes (one line per 10%).
-                        let Some((n, total)) = Self::last_progress(&output).filter(|&(_, t)| t > 0) else {
+                        let Some((n, total)) = Self::last_progress(&output).filter(|&(_, t)| t > 0)
+                        else {
                             continue;
                         };
                         let reached = n * 4 / total;
@@ -177,8 +207,14 @@ impl ShaderPrecache {
             });
             let text = std::fs::read_to_string(&output).unwrap_or_default();
             let result = text.lines().rev().find(|l| l.starts_with("replay: "));
-            let name = recording.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            lines.push(format!("precache: {name} exit={status} {}", result.unwrap_or("no result")));
+            let name = recording
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            lines.push(format!(
+                "precache: {name} exit={status} {}",
+                result.unwrap_or("no result")
+            ));
         }
         lines
     }
@@ -186,7 +222,10 @@ impl ShaderPrecache {
     /// The last `replay progress <n>/<total>` line dxmt-replay.exe wrote.
     fn last_progress(output: &Path) -> Option<(usize, usize)> {
         let text = std::fs::read_to_string(output).ok()?;
-        let line = text.lines().rev().find(|l| l.starts_with("replay progress "))?;
+        let line = text
+            .lines()
+            .rev()
+            .find(|l| l.starts_with("replay progress "))?;
         let (n, total) = line["replay progress ".len()..].split_once('/')?;
         if total.contains('/') {
             return None;
@@ -200,9 +239,21 @@ impl ShaderPrecache {
         let mut size = 0usize;
         let mut buffer = vec![0u8; 1];
         unsafe {
-            libc::sysctlbyname(name.as_ptr(), std::ptr::null_mut(), &mut size, std::ptr::null_mut(), 0);
+            libc::sysctlbyname(
+                name.as_ptr(),
+                std::ptr::null_mut(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            );
             buffer.resize(size.max(1), 0);
-            libc::sysctlbyname(name.as_ptr(), buffer.as_mut_ptr().cast(), &mut size, std::ptr::null_mut(), 0);
+            libc::sysctlbyname(
+                name.as_ptr(),
+                buffer.as_mut_ptr().cast(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            );
         }
         let end = buffer.iter().position(|&b| b == 0).unwrap_or(buffer.len());
         String::from_utf8_lossy(&buffer[..end]).into_owned()
@@ -212,7 +263,9 @@ impl ShaderPrecache {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{make_temp_dir, make_tool_layout, steam_environment, write, FakeRunner};
+    use crate::test_support::{
+        make_temp_dir, make_tool_layout, steam_environment, write, FakeRunner,
+    };
     use std::io::Write as _;
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
@@ -249,7 +302,10 @@ mod tests {
         }
 
         fn ran_the_game(&self) -> Option<Call> {
-            self.runner.calls().into_iter().find(|c| c.arguments == ["/g/Game.exe"])
+            self.runner
+                .calls()
+                .into_iter()
+                .find(|c| c.arguments == ["/g/Game.exe"])
         }
 
         fn record(&self, name: &str) {
@@ -262,14 +318,23 @@ mod tests {
     }
 
     fn is_replay(call: &Call) -> bool {
-        call.arguments.first().is_some_and(|a| a.ends_with("dxmt-replay.exe"))
+        call.arguments
+            .first()
+            .is_some_and(|a| a.ends_with("dxmt-replay.exe"))
     }
 
     /// A launcher on the fake wine.app (DXMT `fork123`, translator `tr123`, and its replayer). The fake dxmt-replay.exe
     /// writes a result line to its output and returns `replay_status`, after `on_replay` with the launcher.
-    fn make_precache_fixture_with(replay_status: i32, on_replay: Option<fn(&Launcher, &Call)>) -> PrecacheFixture {
+    fn make_precache_fixture_with(
+        replay_status: i32,
+        on_replay: Option<fn(&Launcher, &Call)>,
+    ) -> PrecacheFixture {
         let layout = make_tool_layout();
-        write("fork123\n", &layout.wine_app().join("Contents/Resources/DXMT/version"), false);
+        write(
+            "fork123\n",
+            &layout.wine_app().join("Contents/Resources/DXMT/version"),
+            false,
+        );
         write("tr123\n", &layout.dxmt_translator_file(), false);
         let this: Arc<OnceLock<Weak<Launcher>>> = Arc::default();
         let me = this.clone();
@@ -285,7 +350,9 @@ mod tests {
                         output,
                         "replay progress 2/2\r\nreplay: 2 pipelines (1 graphics, 1 compute), 2 created, 0 failed, 0 bad records, 5 ms\r\n",
                     );
-                    if let (Some(on_replay), Some(launcher)) = (on_replay, me.get().and_then(Weak::upgrade)) {
+                    if let (Some(on_replay), Some(launcher)) =
+                        (on_replay, me.get().and_then(Weak::upgrade))
+                    {
                         on_replay(&launcher, call);
                     }
                     return replay_status;
@@ -326,8 +393,14 @@ mod tests {
         let f = make_precache_fixture();
         f.launch(&GAME, &f.env);
         let run = f.ran_the_game().unwrap();
-        assert_eq!(run.environment["DXMT_PIPELINE_RECORD"], f.folder.to_string_lossy());
-        assert!(f.folder.to_string_lossy().ends_with("compatdata/42/dxmt-pipelines"));
+        assert_eq!(
+            run.environment["DXMT_PIPELINE_RECORD"],
+            f.folder.to_string_lossy()
+        );
+        assert!(f
+            .folder
+            .to_string_lossy()
+            .ends_with("compatdata/42/dxmt-pipelines"));
     }
 
     #[test]
@@ -363,7 +436,14 @@ mod tests {
         let f = make_precache_fixture();
         f.record("Game.exe.pipelines");
         f.stamped(&format!("{}\n", f.builds));
-        write("fork456\n", &f.launcher.layout.wine_app().join("Contents/Resources/DXMT/version"), false);
+        write(
+            "fork456\n",
+            &f.launcher
+                .layout
+                .wine_app()
+                .join("Contents/Resources/DXMT/version"),
+            false,
+        );
         f.launch(&GAME, &f.env);
         assert!(f.replays().is_empty());
     }
@@ -376,7 +456,10 @@ mod tests {
         write("tr456\n", &f.launcher.layout.dxmt_translator_file(), false);
         f.launch(&GAME, &f.env);
         assert_eq!(f.replays().len(), 1);
-        assert_eq!(f.stamp(), Some(format!("tr456 {}\n", ShaderPrecache::macos_build())));
+        assert_eq!(
+            f.stamp(),
+            Some(format!("tr456 {}\n", ShaderPrecache::macos_build()))
+        );
     }
 
     // A stamp from before the key (`<dxmt commit>+<series> <macOS build>`) mismatches once, then the new stamp holds.
@@ -397,12 +480,20 @@ mod tests {
     #[test]
     fn changed_builds_replay_every_recording_before_the_game() {
         let f = make_precache_fixture();
-        let (a, b) = (f.folder.join("A.exe.pipelines"), f.folder.join("B.exe.pipelines"));
+        let (a, b) = (
+            f.folder.join("A.exe.pipelines"),
+            f.folder.join("B.exe.pipelines"),
+        );
         f.record("A.exe.pipelines");
         f.record("B.exe.pipelines");
         f.stamped("old 1A2\n");
         assert_eq!(f.launch(&GAME, &f.env), 0);
-        let replayer = f.launcher.layout.dxmt_replay().to_string_lossy().into_owned();
+        let replayer = f
+            .launcher
+            .layout
+            .dxmt_replay()
+            .to_string_lossy()
+            .into_owned();
         let replayed: Vec<Vec<String>> = f.replays().into_iter().map(|c| c.arguments).collect();
         assert_eq!(
             replayed,
@@ -411,14 +502,23 @@ mod tests {
                 vec![replayer, format!("Z:{}", b.to_string_lossy())],
             ]
         );
-        assert!(f.replays().iter().all(|c| !c.environment.contains_key("DXMT_PIPELINE_RECORD")));
+        assert!(f
+            .replays()
+            .iter()
+            .all(|c| !c.environment.contains_key("DXMT_PIPELINE_RECORD")));
         let calls = f.runner.calls();
         let last_replay = calls.iter().rposition(is_replay).unwrap();
-        let game_run = calls.iter().position(|c| c.arguments == ["/g/Game.exe"]).unwrap();
+        let game_run = calls
+            .iter()
+            .position(|c| c.arguments == ["/g/Game.exe"])
+            .unwrap();
         assert!(last_replay < game_run);
         assert_eq!(f.stamp(), Some(format!("{}\n", f.builds)));
         assert!(f.notifier.posted().is_empty()); // the toast, not notifications
-        assert_eq!(f.notifier.toasts().last().map(String::as_str), Some("Preparing the game's shaders"));
+        assert_eq!(
+            f.notifier.toasts().last().map(String::as_str),
+            Some("Preparing the game's shaders")
+        );
         assert_eq!(f.notifier.toasts_closed(), f.notifier.toasts().len());
         assert!(f.launcher_log().contains(
             "precache: A.exe.pipelines exit=0 replay: 2 pipelines (1 graphics, 1 compute), 2 created, 0 failed, 0 bad records, 5 ms"
@@ -433,7 +533,9 @@ mod tests {
         assert_eq!(f.launch(&GAME, &f.env), 0);
         assert!(f.ran_the_game().is_some());
         assert_eq!(f.stamp(), Some(format!("{}\n", f.builds)));
-        assert!(f.launcher_log().contains("precache: Game.exe.pipelines exit=1 "));
+        assert!(f
+            .launcher_log()
+            .contains("precache: Game.exe.pipelines exit=1 "));
     }
 
     #[test]
@@ -455,14 +557,23 @@ mod tests {
         env.insert("MACNEUTRON_PRECACHE".into(), "0".into());
         f.launch(&GAME, &env);
         assert!(f.replays().is_empty());
-        assert_eq!(f.ran_the_game().unwrap().environment.get("DXMT_PIPELINE_RECORD"), None);
+        assert_eq!(
+            f.ran_the_game()
+                .unwrap()
+                .environment
+                .get("DXMT_PIPELINE_RECORD"),
+            None
+        );
         assert_eq!(f.stamp().as_deref(), Some("old 1A2\n"));
     }
 
     #[test]
     fn stopping_during_the_replay_starts_no_game() {
         // Steam's Stop (SIGTERM) arrives while the first recording replays.
-        let f = make_precache_fixture_with(0, Some(|launcher, call| launcher.terminate(&call.environment)));
+        let f = make_precache_fixture_with(
+            0,
+            Some(|launcher, call| launcher.terminate(&call.environment)),
+        );
         f.record("A.exe.pipelines");
         f.record("B.exe.pipelines");
         f.stamped("old 1A2\n");
@@ -485,7 +596,9 @@ mod tests {
         let seen = messages.clone();
         let runner = FakeRunner::new(move |call| {
             let Some(output) = &call.output else { return 1 };
-            let Ok(mut file) = std::fs::File::create(output) else { return 1 };
+            let Ok(mut file) = std::fs::File::create(output) else {
+                return 1;
+            };
             let texts = [
                 "replay progress 5/20\r\n",
                 "replay progress 10/20\r\n",
@@ -509,7 +622,10 @@ mod tests {
             &|m| messages.lock().unwrap().push(m.to_string()),
             Duration::from_millis(50),
         );
-        assert_eq!(*messages.lock().unwrap(), ["25% (5 of 20)", "50% (10 of 20)", "75% (15 of 20)"]);
+        assert_eq!(
+            *messages.lock().unwrap(),
+            ["25% (5 of 20)", "50% (10 of 20)", "75% (15 of 20)"]
+        );
         assert_eq!(
             lines,
             ["precache: Game.exe.pipelines exit=0 replay: 20 pipelines (20 graphics, 0 compute), 20 created, 0 failed, 0 bad records, 9 ms"]

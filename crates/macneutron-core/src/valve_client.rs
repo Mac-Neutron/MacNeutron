@@ -7,15 +7,18 @@ use std::sync::Arc;
 
 use crate::key_values::{KVNode, KeyValues};
 use crate::pe_image;
-use crate::process_runner::ProcessRunner;
 use crate::posix;
+use crate::process_runner::ProcessRunner;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ValveClientError {
     /// The manifest lacks a field, or a field fails its check (named).
     BadManifest(String),
     Http(u16),
-    SizeMismatch { expected: i64, got: i64 },
+    SizeMismatch {
+        expected: i64,
+        got: i64,
+    },
     ChecksumMismatch,
     /// `unzip`'s exit status (11: a file the package should hold is missing).
     ExtractFailed(i32),
@@ -65,13 +68,17 @@ pub struct ValveManifest {
 impl ValveManifest {
     /// A KeyValues root block (whatever its key) holding `version` and one block per package.
     pub fn parse(text: &str) -> Result<ValveManifest, ValveClientError> {
-        let nodes = KeyValues::parse(text).map_err(|_| ValveClientError::BadManifest("root".into()))?;
+        let nodes =
+            KeyValues::parse(text).map_err(|_| ValveClientError::BadManifest("root".into()))?;
         let root = nodes
             .iter()
             .find(|n| !n.children().is_empty())
             .ok_or_else(|| ValveClientError::BadManifest("root".into()))?;
         let string = |key: &str, nodes: &[KVNode]| -> Option<String> {
-            nodes.iter().find(|n| n.key == key).and_then(|n| n.string_value())
+            nodes
+                .iter()
+                .find(|n| n.key == key)
+                .and_then(|n| n.string_value())
         };
         let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
         let version = string("version", root.children())
@@ -93,9 +100,9 @@ impl ValveManifest {
                     .map(|b| b.is_ascii_alphanumeric())
                     .unwrap_or(false)
                     && !f.contains("..")
-                    && bytes
-                        .iter()
-                        .all(|b| b.is_ascii_alphanumeric() || *b == b'.' || *b == b'_' || *b == b'-')
+                    && bytes.iter().all(|b| {
+                        b.is_ascii_alphanumeric() || *b == b'.' || *b == b'_' || *b == b'-'
+                    })
             })
             .ok_or_else(|| ValveClientError::BadManifest("file".into()))?;
         let size = string("size", package)
@@ -103,9 +110,18 @@ impl ValveManifest {
             .filter(|size| *size > 0)
             .ok_or_else(|| ValveClientError::BadManifest("size".into()))?;
         let sha2 = string("sha2", package)
-            .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+            .filter(|s| {
+                s.len() == 64
+                    && s.bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            })
             .ok_or_else(|| ValveClientError::BadManifest("sha2".into()))?;
-        Ok(ValveManifest { version, file, size, sha2 })
+        Ok(ValveManifest {
+            version,
+            file,
+            size,
+            sha2,
+        })
     }
 }
 
@@ -161,7 +177,8 @@ impl ValveClient {
         "https://steamcdn-a.akamaihd.net/client",
         "https://media.steampowered.com/client",
     ];
-    pub const MANIFEST_URL: &'static str = "https://client-update.steamstatic.com/steam_client_win64";
+    pub const MANIFEST_URL: &'static str =
+        "https://client-update.steamstatic.com/steam_client_win64";
     pub const PACKAGE_BASE: &'static str = "https://client-update.steamstatic.com/";
 
     /// Proton's legacycompat set (parity spec A1): the zip member and its PE machine. Installed flat, under Valve's
@@ -176,7 +193,11 @@ impl ValveClient {
     ];
 
     pub fn new(cache: PathBuf, fetch: Fetch, runner: Arc<dyn ProcessRunner>) -> Self {
-        ValveClient { cache, fetch, runner }
+        ValveClient {
+            cache,
+            fetch,
+            runner,
+        }
     }
 
     /// The highest all-digit version folder holding `steamclient64.dll`; `.staging-*` folders never count.
@@ -190,7 +211,10 @@ impl ValveClient {
         names.sort_by(|a, b| (b.len(), b).cmp(&(a.len(), a)));
         names.into_iter().find_map(|name| {
             let folder = cache.join(&name);
-            let install = ValveInstall { version: name, folder };
+            let install = ValveInstall {
+                version: name,
+                folder,
+            };
             install.steam_client64().exists().then_some(install)
         })
     }
@@ -204,7 +228,10 @@ impl ValveClient {
         self.cache.join(name)
     }
 
-    fn fetch_with_fallback(&self, relative_path: &str) -> Result<(PathBuf, String), ValveClientError> {
+    fn fetch_with_fallback(
+        &self,
+        relative_path: &str,
+    ) -> Result<(PathBuf, String), ValveClientError> {
         let mut last_error = None;
         for host in Self::CDN_HOSTS {
             let url = format!("{host}/{relative_path}");
@@ -228,8 +255,13 @@ impl ValveClient {
         result
     }
 
-    fn install_from(&self, manifest_file: &Path, force: bool) -> Result<ValveUpdateOutcome, ValveClientError> {
-        let text = std::fs::read_to_string(manifest_file).map_err(|_| ValveClientError::BadManifest("root".into()))?;
+    fn install_from(
+        &self,
+        manifest_file: &Path,
+        force: bool,
+    ) -> Result<ValveUpdateOutcome, ValveClientError> {
+        let text = std::fs::read_to_string(manifest_file)
+            .map_err(|_| ValveClientError::BadManifest("root".into()))?;
         let manifest = ValveManifest::parse(&text)?;
         if !force {
             if let Some(current) = Self::installed(&self.cache) {
@@ -254,15 +286,24 @@ impl ValveClient {
         let _ = std::fs::create_dir_all(&self.cache);
         let staging = self.cache.join(format!(".staging-{}", unique())); // no trailing "/", for rename(2)
         let outcome = (|| {
-            std::fs::create_dir_all(&staging)
-                .map_err(|_| ValveClientError::ExtractFailed(-1))?;
-            let mut arguments = vec!["-q".to_string(), "-o".to_string(), "-j".to_string(), path_string(zip)];
+            std::fs::create_dir_all(&staging).map_err(|_| ValveClientError::ExtractFailed(-1))?;
+            let mut arguments = vec![
+                "-q".to_string(),
+                "-o".to_string(),
+                "-j".to_string(),
+                path_string(zip),
+            ];
             arguments.extend(Self::FILES.iter().map(|(member, _)| member.to_string()));
             arguments.push("-d".to_string());
             arguments.push(path_string(&staging));
             let status = self
                 .runner
-                .run(Path::new("/usr/bin/unzip"), &arguments, &Default::default(), Some(Path::new("/dev/null")))
+                .run(
+                    Path::new("/usr/bin/unzip"),
+                    &arguments,
+                    &Default::default(),
+                    Some(Path::new("/dev/null")),
+                )
                 .map_err(|_| ValveClientError::ExtractFailed(-1))?;
             if status != 0 {
                 return Err(ValveClientError::ExtractFailed(status));
@@ -280,7 +321,11 @@ impl ValveClient {
                     return Err(ValveClientError::Unsigned(name));
                 }
             }
-            let source = format!("url {url}\nsha2 {}\ndate {}\n", manifest.sha2, iso8601_now());
+            let source = format!(
+                "url {url}\nsha2 {}\ndate {}\n",
+                manifest.sha2,
+                iso8601_now()
+            );
             std::fs::write(staging.join("source.txt"), source)
                 .map_err(|_| ValveClientError::ExtractFailed(-1))?;
             let to = self.cache.join(&manifest.version);
@@ -304,7 +349,9 @@ impl ValveClient {
         if outcome.is_ok() {
             if let Ok(entries) = std::fs::read_dir(&self.cache) {
                 for entry in entries.flatten() {
-                    let Some(name) = entry.file_name().to_str().map(str::to_string) else { continue };
+                    let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+                        continue;
+                    };
                     if name != manifest.version && name != "checked" {
                         let path = self.cache.join(&name);
                         let _ = if path.is_dir() {
@@ -323,7 +370,10 @@ impl ValveClient {
     /// retried at the next app start; a failure in Valve's files themselves isn't (the app starts at every login, and
     /// each retry would fetch the 64 MB package again only to fail the same way) until the next app version, which
     /// may fix it, or Settings' Download again.
-    pub fn update_if_needed(&self, app_version: &str) -> Result<Option<ValveUpdateOutcome>, ValveClientError> {
+    pub fn update_if_needed(
+        &self,
+        app_version: &str,
+    ) -> Result<Option<ValveUpdateOutcome>, ValveClientError> {
         if self.removed_by_user() {
             return Ok(None);
         }
@@ -363,7 +413,10 @@ impl ValveClient {
     fn verify(zip: &Path, size: i64, sha2: &str) -> Result<(), ValveClientError> {
         let actual = std::fs::metadata(zip).map(|m| m.len() as i64).unwrap_or(-1);
         if actual != size {
-            return Err(ValveClientError::SizeMismatch { expected: size, got: actual });
+            return Err(ValveClientError::SizeMismatch {
+                expected: size,
+                got: actual,
+            });
         }
         let digest = posix::sha256_file(zip).map_err(|_| ValveClientError::ChecksumMismatch)?;
         if digest != sha2 {
@@ -385,13 +438,19 @@ fn path_string(path: &Path) -> String {
 
 fn unique() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
     format!("{}-{nanos}", std::process::id())
 }
 
 fn iso8601_now() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
-    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
     // A compact UTC timestamp; the exact ISO-8601 shape isn't asserted by the port's tests.
     format!("{secs}")
 }
@@ -439,17 +498,31 @@ mod tests {
     fn six_files(certificate: bool) -> Vec<(&'static str, Vec<u8>)> {
         vec![
             ("steamclient64.dll", pe_bytes(pe_image::AMD64, certificate)),
-            ("GameOverlayRenderer64.dll", pe_bytes(pe_image::AMD64, certificate)),
+            (
+                "GameOverlayRenderer64.dll",
+                pe_bytes(pe_image::AMD64, certificate),
+            ),
             ("steamclient.dll", pe_bytes(pe_image::I386, certificate)),
             ("Steam.dll", pe_bytes(pe_image::I386, certificate)),
-            ("GameOverlayRenderer.dll", pe_bytes(pe_image::I386, certificate)),
-            ("bin/SteamService.exe", pe_bytes(pe_image::I386, certificate)),
+            (
+                "GameOverlayRenderer.dll",
+                pe_bytes(pe_image::I386, certificate),
+            ),
+            (
+                "bin/SteamService.exe",
+                pe_bytes(pe_image::I386, certificate),
+            ),
         ]
     }
 
     fn host_run(executable: &str, arguments: &[String]) -> i32 {
         SystemProcessRunner::new()
-            .run(Path::new(executable), arguments, &Default::default(), Some(Path::new("/dev/null")))
+            .run(
+                Path::new(executable),
+                arguments,
+                &Default::default(),
+                Some(Path::new("/dev/null")),
+            )
             .unwrap()
     }
 
@@ -492,7 +565,14 @@ mod tests {
             let (zip, sha2) = build_zip(&dir, files);
             let package_name = format!("bins_win64.zip.{}", &sha2[..40]);
             let text = manifest(version, &package_name, zip.len() as i64, &sha2);
-            Cdn { dir, zip, sha2, package_name, text, offline: false }
+            Cdn {
+                dir,
+                zip,
+                sha2,
+                package_name,
+                text,
+                offline: false,
+            }
         }
 
         fn package_url(&self) -> String {
@@ -510,9 +590,19 @@ mod tests {
         }
         format!(
             "\"win64\"\n{{\n\t\"version\"\t\t\"{version}\"\n{}{}{}}}\n",
-            package("bins_codecs_win64", "bins_codecs_win64.zip.1", "7", &"1".repeat(64)),
+            package(
+                "bins_codecs_win64",
+                "bins_codecs_win64.zip.1",
+                "7",
+                &"1".repeat(64)
+            ),
             package("bins_win64", file, &size.to_string(), sha2),
-            package("bins_cef_win64", "bins_cef_win64.zip.2", "9", &"2".repeat(64)),
+            package(
+                "bins_cef_win64",
+                "bins_cef_win64.zip.2",
+                "9",
+                &"2".repeat(64)
+            ),
         )
     }
 
@@ -540,14 +630,26 @@ mod tests {
         })
     }
 
-    fn make_client(name: &str, cdn: Arc<Mutex<Cdn>>, requests: Arc<Mutex<Vec<String>>>) -> ValveClient {
+    fn make_client(
+        name: &str,
+        cdn: Arc<Mutex<Cdn>>,
+        requests: Arc<Mutex<Vec<String>>>,
+    ) -> ValveClient {
         let cache = temp(name).join("Valve");
-        ValveClient::new(cache, serve(cdn, requests), Arc::new(SystemProcessRunner::new()))
+        ValveClient::new(
+            cache,
+            serve(cdn, requests),
+            Arc::new(SystemProcessRunner::new()),
+        )
     }
 
     fn entries(folder: &Path) -> std::collections::BTreeSet<String> {
         std::fs::read_dir(folder)
-            .map(|rd| rd.flatten().filter_map(|e| e.file_name().into_string().ok()).collect())
+            .map(|rd| {
+                rd.flatten()
+                    .filter_map(|e| e.file_name().into_string().ok())
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
@@ -559,7 +661,10 @@ mod tests {
         let cdn = Arc::new(Mutex::new(Cdn::new(dir.clone(), &six_files(true), VERSION)));
         let requests = Arc::new(Mutex::new(Vec::new()));
         let client = make_client("install", cdn.clone(), requests.clone());
-        assert_eq!(client.update(false).unwrap(), ValveUpdateOutcome::Installed(VERSION.to_string()));
+        assert_eq!(
+            client.update(false).unwrap(),
+            ValveUpdateOutcome::Installed(VERSION.to_string())
+        );
         let install = ValveClient::installed(&client.cache).unwrap();
         assert_eq!(install.version, VERSION);
         let expected: std::collections::BTreeSet<String> = [
@@ -580,7 +685,10 @@ mod tests {
         assert!(source.contains(&format!("sha2 {}\n", cdn.lock().unwrap().sha2)));
         assert_eq!(
             *requests.lock().unwrap(),
-            vec![ValveClient::MANIFEST_URL.to_string(), cdn.lock().unwrap().package_url()]
+            vec![
+                ValveClient::MANIFEST_URL.to_string(),
+                cdn.lock().unwrap().package_url()
+            ]
         );
     }
 
@@ -592,17 +700,30 @@ mod tests {
         let client = make_client("mismatch", cdn.clone(), requests);
         let good = cdn.lock().unwrap().text.clone();
         let sha2 = cdn.lock().unwrap().sha2.clone();
-        let flipped = format!("{}{}", if sha2.starts_with('0') { '1' } else { '0' }, &sha2[1..]);
+        let flipped = format!(
+            "{}{}",
+            if sha2.starts_with('0') { '1' } else { '0' },
+            &sha2[1..]
+        );
         cdn.lock().unwrap().text = good.replace(&sha2, &flipped);
-        assert_eq!(client.update(false), Err(ValveClientError::ChecksumMismatch));
-        let size = cdn.lock().unwrap().zip.len() as i64;
-        cdn.lock().unwrap().text = good.replace(&format!("\"{size}\""), &format!("\"{}\"", size + 1));
         assert_eq!(
             client.update(false),
-            Err(ValveClientError::SizeMismatch { expected: size + 1, got: size })
+            Err(ValveClientError::ChecksumMismatch)
+        );
+        let size = cdn.lock().unwrap().zip.len() as i64;
+        cdn.lock().unwrap().text =
+            good.replace(&format!("\"{size}\""), &format!("\"{}\"", size + 1));
+        assert_eq!(
+            client.update(false),
+            Err(ValveClientError::SizeMismatch {
+                expected: size + 1,
+                got: size
+            })
         );
         assert_eq!(ValveClient::installed(&client.cache), None);
-        assert!(!entries(&client.cache).iter().any(|e| e.starts_with(".staging")));
+        assert!(!entries(&client.cache)
+            .iter()
+            .any(|e| e.starts_with(".staging")));
     }
 
     #[test]
@@ -618,7 +739,9 @@ mod tests {
         let client = make_client("machine", cdn, Arc::new(Mutex::new(Vec::new())));
         assert_eq!(
             client.update(false),
-            Err(ValveClientError::WrongMachine("steamclient.dll".to_string()))
+            Err(ValveClientError::WrongMachine(
+                "steamclient.dll".to_string()
+            ))
         );
         assert_eq!(ValveClient::installed(&client.cache), None);
     }
@@ -651,11 +774,17 @@ mod tests {
             c.zip = zip;
             c.sha2 = sha2;
         }
-        assert_eq!(client.update(false), Err(ValveClientError::ExtractFailed(11)));
+        assert_eq!(
+            client.update(false),
+            Err(ValveClientError::ExtractFailed(11))
+        );
         let install = ValveClient::installed(&client.cache).unwrap();
         assert_eq!(install.version, "1");
         assert_eq!(entries(&install.folder).len(), 7);
-        assert_eq!(entries(&client.cache), ["1"].iter().map(|s| s.to_string()).collect());
+        assert_eq!(
+            entries(&client.cache),
+            ["1"].iter().map(|s| s.to_string()).collect()
+        );
     }
 
     #[test]
@@ -678,9 +807,15 @@ mod tests {
             c.zip = zip;
             c.sha2 = sha2;
         }
-        assert_eq!(client.update(false).unwrap(), ValveUpdateOutcome::Installed("2".to_string()));
+        assert_eq!(
+            client.update(false).unwrap(),
+            ValveUpdateOutcome::Installed("2".to_string())
+        );
         assert_eq!(ValveClient::installed(&client.cache).unwrap().version, "2");
-        assert_eq!(entries(&client.cache), ["2"].iter().map(|s| s.to_string()).collect());
+        assert_eq!(
+            entries(&client.cache),
+            ["2"].iter().map(|s| s.to_string()).collect()
+        );
     }
 
     #[test]
@@ -690,7 +825,10 @@ mod tests {
         let requests = Arc::new(Mutex::new(Vec::new()));
         let client = make_client("uptodate", cdn.clone(), requests.clone());
         client.update(false).unwrap();
-        assert_eq!(client.update(false).unwrap(), ValveUpdateOutcome::UpToDate(VERSION.to_string()));
+        assert_eq!(
+            client.update(false).unwrap(),
+            ValveUpdateOutcome::UpToDate(VERSION.to_string())
+        );
         assert_eq!(
             *requests.lock().unwrap(),
             vec![
@@ -708,7 +846,10 @@ mod tests {
         let requests = Arc::new(Mutex::new(Vec::new()));
         let client = make_client("force", cdn.clone(), requests.clone());
         client.update(false).unwrap();
-        assert_eq!(client.update(true).unwrap(), ValveUpdateOutcome::Installed(VERSION.to_string()));
+        assert_eq!(
+            client.update(true).unwrap(),
+            ValveUpdateOutcome::Installed(VERSION.to_string())
+        );
         let pkg = cdn.lock().unwrap().package_url();
         assert_eq!(
             *requests.lock().unwrap(),
@@ -719,8 +860,14 @@ mod tests {
                 pkg
             ]
         );
-        assert_eq!(entries(&client.cache), [VERSION].iter().map(|s| s.to_string()).collect());
-        assert_eq!(entries(&ValveClient::installed(&client.cache).unwrap().folder).len(), 7);
+        assert_eq!(
+            entries(&client.cache),
+            [VERSION].iter().map(|s| s.to_string()).collect()
+        );
+        assert_eq!(
+            entries(&ValveClient::installed(&client.cache).unwrap().folder).len(),
+            7
+        );
     }
 
     #[test]
@@ -733,7 +880,10 @@ mod tests {
         std::fs::write(&stale, pe_bytes(pe_image::AMD64, true)).unwrap();
         assert_eq!(ValveClient::installed(&client.cache), None);
         client.update(false).unwrap();
-        assert_eq!(entries(&client.cache), [VERSION].iter().map(|s| s.to_string()).collect());
+        assert_eq!(
+            entries(&client.cache),
+            [VERSION].iter().map(|s| s.to_string()).collect()
+        );
     }
 
     #[test]
@@ -742,10 +892,16 @@ mod tests {
         let cdn = Arc::new(Mutex::new(Cdn::new(dir, &six_files(true), VERSION)));
         let requests = Arc::new(Mutex::new(Vec::new()));
         let client = make_client("once", cdn.clone(), requests.clone());
-        assert_eq!(client.update_if_needed("1.0").unwrap(), Some(ValveUpdateOutcome::Installed(VERSION.to_string())));
+        assert_eq!(
+            client.update_if_needed("1.0").unwrap(),
+            Some(ValveUpdateOutcome::Installed(VERSION.to_string()))
+        );
         assert_eq!(client.update_if_needed("1.0").unwrap(), None);
         assert_eq!(requests.lock().unwrap().len(), 2);
-        assert_eq!(client.update_if_needed("1.1").unwrap(), Some(ValveUpdateOutcome::UpToDate(VERSION.to_string())));
+        assert_eq!(
+            client.update_if_needed("1.1").unwrap(),
+            Some(ValveUpdateOutcome::UpToDate(VERSION.to_string()))
+        );
         assert_eq!(requests.lock().unwrap().len(), 3);
     }
 
@@ -761,7 +917,10 @@ mod tests {
         assert!(client.removed_by_user());
         assert_eq!(client.update_if_needed("2.0").unwrap(), None);
         assert_eq!(requests.lock().unwrap().len(), 2);
-        assert_eq!(client.update(true).unwrap(), ValveUpdateOutcome::Installed(VERSION.to_string()));
+        assert_eq!(
+            client.update(true).unwrap(),
+            ValveUpdateOutcome::Installed(VERSION.to_string())
+        );
         assert!(!client.removed_by_user());
     }
 
@@ -775,17 +934,29 @@ mod tests {
             (manifest("1", "x.zip", 0, &sha), "size"),
             (manifest("1", "x.zip", 5, &sha[..63]), "sha2"),
             (manifest("1", "x.zip", 5, &sha.to_uppercase()), "sha2"),
-            ("\"win64\"\n{\n\t\"version\"\t\t\"1\"\n}\n".to_string(), "bins_win64"),
+            (
+                "\"win64\"\n{\n\t\"version\"\t\t\"1\"\n}\n".to_string(),
+                "bins_win64",
+            ),
         ];
         for (text, field) in cases {
-            assert_eq!(ValveManifest::parse(&text), Err(ValveClientError::BadManifest(field.to_string())));
+            assert_eq!(
+                ValveManifest::parse(&text),
+                Err(ValveClientError::BadManifest(field.to_string()))
+            );
         }
     }
 
     #[test]
     fn manifest_parses_valves_layout() {
         let sha = "c".repeat(64);
-        let parsed = ValveManifest::parse(&manifest("1788652215", "bins_win64.zip.36f5", 63_700_191, &sha)).unwrap();
+        let parsed = ValveManifest::parse(&manifest(
+            "1788652215",
+            "bins_win64.zip.36f5",
+            63_700_191,
+            &sha,
+        ))
+        .unwrap();
         assert_eq!(
             parsed,
             ValveManifest {
@@ -815,11 +986,17 @@ mod tests {
         let cdn = Arc::new(Mutex::new(Cdn::new(dir, &files, VERSION)));
         let requests = Arc::new(Mutex::new(Vec::new()));
         let client = make_client("content", cdn, requests.clone());
-        assert_eq!(client.update_if_needed("1.0"), Err(ValveClientError::ExtractFailed(11)));
+        assert_eq!(
+            client.update_if_needed("1.0"),
+            Err(ValveClientError::ExtractFailed(11))
+        );
         assert_eq!(requests.lock().unwrap().len(), 2);
         assert_eq!(client.update_if_needed("1.0").unwrap(), None);
         assert_eq!(requests.lock().unwrap().len(), 2);
-        assert_eq!(client.update_if_needed("1.1"), Err(ValveClientError::ExtractFailed(11)));
+        assert_eq!(
+            client.update_if_needed("1.1"),
+            Err(ValveClientError::ExtractFailed(11))
+        );
         assert_eq!(requests.lock().unwrap().len(), 4);
     }
 
@@ -829,9 +1006,15 @@ mod tests {
         let cdn = Arc::new(Mutex::new(Cdn::new(dir, &six_files(true), VERSION)));
         let client = make_client("network", cdn.clone(), Arc::new(Mutex::new(Vec::new())));
         cdn.lock().unwrap().offline = true;
-        assert_eq!(client.update_if_needed("1.0"), Err(ValveClientError::Http(404)));
+        assert_eq!(
+            client.update_if_needed("1.0"),
+            Err(ValveClientError::Http(404))
+        );
         cdn.lock().unwrap().offline = false;
-        assert_eq!(client.update_if_needed("1.0").unwrap(), Some(ValveUpdateOutcome::Installed(VERSION.to_string())));
+        assert_eq!(
+            client.update_if_needed("1.0").unwrap(),
+            Some(ValveUpdateOutcome::Installed(VERSION.to_string()))
+        );
     }
 
     #[test]
@@ -850,7 +1033,9 @@ mod tests {
         let winning_package_for_closure = winning_package.clone();
         let fetch: Fetch = Arc::new(move |url: &str| {
             reqs_clone.lock().unwrap().push(url.to_string());
-            if url.starts_with(ValveClient::CDN_HOSTS[0]) || url.starts_with(ValveClient::CDN_HOSTS[1]) {
+            if url.starts_with(ValveClient::CDN_HOSTS[0])
+                || url.starts_with(ValveClient::CDN_HOSTS[1])
+            {
                 return Err(ValveClientError::Http(503));
             }
             let c = cdn_clone.lock().unwrap();
@@ -870,20 +1055,35 @@ mod tests {
 
         let cache = dir.join("Valve");
         let client = ValveClient::new(cache.clone(), fetch, Arc::new(SystemProcessRunner::new()));
-        assert_eq!(client.update(false).unwrap(), ValveUpdateOutcome::Installed(VERSION.to_string()));
+        assert_eq!(
+            client.update(false).unwrap(),
+            ValveUpdateOutcome::Installed(VERSION.to_string())
+        );
 
         let install = ValveClient::installed(&cache).unwrap();
         assert_eq!(install.legacy_steam_dll(), install.folder.join("Steam.dll"));
-        assert_eq!(install.steam_client32(), install.folder.join("steamclient.dll"));
-        assert_eq!(install.game_overlay_renderer64(), install.folder.join("GameOverlayRenderer64.dll"));
-        assert_eq!(install.game_overlay_renderer32(), install.folder.join("GameOverlayRenderer.dll"));
+        assert_eq!(
+            install.steam_client32(),
+            install.folder.join("steamclient.dll")
+        );
+        assert_eq!(
+            install.game_overlay_renderer64(),
+            install.folder.join("GameOverlayRenderer64.dll")
+        );
+        assert_eq!(
+            install.game_overlay_renderer32(),
+            install.folder.join("GameOverlayRenderer.dll")
+        );
         assert!(install.legacy_steam_dll().exists());
         assert!(install.steam_client32().exists());
         assert!(install.game_overlay_renderer64().exists());
         assert!(install.game_overlay_renderer32().exists());
 
         let source = std::fs::read_to_string(install.folder.join("source.txt")).unwrap();
-        assert!(source.contains(&format!("url {winning_package}\n")), "source.txt was:\n{source}");
+        assert!(
+            source.contains(&format!("url {winning_package}\n")),
+            "source.txt was:\n{source}"
+        );
         assert_eq!(
             *requests.lock().unwrap(),
             vec![

@@ -31,7 +31,9 @@ impl Children {
 
     /// Spawns `command`, records the child, and hands back its pid so the caller can wait on it.
     pub fn spawn(command: &mut Command) -> Result<u32, VMSetupError> {
-        let child = command.spawn().map_err(|_| VMSetupError::Tool("spawn".into(), -1))?;
+        let child = command
+            .spawn()
+            .map_err(|_| VMSetupError::Tool("spawn".into(), -1))?;
         let pid = child.id();
         Self::running().lock().unwrap().push((child, 0));
         Ok(pid)
@@ -105,10 +107,20 @@ impl VMSetup {
 
     /// The packages none of whose sources answers with their size (`head`: a URL's size, nil when it doesn't answer):
     /// the release checks every pin can still be downloaded before it ships (`vm-setup --check-sources`).
-    pub fn missing_sources(manifest: &VMSetupManifest, head: &dyn Fn(&str) -> Option<i64>) -> Vec<String> {
+    pub fn missing_sources(
+        manifest: &VMSetupManifest,
+        head: &dyn Fn(&str) -> Option<i64>,
+    ) -> Vec<String> {
         let mut missing = Vec::new();
-        for package in manifest.packages.iter().chain(std::iter::once(&manifest.fex_rootfs.package)) {
-            let found = manifest.sources(package).into_iter().any(|url| head(&url) == Some(package.size));
+        for package in manifest
+            .packages
+            .iter()
+            .chain(std::iter::once(&manifest.fex_rootfs.package))
+        {
+            let found = manifest
+                .sources(package)
+                .into_iter()
+                .any(|url| head(&url) == Some(package.size));
             if !found {
                 missing.push(package.file.clone());
             }
@@ -135,21 +147,32 @@ impl VMSetup {
             return Ok(0);
         }
         let Some(hash) = Self::manifest_hash(manifest) else {
-            return Err(VMSetupError::Missing { path: manifest.display().to_string() });
+            return Err(VMSetupError::Missing {
+                path: manifest.display().to_string(),
+            });
         };
         // One setup a folder: a crashed app's may still run when the relaunch starts another.
-        std::fs::create_dir_all(vm).map_err(|e| VMSetupError::Missing { path: e.to_string() })?;
+        std::fs::create_dir_all(vm).map_err(|e| VMSetupError::Missing {
+            path: e.to_string(),
+        })?;
         let lock = posix::open_flock(&vm.join("setup.lock"));
         let Some(_lock) = lock else {
-            progress(&format!("vm-setup: another setup runs in {}: this one waits", vm.display()));
+            progress(&format!(
+                "vm-setup: another setup runs in {}: this one waits",
+                vm.display()
+            ));
             return Ok(75);
         };
-        let text = std::fs::read_to_string(manifest).map_err(|e| VMSetupError::Missing { path: e.to_string() })?;
+        let text = std::fs::read_to_string(manifest).map_err(|e| VMSetupError::Missing {
+            path: e.to_string(),
+        })?;
         let manifest_value = VMSetupManifest::parse(&text).map_err(|_| VMSetupError::Corrupt)?;
         let setup = vm.join("setup");
         let built = setup.join("images");
         let parts = setup.join("parts");
-        std::fs::create_dir_all(&setup).map_err(|e| VMSetupError::Missing { path: e.to_string() })?;
+        std::fs::create_dir_all(&setup).map_err(|e| VMSetupError::Missing {
+            path: e.to_string(),
+        })?;
         exclude_from_time_machine(&setup);
         let state = vm.join("state");
         if std::fs::create_dir_all(&state).is_ok() {
@@ -157,7 +180,19 @@ impl VMSetup {
         }
         let already = std::fs::read_to_string(built.join(".built-for")).ok() == Some(hash.clone());
         if !already {
-            match Self::build(&manifest_value, &hash, vm, mkfs, min_free_gb, fetch, pause, &setup, &built, &parts, progress) {
+            match Self::build(
+                &manifest_value,
+                &hash,
+                vm,
+                mkfs,
+                min_free_gb,
+                fetch,
+                pause,
+                &setup,
+                &built,
+                &parts,
+                progress,
+            ) {
                 Ok(()) => {}
                 Err(error) => {
                     // Keep the downloads for the next try, and nothing else: parts, store and a half-built set are gigabytes.
@@ -177,9 +212,15 @@ impl VMSetup {
         progress("progress install 0 1");
         let _ = std::fs::remove_file(built.join(".built-for"));
         let old = vm.join("images");
-        let swapped = if old.exists() { posix::rename_swap(&built, &old) } else { posix::rename(&built, &old) };
+        let swapped = if old.exists() {
+            posix::rename_swap(&built, &old)
+        } else {
+            posix::rename(&built, &old)
+        };
         if !swapped {
-            return Err(VMSetupError::Missing { path: format!("rename {} -> {}", built.display(), old.display()) });
+            return Err(VMSetupError::Missing {
+                path: format!("rename {} -> {}", built.display(), old.display()),
+            });
         }
         exclude_from_time_machine(&old);
         // The guest's tools, once the images are in: each file replaced in one rename, at its path under share/bin
@@ -193,8 +234,11 @@ impl VMSetup {
             if let Some(parent) = target.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
-            RuntimeInstaller::install_file(&source, &target)
-                .map_err(|e| VMSetupError::Missing { path: e.to_string() })?;
+            RuntimeInstaller::install_file(&source, &target).map_err(|e| {
+                VMSetupError::Missing {
+                    path: e.to_string(),
+                }
+            })?;
         }
         let _ = std::fs::remove_dir_all(&setup); // the old set, the downloads and the parts
         progress("progress install 1 1");
@@ -203,7 +247,10 @@ impl VMSetup {
 
     /// A HEAD request's Content-Length, when the answer is a 200.
     pub fn head(url: &str) -> Option<i64> {
-        let output = Command::new("/usr/bin/curl").args(["-sI", url]).output().ok()?;
+        let output = Command::new("/usr/bin/curl")
+            .args(["-sI", url])
+            .output()
+            .ok()?;
         if !output.status.success() {
             return None;
         }
@@ -262,12 +309,16 @@ impl VMSetup {
         let total: i64 = items.iter().map(|item| item.size).sum();
         progress(&format!("progress download 0 {total}"));
         let report: Progress = {
-            std::sync::Arc::new(move |done: i64, total: i64| progress(&format!("progress download {done} {total}")))
+            std::sync::Arc::new(move |done: i64, total: i64| {
+                progress(&format!("progress download {done} {total}"))
+            })
         };
         VMDownloads::fetch_all(&items, &cache, fetch, pause, &report)?;
         let cached = |sha256: &str| cache.join(sha256);
         let _ = std::fs::remove_dir_all(parts);
-        std::fs::create_dir_all(parts).map_err(|e| VMSetupError::Missing { path: e.to_string() })?;
+        std::fs::create_dir_all(parts).map_err(|e| VMSetupError::Missing {
+            path: e.to_string(),
+        })?;
         Self::tool(
             "/usr/bin/tar",
             &[
@@ -278,13 +329,17 @@ impl VMSetup {
             ],
         )?;
         let _ = std::fs::remove_dir_all(built);
-        std::fs::create_dir_all(built).map_err(|e| VMSetupError::Missing { path: e.to_string() })?;
+        std::fs::create_dir_all(built).map_err(|e| VMSetupError::Missing {
+            path: e.to_string(),
+        })?;
         let assembler = ImageAssembler::new(setup.join("store"));
         let kernel = manifest
             .packages
             .iter()
             .find(|package| package.name == "kernel-core")
-            .ok_or(VMSetupError::Missing { path: "kernel-core".into() })?;
+            .ok_or(VMSetupError::Missing {
+                path: "kernel-core".into(),
+            })?;
         assembler.extract(
             &cached(&kernel.sha256),
             &format!("/lib/modules/{}/vmlinuz", manifest.kernel),
@@ -307,7 +362,11 @@ impl VMSetup {
             .iter()
             .chain(initramfs.iter())
             .filter_map(|entry| match &entry.kind {
-                Kind::File { sha256, source: crate::recipe::Source::Package(_), .. } => Some(sha256.clone()),
+                Kind::File {
+                    sha256,
+                    source: crate::recipe::Source::Package(_),
+                    ..
+                } => Some(sha256.clone()),
                 _ => None,
             })
             .collect();
@@ -320,15 +379,26 @@ impl VMSetup {
         assembler.cpio(&initramfs, &built.join("initramfs.img"))?;
         let _ = std::fs::remove_dir_all(&assembler.store); // done with: the setup's peak on disk is downloads, parts, images
         progress("progress assemble 4 5");
-        ImageAssembler::erofs_from_tar(&parts.join("wine.tar"), "mn-wine", mkfs, &built.join("wine.erofs"))?;
+        ImageAssembler::erofs_from_tar(
+            &parts.join("wine.tar"),
+            "mn-wine",
+            mkfs,
+            &built.join("wine.erofs"),
+        )?;
         progress("progress assemble 5 5");
         for name in ["cmdline.txt", "packages.lock", "state-template.img"] {
-            posix::clone_file(&parts.join(name), &built.join(name)).then_some(()).ok_or(VMSetupError::Corrupt)?;
+            posix::clone_file(&parts.join(name), &built.join(name))
+                .then_some(())
+                .ok_or(VMSetupError::Corrupt)?;
         }
-        std::fs::write(built.join("manifest.sha256"), format!("{hash}\n"))
-            .map_err(|e| VMSetupError::Missing { path: e.to_string() })?;
-        std::fs::write(built.join(".built-for"), hash)
-            .map_err(|e| VMSetupError::Missing { path: e.to_string() })?;
+        std::fs::write(built.join("manifest.sha256"), format!("{hash}\n")).map_err(|e| {
+            VMSetupError::Missing {
+                path: e.to_string(),
+            }
+        })?;
+        std::fs::write(built.join(".built-for"), hash).map_err(|e| VMSetupError::Missing {
+            path: e.to_string(),
+        })?;
         Ok(())
     }
 
@@ -344,7 +414,8 @@ impl VMSetup {
     fn tool(path: &str, arguments: &[String]) -> Result<(), VMSetupError> {
         let mut command = Command::new(path);
         command.args(arguments);
-        let pid = Children::spawn(&mut command).map_err(|_| VMSetupError::Tool(last_component(path), -1))?;
+        let pid = Children::spawn(&mut command)
+            .map_err(|_| VMSetupError::Tool(last_component(path), -1))?;
         match Children::wait(pid) {
             Some(0) => Ok(()),
             Some(code) => Err(VMSetupError::Tool(last_component(path), code)),
@@ -354,13 +425,24 @@ impl VMSetup {
 
     fn running_under(vm: &Path, running_executables: &dyn Fn() -> Vec<String>) -> Option<String> {
         let given = vm.to_string_lossy().into_owned();
-        let roots: Vec<String> = [given.clone(), posix::real_path(Path::new(&given)).unwrap_or(given)]
-            .into_iter()
-            .map(|root| if root.ends_with('/') { root } else { format!("{root}/") })
-            .collect();
+        let roots: Vec<String> = [
+            given.clone(),
+            posix::real_path(Path::new(&given)).unwrap_or(given),
+        ]
+        .into_iter()
+        .map(|root| {
+            if root.ends_with('/') {
+                root
+            } else {
+                format!("{root}/")
+            }
+        })
+        .collect();
         running_executables().into_iter().find(|path| {
             let real = posix::real_path(Path::new(path)).unwrap_or_else(|| path.clone());
-            roots.iter().any(|root| real.starts_with(root.as_str()) || path.starts_with(root.as_str()))
+            roots
+                .iter()
+                .any(|root| real.starts_with(root.as_str()) || path.starts_with(root.as_str()))
         })
     }
 }
@@ -373,11 +455,16 @@ fn exclude_from_time_machine(path: &Path) {
 }
 
 fn last_component(path: &str) -> String {
-    Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string())
+    Path::new(path)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string())
 }
 
 fn read_text(path: &Path) -> Result<String, VMSetupError> {
-    std::fs::read_to_string(path).map_err(|_| VMSetupError::Missing { path: path.display().to_string() })
+    std::fs::read_to_string(path).map_err(|_| VMSetupError::Missing {
+        path: path.display().to_string(),
+    })
 }
 
 /// Every path under `root`, relative to it, sorted; empty when `root` isn't readable.
@@ -389,7 +476,9 @@ fn walk_names(root: &Path) -> Vec<String> {
 }
 
 fn walk_names_into(root: &Path, current: &Path, found: &mut Vec<String>) {
-    let Ok(entries) = std::fs::read_dir(current) else { return };
+    let Ok(entries) = std::fs::read_dir(current) else {
+        return;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
         if let Ok(relative) = path.strip_prefix(root) {
@@ -435,7 +524,14 @@ mod tests {
     }
 
     fn run_tool(tool: &str, arguments: &[&str]) {
-        assert!(Command::new(tool).args(arguments).status().unwrap().success(), "{tool} {arguments:?}");
+        assert!(
+            Command::new(tool)
+                .args(arguments)
+                .status()
+                .unwrap()
+                .success(),
+            "{tool} {arguments:?}"
+        );
     }
 
     /// Counts the requests of the setup's real downloader (file: URLs here).
@@ -482,20 +578,42 @@ mod tests {
         let kernel = rpms.join("kernel-core-7.2.10-200.fc44.aarch64.rpm");
         rpm_fixture::write(
             &kernel,
-            &rpm_fixture::rpm_bytes("kernel-core", "7.2.10", "200.fc44", "aarch64", "cpio", &[
-                File { path: format!("/lib/modules/{kver}/vmlinuz"), bytes: b"kernel\n".to_vec(), inode: 1 },
-                File { path: "/usr/bin/demo".into(), bytes: demo.to_vec(), inode: 2 },
-            ]),
+            &rpm_fixture::rpm_bytes(
+                "kernel-core",
+                "7.2.10",
+                "200.fc44",
+                "aarch64",
+                "cpio",
+                &[
+                    File {
+                        path: format!("/lib/modules/{kver}/vmlinuz"),
+                        bytes: b"kernel\n".to_vec(),
+                        inode: 1,
+                    },
+                    File {
+                        path: "/usr/bin/demo".into(),
+                        bytes: demo.to_vec(),
+                        inode: 2,
+                    },
+                ],
+            ),
         );
         let fex = rpms.join("fex-emu-rootfs-fedora-1-1.fc44.noarch.rpm");
         let erofs = b"an x86-64 root\n";
         rpm_fixture::write(
             &fex,
-            &rpm_fixture::rpm_bytes("fex-emu-rootfs-fedora", "1", "1.fc44", "noarch", "cpio", &[File {
-                path: "/usr/share/fex-emu/RootFS/default.erofs".into(),
-                bytes: erofs.to_vec(),
-                inode: 1,
-            }]),
+            &rpm_fixture::rpm_bytes(
+                "fex-emu-rootfs-fedora",
+                "1",
+                "1.fc44",
+                "noarch",
+                "cpio",
+                &[File {
+                    path: "/usr/share/fex-emu/RootFS/default.erofs".into(),
+                    bytes: erofs.to_vec(),
+                    inode: 1,
+                }],
+            ),
         );
         let parts = tmp.join("parts");
         write(
@@ -509,14 +627,26 @@ mod tests {
             false,
         );
         write(
-            &format!("d\t/\t755\t0\t0\t-\t-\t-\t-\t-\nf\t/init\t755\t0\t0\t10\t{}\toverlay\t-\t-\n", sha(init_bytes)),
+            &format!(
+                "d\t/\t755\t0\t0\t-\t-\t-\t-\t-\nf\t/init\t755\t0\t0\t10\t{}\toverlay\t-\t-\n",
+                sha(init_bytes)
+            ),
             &parts.join("recipe/initramfs.tsv"),
             false,
         );
         std::fs::create_dir_all(parts.join("overlay")).unwrap();
         std::fs::write(parts.join("overlay").join(sha(init_bytes)), init_bytes).unwrap();
         write("wine\n", &tmp.join("wine/bin/wine"), false);
-        run_tool("/usr/bin/tar", &["-C", tmp.join("wine").to_str().unwrap(), "-cf", parts.join("wine.tar").to_str().unwrap(), "."]);
+        run_tool(
+            "/usr/bin/tar",
+            &[
+                "-C",
+                tmp.join("wine").to_str().unwrap(),
+                "-cf",
+                parts.join("wine.tar").to_str().unwrap(),
+                ".",
+            ],
+        );
         for (name, text) in [
             ("cmdline.txt", "root=LABEL=mn-base\n"),
             ("packages.lock", "kernel-core\n"),
@@ -527,7 +657,16 @@ mod tests {
             write(text, &parts.join(name), false);
         }
         let archive = tmp.join("parts.tar.xz");
-        run_tool("/usr/bin/tar", &["-C", parts.to_str().unwrap(), "-cJf", archive.to_str().unwrap(), "."]);
+        run_tool(
+            "/usr/bin/tar",
+            &[
+                "-C",
+                parts.to_str().unwrap(),
+                "-cJf",
+                archive.to_str().unwrap(),
+                ".",
+            ],
+        );
         let package = |url: &Path, name: &str, version: &str, release: &str, arch: &str| {
             serde_json::json!({
                 "file": url.file_name().unwrap().to_string_lossy(), "name": name, "version": version,
@@ -547,13 +686,35 @@ mod tests {
         let manifest_file = tmp.join("vm-manifest.json");
         std::fs::write(&manifest_file, serde_json::to_vec(&manifest).unwrap()).unwrap();
         let mkfs = tmp.join("mkfs.erofs");
-        write("#!/bin/sh\nif [ -n \"$6\" ]; then cp \"$6\" \"$5\"; else cat > \"$5\"; fi\n", &mkfs, true);
-        SetupFixture { manifest: manifest_file, mkfs, vm: tmp.join("vm") }
+        write(
+            "#!/bin/sh\nif [ -n \"$6\" ]; then cp \"$6\" \"$5\"; else cat > \"$5\"; fi\n",
+            &mkfs,
+            true,
+        );
+        SetupFixture {
+            manifest: manifest_file,
+            mkfs,
+            vm: tmp.join("vm"),
+        }
     }
 
-    fn set_up(f: &SetupFixture, requests: &Requests, min_free_gb: i64, running: &dyn Fn() -> Vec<String>) -> Result<i32, VMSetupError> {
+    fn set_up(
+        f: &SetupFixture,
+        requests: &Requests,
+        min_free_gb: i64,
+        running: &dyn Fn() -> Vec<String>,
+    ) -> Result<i32, VMSetupError> {
         let pause: Pause = Arc::new(|_| {});
-        VMSetup::run(&f.manifest, &f.vm, &f.mkfs, min_free_gb, &requests.fetch(), &pause, running, &|_| {})
+        VMSetup::run(
+            &f.manifest,
+            &f.vm,
+            &f.mkfs,
+            min_free_gb,
+            &requests.fetch(),
+            &pause,
+            running,
+            &|_| {},
+        )
     }
 
     fn none() -> Vec<String> {
@@ -567,8 +728,14 @@ mod tests {
         assert_eq!(set_up(&f, &Requests::new(), 0, &none), Ok(0));
         let images = f.vm.join("images");
         for name in [
-            "vmlinuz", "initramfs.img", "base.erofs", "x86-64-rootfs.erofs", "wine.erofs", "state-template.img",
-            "cmdline.txt", "packages.lock",
+            "vmlinuz",
+            "initramfs.img",
+            "base.erofs",
+            "x86-64-rootfs.erofs",
+            "wine.erofs",
+            "state-template.img",
+            "cmdline.txt",
+            "packages.lock",
         ] {
             assert!(images.join(name).exists(), "{name}");
         }
@@ -577,11 +744,23 @@ mod tests {
             format!("{}\n", VMSetup::manifest_hash(&f.manifest).unwrap())
         );
         assert_eq!(std::fs::read(images.join("vmlinuz")).unwrap(), b"kernel\n");
-        assert_eq!(std::fs::read(images.join("x86-64-rootfs.erofs")).unwrap(), b"an x86-64 root\n");
-        assert_eq!(std::fs::read(f.vm.join("share/bin/mn-input")).unwrap(), b"input\n");
+        assert_eq!(
+            std::fs::read(images.join("x86-64-rootfs.erofs")).unwrap(),
+            b"an x86-64 root\n"
+        );
+        assert_eq!(
+            std::fs::read(f.vm.join("share/bin/mn-input")).unwrap(),
+            b"input\n"
+        );
         // A tool in a folder of share/bin (the ALSA plugin per width, lib/ and lib64/): at the same path.
-        assert_eq!(std::fs::read(f.vm.join("share/bin/lib/plugin.so")).unwrap(), b"a 32-bit plugin\n");
-        assert_eq!(std::fs::read(f.vm.join("state/1.img")).unwrap(), b"a game's disk\n");
+        assert_eq!(
+            std::fs::read(f.vm.join("share/bin/lib/plugin.so")).unwrap(),
+            b"a 32-bit plugin\n"
+        );
+        assert_eq!(
+            std::fs::read(f.vm.join("state/1.img")).unwrap(),
+            b"a game's disk\n"
+        );
         assert!(!f.vm.join("setup").exists());
         assert!(MicroVM::images_complete(&f.vm));
     }
@@ -591,7 +770,10 @@ mod tests {
         // A failure keeps the cache for the next try and nothing else: parts, store and a half-built set are gigabytes.
         let f = make_setup();
         write("#!/bin/sh\nexit 1\n", &f.mkfs, true);
-        assert_eq!(set_up(&f, &Requests::new(), 0, &none), Err(VMSetupError::Tool("mkfs.erofs".into(), 1)));
+        assert_eq!(
+            set_up(&f, &Requests::new(), 0, &none),
+            Err(VMSetupError::Tool("mkfs.erofs".into(), 1))
+        );
         let left: Vec<String> = std::fs::read_dir(f.vm.join("setup"))
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -603,7 +785,10 @@ mod tests {
     fn too_little_space_is_refused_before_any_download() {
         let f = make_setup();
         let requests = Requests::new();
-        assert!(matches!(set_up(&f, &requests, 100_000, &none), Err(VMSetupError::NoSpace { .. })));
+        assert!(matches!(
+            set_up(&f, &requests, 100_000, &none),
+            Err(VMSetupError::NoSpace { .. })
+        ));
         assert_eq!(requests.made(), 0);
     }
 
@@ -612,10 +797,16 @@ mod tests {
         let f = make_setup();
         write("old\n", &f.vm.join("images/manifest.sha256"), false);
         let vm_executable = f.vm.join("macneutron-vm").to_string_lossy().into_owned();
-        assert_eq!(set_up(&f, &Requests::new(), 0, &|| vec![vm_executable.clone()]), Ok(75));
+        assert_eq!(
+            set_up(&f, &Requests::new(), 0, &|| vec![vm_executable.clone()]),
+            Ok(75)
+        );
         // The store goes once the images are built: the setup's peak on disk is downloads, parts and images.
         assert!(!f.vm.join("setup/store").exists());
-        assert_eq!(std::fs::read_to_string(f.vm.join("images/manifest.sha256")).unwrap(), "old\n");
+        assert_eq!(
+            std::fs::read_to_string(f.vm.join("images/manifest.sha256")).unwrap(),
+            "old\n"
+        );
         let requests = Requests::new();
         assert_eq!(set_up(&f, &requests, 0, &none), Ok(0));
         assert_eq!(requests.made(), 0);
@@ -637,7 +828,10 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(left, vec!["images".to_string()]);
-        assert_eq!(std::fs::read_to_string(target.join("images/manifest.sha256")).unwrap(), "dev\n");
+        assert_eq!(
+            std::fs::read_to_string(target.join("images/manifest.sha256")).unwrap(),
+            "dev\n"
+        );
     }
 
     #[test]
@@ -645,9 +839,21 @@ mod tests {
         // A release whose VM didn't change moves only the parts' URL: the image set is the same, nothing downloads again.
         let dir = make_temp_dir();
         let (a, b, c) = (dir.join("a.json"), dir.join("b.json"), dir.join("c.json"));
-        write(r#"{"version": 1, "parts": {"url": "https://x/v0.6.0/p.tar.xz", "size": 3, "sha256": "aa"}, "kernel": "k"}"#, &a, false);
-        write(r#"{"kernel": "k", "parts": {"sha256": "aa", "size": 3, "url": "https://x/v0.6.1/p.tar.xz"}, "version": 1}"#, &b, false);
-        write(r#"{"version": 1, "parts": {"url": "https://x/v0.6.1/p.tar.xz", "size": 3, "sha256": "bb"}, "kernel": "k"}"#, &c, false);
+        write(
+            r#"{"version": 1, "parts": {"url": "https://x/v0.6.0/p.tar.xz", "size": 3, "sha256": "aa"}, "kernel": "k"}"#,
+            &a,
+            false,
+        );
+        write(
+            r#"{"kernel": "k", "parts": {"sha256": "aa", "size": 3, "url": "https://x/v0.6.1/p.tar.xz"}, "version": 1}"#,
+            &b,
+            false,
+        );
+        write(
+            r#"{"version": 1, "parts": {"url": "https://x/v0.6.1/p.tar.xz", "size": 3, "sha256": "bb"}, "kernel": "k"}"#,
+            &c,
+            false,
+        );
         assert_eq!(VMSetup::manifest_hash(&a), VMSetup::manifest_hash(&b));
         assert_ne!(VMSetup::manifest_hash(&a), VMSetup::manifest_hash(&c));
     }

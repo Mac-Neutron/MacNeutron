@@ -22,7 +22,10 @@ pub struct ToolMapping {
 
 impl ToolMapping {
     pub fn new(tool: impl Into<String>, priority: i64) -> Self {
-        ToolMapping { tool: tool.into(), priority }
+        ToolMapping {
+            tool: tool.into(),
+            priority,
+        }
     }
 }
 
@@ -44,9 +47,15 @@ impl MappingPlanner {
         matches!(t, "game" | "demo" | "application")
     }
 
-    pub fn plan(apps: &[AppInfo], run_as: &std::collections::HashMap<u32, RunAs>) -> std::collections::BTreeMap<String, ToolMapping> {
+    pub fn plan(
+        apps: &[AppInfo],
+        run_as: &std::collections::HashMap<u32, RunAs>,
+    ) -> std::collections::BTreeMap<String, ToolMapping> {
         let mut plan = std::collections::BTreeMap::new();
-        plan.insert("0".to_string(), ToolMapping::new(Self::RUNTIME_TOOL, Self::GLOBAL_PRIORITY));
+        plan.insert(
+            "0".to_string(),
+            ToolMapping::new(Self::RUNTIME_TOOL, Self::GLOBAL_PRIORITY),
+        );
         for app in apps {
             if !Self::is_mappable_type(&app.r#type) {
                 continue;
@@ -64,7 +73,10 @@ impl MappingPlanner {
                 None
             };
             if let Some(tool) = tool {
-                plan.insert(app.app_id.to_string(), ToolMapping::new(tool, Self::APP_PRIORITY));
+                plan.insert(
+                    app.app_id.to_string(),
+                    ToolMapping::new(tool, Self::APP_PRIORITY),
+                );
             }
         }
         plan
@@ -85,7 +97,10 @@ impl MappingPlanner {
                 .and_then(|n| n.string_value())
                 .and_then(|s| s.parse::<i64>().ok())
                 .unwrap_or(0);
-            result.insert(KeyValues::unescape(&entry.key), ToolMapping::new(tool, priority));
+            result.insert(
+                KeyValues::unescape(&entry.key),
+                ToolMapping::new(tool, priority),
+            );
         }
         result
     }
@@ -141,7 +156,9 @@ impl MappingPlanner {
             .collect();
         others.append(&mut ours);
         others.sort_by_key(|n| {
-            KeyValues::unescape(&n.key).parse::<u64>().unwrap_or(u64::MAX)
+            KeyValues::unescape(&n.key)
+                .parse::<u64>()
+                .unwrap_or(u64::MAX)
         });
         others
     }
@@ -198,21 +215,34 @@ mod tests {
     #[test]
     fn linux_only_and_tools_are_not_mapped() {
         let plan = MappingPlanner::plan(
-            &[app(1, &["linux"], "game"), app(2, &["windows"], "tool"), app(3, &["windows"], "dlc")],
+            &[
+                app(1, &["linux"], "game"),
+                app(2, &["windows"], "tool"),
+                app(3, &["windows"], "dlc"),
+            ],
             &HashMap::new(),
         );
-        assert_eq!(plan.keys().cloned().collect::<Vec<_>>(), vec!["0".to_string()]);
+        assert_eq!(
+            plan.keys().cloned().collect::<Vec<_>>(),
+            vec!["0".to_string()]
+        );
     }
 
     #[test]
     fn global_entry_always_points_at_the_runtime() {
-        assert_eq!(MappingPlanner::plan(&[], &HashMap::new())["0"], ToolMapping::new("macneutron-proton", 75));
+        assert_eq!(
+            MappingPlanner::plan(&[], &HashMap::new())["0"],
+            ToolMapping::new("macneutron-proton", 75)
+        );
     }
 
     #[test]
     fn run_as_windows_only_applies_to_dual_platform_games() {
         let plan = MappingPlanner::plan(
-            &[app(1, &["windows", "macos"], "game"), app(2, &["macos"], "game")],
+            &[
+                app(1, &["windows", "macos"], "game"),
+                app(2, &["macos"], "game"),
+            ],
             &HashMap::from([(1, RunAs::Windows), (2, RunAs::Windows)]),
         );
         assert_eq!(plan["1"].tool, "macneutron-proton");
@@ -221,15 +251,24 @@ mod tests {
 
     #[test]
     fn merge_keeps_other_tools_and_replaces_ours() {
-        let existing = vec![entry("440", "proton_9", true), entry("99", "macneutron", true)];
+        let existing = vec![
+            entry("440", "proton_9", true),
+            entry("99", "macneutron", true),
+        ];
         let plan = BTreeMap::from([
             ("0".to_string(), ToolMapping::new("macneutron", 75)),
             ("20".to_string(), ToolMapping::new("macneutron-native", 250)),
         ]);
         let merged = MappingPlanner::merged(&existing, &plan);
-        assert_eq!(merged.iter().map(|n| n.key.clone()).collect::<Vec<_>>(), vec!["0", "20", "440"]);
+        assert_eq!(
+            merged.iter().map(|n| n.key.clone()).collect::<Vec<_>>(),
+            vec!["0", "20", "440"]
+        );
         assert_eq!(MappingPlanner::current(&merged), plan);
-        assert_eq!(name_at(&merged, &["440", "name"]).as_deref(), Some("proton_9"));
+        assert_eq!(
+            name_at(&merged, &["440", "name"]).as_deref(),
+            Some("proton_9")
+        );
     }
 
     #[test]
@@ -239,17 +278,26 @@ mod tests {
         let plan = BTreeMap::from([("20".to_string(), ToolMapping::new("macneutron", 250))]);
         let merged = MappingPlanner::merged(&existing, &plan);
         assert_eq!(merged.len(), 1);
-        assert_eq!(name_at(&merged, &["20", "name"]).as_deref(), Some("proton_9"));
+        assert_eq!(
+            name_at(&merged, &["20", "name"]).as_deref(),
+            Some("proton_9")
+        );
     }
 
     #[test]
     fn legacy_and_native_entries_are_ours() {
-        let existing = vec![entry("1", "macneutron", true), entry("2", "macneutron-native", true)];
+        let existing = vec![
+            entry("1", "macneutron", true),
+            entry("2", "macneutron-native", true),
+        ];
         assert!(MappingPlanner::claimed_by_other_tools(&existing).is_empty());
         assert_eq!(MappingPlanner::current(&existing).len(), 2);
         let plan = BTreeMap::from([("1".to_string(), ToolMapping::new("macneutron-proton", 250))]);
         let merged = MappingPlanner::merged(&existing, &plan);
-        assert_eq!(name_at(&merged, &["1", "name"]).as_deref(), Some("macneutron-proton"));
+        assert_eq!(
+            name_at(&merged, &["1", "name"]).as_deref(),
+            Some("macneutron-proton")
+        );
         assert!(node_at(&merged, &["2"]).is_none());
     }
 }

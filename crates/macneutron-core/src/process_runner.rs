@@ -212,7 +212,8 @@ impl ProcessRunner for SystemProcessRunner {
                     let r = unsafe {
                         libc::kevent(kq.0, std::ptr::null(), 0, &mut event, 1, std::ptr::null())
                     };
-                    if r < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                    if r < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR)
+                    {
                         continue;
                     }
                     break r;
@@ -258,7 +259,14 @@ pub fn resolved_path() -> String {
             parts.push(segment.to_string());
         }
     }
-    for extra in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"] {
+    for extra in [
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        "/usr/bin",
+        "/bin",
+        "/usr/sbin",
+        "/sbin",
+    ] {
         if !parts.iter().any(|p| p == extra) {
             parts.push(extra.to_string());
         }
@@ -280,7 +288,13 @@ mod tests {
         let runner = SystemProcessRunner::new();
         let args = vec!["-c".to_string(), "exit 0".to_string()];
         let exit = runner
-            .run_with_exit_detail(Path::new("/bin/sh"), &args, &BTreeMap::new(), None, &mut |_| {})
+            .run_with_exit_detail(
+                Path::new("/bin/sh"),
+                &args,
+                &BTreeMap::new(),
+                None,
+                &mut |_| {},
+            )
             .unwrap();
         assert_eq!(exit.status, 0);
         assert!(!exit.killed_for_memory);

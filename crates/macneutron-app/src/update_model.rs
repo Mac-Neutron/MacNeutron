@@ -6,7 +6,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, SystemTime};
 
-use macneutron_core::{app_installer, updater, AppleScriptNotifier, Notifier, Release, SystemProcessRunner, UpdateOutcome};
+use macneutron_core::{
+    app_installer, updater, AppleScriptNotifier, Notifier, Release, SystemProcessRunner,
+    UpdateOutcome,
+};
 
 use crate::OnChange;
 
@@ -24,18 +27,26 @@ pub struct PlistDefaults {
 
 impl PlistDefaults {
     pub fn new(path: PathBuf) -> Self {
-        PlistDefaults { path, lock: Mutex::new(()) }
+        PlistDefaults {
+            path,
+            lock: Mutex::new(()),
+        }
     }
 
     /// The app's own domain. ponytail: cfprefsd caches this file; the AppKit layer supplies an NSUserDefaults-backed
     /// `Defaults` if the app and this file ever disagree.
     pub fn standard() -> Self {
-        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/"));
         Self::new(home.join(format!("Library/Preferences/{}.plist", updater::IDENTIFIER)))
     }
 
     fn read(&self) -> plist::Dictionary {
-        plist::Value::from_file(&self.path).ok().and_then(plist::Value::into_dictionary).unwrap_or_default()
+        plist::Value::from_file(&self.path)
+            .ok()
+            .and_then(plist::Value::into_dictionary)
+            .unwrap_or_default()
     }
 }
 
@@ -104,7 +115,10 @@ pub fn fetch(url: &str) -> Result<Vec<u8>, String> {
         .output()
         .map_err(|error| error.to_string())?;
     if !output.status.success() {
-        return Err(format!("the request failed (curl exit {})", output.status.code().unwrap_or(-1)));
+        return Err(format!(
+            "the request failed (curl exit {})",
+            output.status.code().unwrap_or(-1)
+        ));
     }
     Ok(output.stdout)
 }
@@ -115,10 +129,17 @@ pub fn open(bundle: &Path, configuration: &InstallerConfiguration) -> Result<(),
     if !configuration.allows_running_application_substitution {
         command.arg("-n");
     }
-    command.arg(bundle).arg("--args").args(&configuration.arguments);
+    command
+        .arg(bundle)
+        .arg("--args")
+        .args(&configuration.arguments);
     match command.status() {
         Ok(status) if status.success() => Ok(()),
-        Ok(status) => Err(format!("Couldn't open {} (open exit {}).", bundle.display(), status.code().unwrap_or(-1))),
+        Ok(status) => Err(format!(
+            "Couldn't open {} (open exit {}).",
+            bundle.display(),
+            status.code().unwrap_or(-1)
+        )),
         Err(error) => Err(error.to_string()),
     }
 }
@@ -144,15 +165,27 @@ pub struct UpdateModel {
 }
 
 impl UpdateModel {
-    pub fn new(current: &str, app: PathBuf, team: Option<String>, services: UpdateServices) -> Arc<UpdateModel> {
-        let automatic = services.defaults.value("checkForUpdates").and_then(|value| value.as_boolean()).unwrap_or(true);
+    pub fn new(
+        current: &str,
+        app: PathBuf,
+        team: Option<String>,
+        services: UpdateServices,
+    ) -> Arc<UpdateModel> {
+        let automatic = services
+            .defaults
+            .value("checkForUpdates")
+            .and_then(|value| value.as_boolean())
+            .unwrap_or(true);
         let hourly = services.hourly && team.is_some();
         let model = Arc::new(UpdateModel {
             current: current.to_string(),
             app,
             team,
             services,
-            state: Mutex::new(UpdateState { automatic, ..UpdateState::default() }),
+            state: Mutex::new(UpdateState {
+                automatic,
+                ..UpdateState::default()
+            }),
             on_change: OnChange::default(),
         });
         if hourly {
@@ -187,7 +220,9 @@ impl UpdateModel {
 
     pub fn set_automatic(&self, on: bool) {
         self.mutate(|state| state.automatic = on);
-        self.services.defaults.set("checkForUpdates", plist::Value::Boolean(on));
+        self.services
+            .defaults
+            .set("checkForUpdates", plist::Value::Boolean(on));
     }
 
     /// Asks GitHub now. A version found for the first time posts one notification. A failed check is retried at the
@@ -199,22 +234,36 @@ impl UpdateModel {
         match (self.services.get)(updater::RELEASES) {
             Ok(data) => {
                 let defaults = &self.services.defaults;
-                defaults.set("lastUpdateCheck", plist::Value::Date((self.services.now)().into()));
+                defaults.set(
+                    "lastUpdateCheck",
+                    plist::Value::Date((self.services.now)().into()),
+                );
                 let available = updater::pick(&data, &self.current);
                 let current = &self.current;
                 self.mutate(|state| {
-                    state.notice = available.is_none().then(|| format!("MacNeutron {current} is up to date."));
+                    state.notice = available
+                        .is_none()
+                        .then(|| format!("MacNeutron {current} is up to date."));
                     state.available = available.clone();
                 });
                 if let Some(release) = available {
                     let notified = defaults.value("notifiedUpdate");
-                    if notified.as_ref().and_then(plist::Value::as_string) != Some(&release.version) {
-                        defaults.set("notifiedUpdate", plist::Value::String(release.version.clone()));
-                        self.services.notifier.post("MacNeutron", &format!("MacNeutron {} is available.", release.version));
+                    if notified.as_ref().and_then(plist::Value::as_string) != Some(&release.version)
+                    {
+                        defaults.set(
+                            "notifiedUpdate",
+                            plist::Value::String(release.version.clone()),
+                        );
+                        self.services.notifier.post(
+                            "MacNeutron",
+                            &format!("MacNeutron {} is available.", release.version),
+                        );
                     }
                 }
             }
-            Err(error) => self.mutate(|state| state.notice = Some(format!("Couldn't check for updates: {error}"))),
+            Err(error) => self.mutate(|state| {
+                state.notice = Some(format!("Couldn't check for updates: {error}"))
+            }),
         }
     }
 
@@ -231,7 +280,11 @@ impl UpdateModel {
         if !self.enabled() || !self.state.lock().unwrap().automatic {
             return;
         }
-        let last = self.services.defaults.value("lastUpdateCheck").and_then(|value| value.as_date());
+        let last = self
+            .services
+            .defaults
+            .value("lastUpdateCheck")
+            .and_then(|value| value.as_date());
         if let Some(last) = last {
             let since = (self.services.now)().duration_since(last.into());
             if !matches!(since, Ok(elapsed) if elapsed >= Duration::from_secs(24 * 3600)) {
@@ -244,27 +297,46 @@ impl UpdateModel {
     /// How `install` opens the downloaded installer: with --from-app, as a new process, never an Install MacNeutron
     /// already running (one the player opened, which would ask again and never get the argument).
     pub fn installer_configuration() -> InstallerConfiguration {
-        InstallerConfiguration { arguments: vec!["--from-app".into()], allows_running_application_substitution: false }
+        InstallerConfiguration {
+            arguments: vec!["--from-app".into()],
+            allows_running_application_substitution: false,
+        }
     }
 
     /// Downloads, verifies and installs the available release over this app, then relaunches it; a copy it can't replace
     /// (opened from Downloads) opens the release's installer instead, which quits it and installs into Applications.
     pub fn install(&self) {
-        let Some(team) = self.team.clone() else { return };
+        let Some(team) = self.team.clone() else {
+            return;
+        };
         let release = self.mutate(|state| {
             let release = state.available.clone().filter(|_| !state.working)?;
             state.working = true;
-            state.notice = Some(format!("Downloading and checking MacNeutron {}…", release.version));
+            state.notice = Some(format!(
+                "Downloading and checking MacNeutron {}…",
+                release.version
+            ));
             Some(release)
         });
         let Some(release) = release else { return };
         let runner = SystemProcessRunner::new();
-        let outcome = updater::update(&release, &self.app, &team, &app_installer::target(), &runner, &updater::default_fetch())
-            .map_err(|error| error.to_string())
-            .and_then(|outcome| match outcome {
-                UpdateOutcome::Swapped(work) => updater::relaunch(&self.app, &work).map_err(|error| error.to_string()),
-                UpdateOutcome::Installer(bundle) => (self.services.open)(&bundle, &Self::installer_configuration()),
-            });
+        let outcome = updater::update(
+            &release,
+            &self.app,
+            &team,
+            &app_installer::target(),
+            &runner,
+            &updater::default_fetch(),
+        )
+        .map_err(|error| error.to_string())
+        .and_then(|outcome| match outcome {
+            UpdateOutcome::Swapped(work) => {
+                updater::relaunch(&self.app, &work).map_err(|error| error.to_string())
+            }
+            UpdateOutcome::Installer(bundle) => {
+                (self.services.open)(&bundle, &Self::installer_configuration())
+            }
+        });
         match outcome {
             Ok(()) => (self.services.terminate)(),
             Err(error) => {

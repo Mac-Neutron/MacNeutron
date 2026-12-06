@@ -13,7 +13,10 @@ impl fmt::Display for CompatContextError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             CompatContextError::Missing(name) => {
-                write!(f, "{name} is not set; macneutron launch must be started by Steam")
+                write!(
+                    f,
+                    "{name} is not set; macneutron launch must be started by Steam"
+                )
             }
         }
     }
@@ -63,25 +66,40 @@ mod tests {
     use std::collections::BTreeMap;
 
     fn env(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
 
     #[test]
     fn reads_steam_compat_environment() {
         let context = CompatContext::new(&env(&[
-            ("STEAM_COMPAT_DATA_PATH", "/Users/me/Library/Application Support/Steam/steamapps/compatdata/42"),
+            (
+                "STEAM_COMPAT_DATA_PATH",
+                "/Users/me/Library/Application Support/Steam/steamapps/compatdata/42",
+            ),
             ("SteamAppId", "42"),
         ]))
         .unwrap();
         assert_eq!(context.app_id, "42");
-        assert_eq!(context.prefix(), PathBuf::from("/Users/me/Library/Application Support/Steam/steamapps/compatdata/42/pfx"));
+        assert_eq!(
+            context.prefix(),
+            PathBuf::from(
+                "/Users/me/Library/Application Support/Steam/steamapps/compatdata/42/pfx"
+            )
+        );
         assert_eq!(context.version_file().file_name().unwrap(), "version");
         assert_eq!(context.lock_file().file_name().unwrap(), "macneutron.lock");
     }
 
     #[test]
     fn app_id_defaults_to_zero() {
-        let context = CompatContext::new(&env(&[("STEAM_COMPAT_DATA_PATH", "/tmp/x"), ("SteamAppId", "")])).unwrap();
+        let context = CompatContext::new(&env(&[
+            ("STEAM_COMPAT_DATA_PATH", "/tmp/x"),
+            ("SteamAppId", ""),
+        ]))
+        .unwrap();
         assert_eq!(context.app_id, "0");
     }
 
@@ -89,7 +107,9 @@ mod tests {
     fn missing_data_path_is_an_error() {
         assert_eq!(
             CompatContext::new(&env(&[("SteamAppId", "42")])),
-            Err(CompatContextError::Missing("STEAM_COMPAT_DATA_PATH".to_string()))
+            Err(CompatContextError::Missing(
+                "STEAM_COMPAT_DATA_PATH".to_string()
+            ))
         );
     }
 }

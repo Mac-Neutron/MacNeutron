@@ -59,9 +59,16 @@ mod tests {
         let identity = CodeIdentity::of(&bundle).expect("signed");
         assert_eq!(identity.len(), 40);
         assert!(identity.chars().all(|c| "0123456789abcdef".contains(c)));
-        let out = Command::new("/usr/bin/codesign").arg("-dvvv").arg(&bundle).output().unwrap();
+        let out = Command::new("/usr/bin/codesign")
+            .arg("-dvvv")
+            .arg(&bundle)
+            .output()
+            .unwrap();
         let text = String::from_utf8_lossy(&out.stderr).into_owned();
-        let hash = text.lines().find_map(|l| l.strip_prefix("CDHash=")).map(str::to_string);
+        let hash = text
+            .lines()
+            .find_map(|l| l.strip_prefix("CDHash="))
+            .map(str::to_string);
         assert_eq!(Some(identity), hash);
     }
 
@@ -85,7 +92,12 @@ mod tests {
     fn resigning_identical_bits_keeps_the_identity() {
         let bundle = signed(&make_temp_dir());
         let before = CodeIdentity::of(&bundle).expect("signed");
-        let status = Command::new("/usr/bin/codesign").args(["-s", "-", "-f"]).arg(&bundle).output().unwrap().status;
+        let status = Command::new("/usr/bin/codesign")
+            .args(["-s", "-", "-f"])
+            .arg(&bundle)
+            .output()
+            .unwrap()
+            .status;
         assert!(status.success());
         assert_eq!(CodeIdentity::of(&bundle), Some(before));
     }
@@ -98,7 +110,9 @@ mod tests {
         let mut plist = plist::Dictionary::new();
         plist.insert("CFBundleExecutable".into(), plist::Value::from("wine"));
         std::fs::create_dir_all(unsigned.join("Contents/MacOS")).unwrap();
-        plist::Value::Dictionary(plist).to_file_xml(unsigned.join("Contents/Info.plist")).unwrap();
+        plist::Value::Dictionary(plist)
+            .to_file_xml(unsigned.join("Contents/Info.plist"))
+            .unwrap();
         write("#!/bin/sh\n", &unsigned.join("Contents/MacOS/wine"), true);
         assert_eq!(CodeIdentity::of(&unsigned), None);
     }

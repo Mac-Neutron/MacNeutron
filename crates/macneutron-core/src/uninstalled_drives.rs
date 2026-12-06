@@ -18,22 +18,33 @@ impl UninstalledDrives {
     /// games, and a drive without the record stays. Nothing when libraryfolders.vdf can't be read, and never a drive
     /// whose VM runs (run-guest.sh holds its run lock). Returns one launcher.log line per drive deleted.
     pub fn remove(vm: &Path, steam: &SteamLocation) -> Vec<String> {
-        let Some(listed) = steam.listed_app_ids() else { return Vec::new() };
+        let Some(listed) = steam.listed_app_ids() else {
+            return Vec::new();
+        };
         let installed = steam.installed_app_ids();
         let libraries = steam.libraries();
         let state = vm.join("state");
         let runs = vm.join("runs");
         let mut lines: Vec<String> = Vec::new();
-        let Ok(entries) = std::fs::read_dir(&state) else { return lines };
-        let mut names: Vec<String> = entries.flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
+        let Ok(entries) = std::fs::read_dir(&state) else {
+            return lines;
+        };
+        let mut names: Vec<String> = entries
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect();
         names.sort();
         for name in names {
             // A Steam app's drive only: not a test's (fonts.img), nor 0.img.
-            let Some(id) = Self::drive_id(&name) else { continue };
+            let Some(id) = Self::drive_id(&name) else {
+                continue;
+            };
             if id == 0 || id >= 0x8000_0000 || listed.contains(&id) || installed.contains(&id) {
                 continue;
             }
-            let Ok(ran_from) = std::fs::read_to_string(runs.join(format!("{id}/library"))) else { continue };
+            let Ok(ran_from) = std::fs::read_to_string(runs.join(format!("{id}/library"))) else {
+                continue;
+            };
             let ran_from = PathBuf::from(ran_from.trim_end());
             if !libraries.iter().any(|l| posix::same_path(l, &ran_from)) {
                 continue;
@@ -50,13 +61,17 @@ impl UninstalledDrives {
                 state.join(format!("{id}.dxmt")),
                 runs.join(format!("{id}")),
             ];
-            let bytes = Self::file_bytes(&image) + folders.iter().map(|f| OrphanPrefixes::size(f)).sum::<i64>();
+            let bytes = Self::file_bytes(&image)
+                + folders.iter().map(|f| OrphanPrefixes::size(f)).sum::<i64>();
             // The drive first: one that can't go keeps its folders, the library record among them, for the next round.
             let _ = std::fs::remove_file(&image);
             if image.exists() {
                 continue;
             }
-            for item in folders.iter().chain(std::iter::once(&runs.join(format!("{id}.lock")))) {
+            for item in folders
+                .iter()
+                .chain(std::iter::once(&runs.join(format!("{id}.lock"))))
+            {
                 if item.is_dir() {
                     let _ = std::fs::remove_dir_all(item);
                 } else {
@@ -86,10 +101,8 @@ impl UninstalledDrives {
     fn file_bytes(path: &Path) -> i64 {
         use std::os::unix::fs::MetadataExt;
         match std::fs::metadata(path) {
-            Ok(meta) if meta.is_file() => {
-                crate::orphan_prefixes::apfs_private_size(path)
-                    .unwrap_or_else(|| meta.blocks() as i64 * 512)
-            }
+            Ok(meta) if meta.is_file() => crate::orphan_prefixes::apfs_private_size(path)
+                .unwrap_or_else(|| meta.blocks() as i64 * 512),
             _ => 0,
         }
     }
@@ -124,7 +137,11 @@ mod tests {
             )
         }
         let more = more.map(|(p, a)| library("1", p, a)).unwrap_or_default();
-        format!("\"libraryfolders\"\n{{\n{}{}}}\n", library("0", &root.to_string_lossy(), apps), more)
+        format!(
+            "\"libraryfolders\"\n{{\n{}{}}}\n",
+            library("0", &root.to_string_lossy(), apps),
+            more
+        )
     }
 
     struct Env {
@@ -154,11 +171,22 @@ mod tests {
         let steam_root = root.join("steam");
         std::fs::create_dir_all(steam_root.join("steamapps")).unwrap();
         let vm = root.join("vm");
-        for n in ["231350.img", "555.img", "999.img", "0.img", "fonts.img", "999.tpm/id", "999.dxmt/x"] {
+        for n in [
+            "231350.img",
+            "555.img",
+            "999.img",
+            "0.img",
+            "fonts.img",
+            "999.tpm/id",
+            "999.dxmt/x",
+        ] {
             write(&vm.join("state").join(n), "disk");
         }
         for id in ["231350", "555", "999", "0"] {
-            write(&vm.join("runs").join(id).join("library"), &steam_root.join("steamapps").to_string_lossy());
+            write(
+                &vm.join("runs").join(id).join("library"),
+                &steam_root.join("steamapps").to_string_lossy(),
+            );
         }
         write(&vm.join("runs/999/console.log"), "console");
         write(&vm.join("runs/999.lock"), "");
@@ -167,16 +195,34 @@ mod tests {
             &steam.root.join("steamapps/libraryfolders.vdf"),
             &library_folders(&steam.root, &["231350", "555"], None),
         );
-        write(&steam.root.join("steamapps/appmanifest_231350.acf"), "\"AppState\"\n{\n\"appid\" \"231350\"\n}\n");
-        Env { _root: root, steam, vm }
+        write(
+            &steam.root.join("steamapps/appmanifest_231350.acf"),
+            "\"AppState\"\n{\n\"appid\" \"231350\"\n}\n",
+        );
+        Env {
+            _root: root,
+            steam,
+            vm,
+        }
     }
 
     fn exists(vm: &Path, path: &str) -> bool {
         std::fs::symlink_metadata(vm.join(path)).is_ok()
     }
 
-    const APP999: [&str; 5] = ["state/999.img", "state/999.tpm", "state/999.dxmt", "runs/999", "runs/999.lock"];
-    const KEPT: [&str; 4] = ["state/231350.img", "state/555.img", "state/0.img", "state/fonts.img"];
+    const APP999: [&str; 5] = [
+        "state/999.img",
+        "state/999.tpm",
+        "state/999.dxmt",
+        "runs/999",
+        "runs/999.lock",
+    ];
+    const KEPT: [&str; 4] = [
+        "state/231350.img",
+        "state/555.img",
+        "state/0.img",
+        "state/fonts.img",
+    ];
 
     #[test]
     fn an_uninstalled_games_drive_goes() {
@@ -189,7 +235,9 @@ mod tests {
             assert!(exists(&env.vm, path), "{path} was deleted");
         }
         assert_eq!(lines.len(), 1);
-        assert!(lines[0].starts_with("deleted the game VM drive of app 999: Steam uninstalled it ("));
+        assert!(
+            lines[0].starts_with("deleted the game VM drive of app 999: Steam uninstalled it (")
+        );
     }
 
     #[test]
@@ -224,8 +272,18 @@ mod tests {
         let steam = SteamLocation::new(root.join("Steam"));
         let file = steam.root.join("steamapps/libraryfolders.vdf");
         assert_eq!(steam.listed_app_ids(), None);
-        write(&file, &library_folders(&steam.root, &["231350"], Some(("/Volumes/Games", &["555", "872200"]))));
-        assert_eq!(steam.listed_app_ids(), Some([231350, 555, 872200].into_iter().collect()));
+        write(
+            &file,
+            &library_folders(
+                &steam.root,
+                &["231350"],
+                Some(("/Volumes/Games", &["555", "872200"])),
+            ),
+        );
+        assert_eq!(
+            steam.listed_app_ids(),
+            Some([231350, 555, 872200].into_iter().collect())
+        );
         write(&file, "\"libraryfolders\"\n{\n");
         assert_eq!(steam.listed_app_ids(), None);
         let _ = std::fs::remove_dir_all(&root);

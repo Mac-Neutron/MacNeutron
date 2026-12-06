@@ -52,11 +52,19 @@ impl PlayerData {
         // have.
         // Steam's own `steamuser` (its cloud files, handed back beside the new profile) is never the one Wine reads.
         let profiles: Vec<String> = if new_users.len() > 1 {
-            new_users.iter().filter(|u| !u.eq_ignore_ascii_case("steamuser")).cloned().collect()
+            new_users
+                .iter()
+                .filter(|u| !u.eq_ignore_ascii_case("steamuser"))
+                .cloned()
+                .collect()
         } else {
             new_users.clone()
         };
-        let live: Option<&String> = if profiles.len() == 1 { profiles.first() } else { None };
+        let live: Option<&String> = if profiles.len() == 1 {
+            profiles.first()
+        } else {
+            None
+        };
         let mut ordered: Vec<String> = Vec::new();
         ordered.extend(old_users.iter().filter(|u| Some(*u) == live).cloned());
         ordered.extend(old_users.iter().filter(|u| Some(*u) != live).cloned());
@@ -78,7 +86,12 @@ impl PlayerData {
                             result.failed += 1;
                             continue;
                         }
-                        Self::copy_tree(&old.join(&rel), &new.join(&destination), folder, &mut result);
+                        Self::copy_tree(
+                            &old.join(&rel),
+                            &new.join(&destination),
+                            folder,
+                            &mut result,
+                        );
                     }
                 }
             }
@@ -94,7 +107,9 @@ impl PlayerData {
             Kind::Other => return (Vec::new(), 1),
             Kind::Directory => {}
         }
-        let Ok(entries) = std::fs::read_dir(&dir) else { return (Vec::new(), 1) };
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return (Vec::new(), 1);
+        };
         let names: Vec<String> = entries
             .flatten()
             .filter_map(|e| e.file_name().into_string().ok())
@@ -127,7 +142,11 @@ impl PlayerData {
                     }
                 }
                 Err(err) => {
-                    return if err.raw_os_error() == Some(libc::ENOENT) { Kind::Missing } else { Kind::Other };
+                    return if err.raw_os_error() == Some(libc::ENOENT) {
+                        Kind::Missing
+                    } else {
+                        Kind::Other
+                    };
                 }
             }
         }
@@ -143,7 +162,9 @@ impl PlayerData {
         if !parent.is_empty() && Self::kind(base, parent) != Kind::Directory {
             return false;
         }
-        let Ok(meta) = std::fs::symlink_metadata(base.join(relative)) else { return false };
+        let Ok(meta) = std::fs::symlink_metadata(base.join(relative)) else {
+            return false;
+        };
         meta.file_type().is_symlink()
     }
 
@@ -175,7 +196,10 @@ impl PlayerData {
             result.failed += 1;
             return;
         };
-        let mut names: Vec<String> = entries.flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
+        let mut names: Vec<String> = entries
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect();
         names.sort();
         for name in names {
             let from = source.join(&name);
@@ -201,11 +225,12 @@ impl PlayerData {
                 }
                 let temp = destination.join(Self::TEMP_NAME);
                 let _ = std::fs::remove_file(&temp); // a killed carry's part-copy
-                // COPYFILE_CLONE: an APFS clone, else a copy; it includes COPYFILE_EXCL. RENAME_EXCL never replaces a
-                // file; a volume without it (ENOTSUP) gets a plain rename: under the prefix lock with no wineserver,
-                // nothing else writes there since the lstat above.
+                                                     // COPYFILE_CLONE: an APFS clone, else a copy; it includes COPYFILE_EXCL. RENAME_EXCL never replaces a
+                                                     // file; a volume without it (ENOTSUP) gets a plain rename: under the prefix lock with no wineserver,
+                                                     // nothing else writes there since the lstat above.
                 let cloned = posix::clone_file(&from, &temp);
-                let renamed = cloned && (posix::rename_excl(&temp, &to) || posix::rename(&temp, &to));
+                let renamed =
+                    cloned && (posix::rename_excl(&temp, &to) || posix::rename(&temp, &to));
                 if !renamed {
                     let _ = std::fs::remove_file(&temp);
                     result.failed += 1;
@@ -234,14 +259,19 @@ impl PlayerData {
         }
         let old_text = std::fs::read_to_string(old)?;
         let mut new_text = std::fs::read_to_string(new)?;
-        let taken: HashSet<String> = Self::sections(&new_text).into_iter().map(|s| s.name.to_lowercase()).collect();
+        let taken: HashSet<String> = Self::sections(&new_text)
+            .into_iter()
+            .map(|s| s.name.to_lowercase())
+            .collect();
         let carried: Vec<Section> = Self::sections(&old_text)
             .into_iter()
             .filter(|section| {
                 let path: Vec<&str> = section.name.split("\\\\").collect();
                 path.len() > 1
                     && path[0].eq_ignore_ascii_case("software")
-                    && !Self::SYSTEM_VENDORS.iter().any(|v| v.eq_ignore_ascii_case(path[1]))
+                    && !Self::SYSTEM_VENDORS
+                        .iter()
+                        .any(|v| v.eq_ignore_ascii_case(path[1]))
                     && !taken.contains(&section.name.to_lowercase())
             })
             .collect();
@@ -359,7 +389,10 @@ mod tests {
     fn carries_files_and_registry_keys_once() {
         let old = Fixture::new("carry-old");
         let new = Fixture::new("carry-new");
-        old.write("drive_c/users/steamuser/AppData/Local/Game/save.sav", "save");
+        old.write(
+            "drive_c/users/steamuser/AppData/Local/Game/save.sav",
+            "save",
+        );
         old.write(
             "user.reg",
             "WINE REGISTRY Version 2\n[Software\\\\Epic Games\\\\Unreal] 1\n\"AccountId\"=\"abc\"\n",
@@ -369,7 +402,11 @@ mod tests {
         let carried = PlayerData::carry(&old.dir, &new.dir);
         assert_eq!(carried.files, 1);
         assert_eq!(carried.keys, 1);
-        assert_eq!(new.file("drive_c/users/steamuser/AppData/Local/Game/save.sav").as_deref(), Some("save"));
+        assert_eq!(
+            new.file("drive_c/users/steamuser/AppData/Local/Game/save.sav")
+                .as_deref(),
+            Some("save")
+        );
         assert!(new.file("user.reg").unwrap().contains("Epic Games"));
     }
 
@@ -379,13 +416,33 @@ mod tests {
         let new = Fixture::new("nowover-new");
         old.write("drive_c/users/steamuser/AppData/Roaming/Game/a.cfg", "old");
         old.write("drive_c/users/steamuser/AppData/Roaming/Game/b.cfg", "old");
-        old.write("drive_c/users/steamuser/AppData/Local/Temp/junk.tmp", "junk");
-        old.write("drive_c/users/steamuser/AppData/Local/Microsoft/Windows/x.dat", "x");
-        old.write("drive_c/users/steamuser/AppData/Roaming/Microsoft/Crypto/y.dat", "y");
-        new.write("drive_c/users/steamuser/AppData/Roaming/Game/a.cfg", "fresh");
+        old.write(
+            "drive_c/users/steamuser/AppData/Local/Temp/junk.tmp",
+            "junk",
+        );
+        old.write(
+            "drive_c/users/steamuser/AppData/Local/Microsoft/Windows/x.dat",
+            "x",
+        );
+        old.write(
+            "drive_c/users/steamuser/AppData/Roaming/Microsoft/Crypto/y.dat",
+            "y",
+        );
+        new.write(
+            "drive_c/users/steamuser/AppData/Roaming/Game/a.cfg",
+            "fresh",
+        );
         let carried = PlayerData::carry(&old.dir, &new.dir);
-        assert_eq!(new.file("drive_c/users/steamuser/AppData/Roaming/Game/a.cfg").as_deref(), Some("fresh"));
-        assert_eq!(new.file("drive_c/users/steamuser/AppData/Roaming/Game/b.cfg").as_deref(), Some("old"));
+        assert_eq!(
+            new.file("drive_c/users/steamuser/AppData/Roaming/Game/a.cfg")
+                .as_deref(),
+            Some("fresh")
+        );
+        assert_eq!(
+            new.file("drive_c/users/steamuser/AppData/Roaming/Game/b.cfg")
+                .as_deref(),
+            Some("old")
+        );
         assert!(!new.exists("drive_c/users/steamuser/AppData/Local/Temp/junk.tmp"));
         assert!(!new.exists("drive_c/users/steamuser/AppData/Local/Microsoft/Windows/x.dat"));
         assert!(!new.exists("drive_c/users/steamuser/AppData/Roaming/Microsoft/Crypto/y.dat"));
@@ -396,10 +453,17 @@ mod tests {
     fn maps_the_old_user_onto_the_new_one() {
         let old = Fixture::new("map-old");
         let new = Fixture::new("map-new");
-        old.write("drive_c/users/steamuser/AppData/Local/Game/Saved/save.sav", "save");
+        old.write(
+            "drive_c/users/steamuser/AppData/Local/Game/Saved/save.sav",
+            "save",
+        );
         new.mkdir("drive_c/users/player");
         PlayerData::carry(&old.dir, &new.dir);
-        assert_eq!(new.file("drive_c/users/player/AppData/Local/Game/Saved/save.sav").as_deref(), Some("save"));
+        assert_eq!(
+            new.file("drive_c/users/player/AppData/Local/Game/Saved/save.sav")
+                .as_deref(),
+            Some("save")
+        );
         assert!(!new.exists("drive_c/users/steamuser/AppData/Local/Game/Saved/save.sav"));
     }
 
@@ -412,15 +476,28 @@ mod tests {
         mac.mkdir("new");
         old.write("drive_c/users/steamuser/Saved Games/real.sav", "real");
         old.mkdir("drive_c/users/steamuser/Documents");
-        old.symlink("drive_c/users/steamuser/Saved Games/linked", &mac.dir.join("old").to_string_lossy());
+        old.symlink(
+            "drive_c/users/steamuser/Saved Games/linked",
+            &mac.dir.join("old").to_string_lossy(),
+        );
         new.mkdir("drive_c/users/steamuser");
         // Wine's new Documents is a link to the Mac's folder.
-        new.symlink("drive_c/users/steamuser/Documents", &mac.dir.join("new").to_string_lossy());
+        new.symlink(
+            "drive_c/users/steamuser/Documents",
+            &mac.dir.join("new").to_string_lossy(),
+        );
         let carried = PlayerData::carry(&old.dir, &new.dir);
-        assert_eq!(new.file("drive_c/users/steamuser/Saved Games/real.sav").as_deref(), Some("real"));
+        assert_eq!(
+            new.file("drive_c/users/steamuser/Saved Games/real.sav")
+                .as_deref(),
+            Some("real")
+        );
         assert!(!new.exists("drive_c/users/steamuser/Saved Games/linked/notes.txt"));
         // Nothing was written through the Mac's Documents link either.
-        let entries: Vec<_> = std::fs::read_dir(mac.dir.join("new")).unwrap().flatten().collect();
+        let entries: Vec<_> = std::fs::read_dir(mac.dir.join("new"))
+            .unwrap()
+            .flatten()
+            .collect();
         assert!(entries.is_empty());
         assert!(carried.failed >= 1);
     }
@@ -429,7 +506,10 @@ mod tests {
     fn unreadable_registry_is_counted_and_the_files_still_carry() {
         let old = Fixture::new("badreg-old");
         let new = Fixture::new("badreg-new");
-        old.write("drive_c/users/steamuser/AppData/Local/Game/save.sav", "save");
+        old.write(
+            "drive_c/users/steamuser/AppData/Local/Game/save.sav",
+            "save",
+        );
         // An old user.reg that can't be read (it's a directory).
         old.mkdir("user.reg");
         new.write("drive_c/users/steamuser/.keep", "");

@@ -60,10 +60,15 @@ impl VMToolsInstaller {
             }
         };
         let stamp = vm.join("tools.identity");
-        let items: Vec<(String, PathBuf)> = Self::ITEMS.iter().map(|i| (i.to_string(), source(i))).collect();
+        let items: Vec<(String, PathBuf)> = Self::ITEMS
+            .iter()
+            .map(|i| (i.to_string(), source(i)))
+            .collect();
         let wanted = format!("{}\n", Self::digest(&items)?);
         let installing = vm.join(".installing");
-        let stamp_matches = std::fs::read_to_string(&stamp).map(|s| s == wanted).unwrap_or(false);
+        let stamp_matches = std::fs::read_to_string(&stamp)
+            .map(|s| s == wanted)
+            .unwrap_or(false);
         if stamp_matches && Self::ITEMS.iter().all(|item| vm.join(item).exists()) {
             let _ = std::fs::remove_file(&installing); // a crash between the stamp and the marker's removal
             return Ok(VMToolsInstallOutcome::Unchanged);
@@ -78,7 +83,10 @@ impl VMToolsInstaller {
         }
         for item in Self::ITEMS.iter() {
             let source_path = source(item).to_string_lossy().into_owned();
-            let new_path = vm.join(format!("{item}.new")).to_string_lossy().into_owned();
+            let new_path = vm
+                .join(format!("{item}.new"))
+                .to_string_lossy()
+                .into_owned();
             let status = runner
                 .run(
                     Path::new("/bin/cp"),
@@ -117,15 +125,22 @@ impl VMToolsInstaller {
         for item in Self::ITEMS.iter() {
             let new = vm.join(format!("{item}.new"));
             let old = vm.join(item);
-            let swapped = if old.exists() { posix::rename_swap(&new, &old) } else { posix::rename(&new, &old) };
+            let swapped = if old.exists() {
+                posix::rename_swap(&new, &old)
+            } else {
+                posix::rename(&new, &old)
+            };
             if !swapped {
-                return Err(RuntimeInstallError::SwapFailed(std::io::Error::last_os_error().raw_os_error().unwrap_or(0)));
+                return Err(RuntimeInstallError::SwapFailed(
+                    std::io::Error::last_os_error().raw_os_error().unwrap_or(0),
+                ));
             }
             let _ = posix::remove_item(&vm.join(format!("{item}.new"))); // the old item, after a swap
             crate::runtime_installer::scrub_tree_xattrs(&old);
         }
         let _ = std::fs::remove_file(vm.join("macneutron-vm"));
-        std::fs::write(&stamp, wanted.as_bytes()).map_err(|e| RuntimeInstallError::Io(e.to_string()))?;
+        std::fs::write(&stamp, wanted.as_bytes())
+            .map_err(|e| RuntimeInstallError::Io(e.to_string()))?;
         let _ = std::fs::remove_file(&installing);
         Ok(VMToolsInstallOutcome::Installed)
     }
@@ -155,7 +170,10 @@ impl VMToolsInstaller {
         let optional_sources = [
             ("Steam.dll", install.legacy_steam_dll()),
             ("steamclient.dll", install.steam_client32()),
-            ("GameOverlayRenderer64.dll", install.game_overlay_renderer64()),
+            (
+                "GameOverlayRenderer64.dll",
+                install.game_overlay_renderer64(),
+            ),
             ("GameOverlayRenderer.dll", install.game_overlay_renderer32()),
         ];
         for (name, src) in optional_sources {
@@ -181,7 +199,11 @@ impl VMToolsInstaller {
             let status = runner
                 .run(
                     Path::new("/usr/bin/codesign"),
-                    &["--verify".into(), "--strict".into(), file.to_string_lossy().into_owned()],
+                    &[
+                        "--verify".into(),
+                        "--strict".into(),
+                        file.to_string_lossy().into_owned(),
+                    ],
                     &BTreeMap::new(),
                     None,
                 )
@@ -196,7 +218,9 @@ impl VMToolsInstaller {
 
     fn is_macho(path: &Path) -> bool {
         use std::io::Read;
-        let Ok(mut file) = std::fs::File::open(path) else { return false };
+        let Ok(mut file) = std::fs::File::open(path) else {
+            return false;
+        };
         let mut magic = [0u8; 4];
         if file.read_exact(&mut magic).is_err() {
             return false;
@@ -218,7 +242,11 @@ impl VMToolsInstaller {
             }
             relative_paths.sort();
             for relative in relative_paths {
-                let file = if relative.is_empty() { url.clone() } else { url.join(&relative) };
+                let file = if relative.is_empty() {
+                    url.clone()
+                } else {
+                    url.join(&relative)
+                };
                 match posix::kind(&file) {
                     posix::Kind::Link => {
                         let target = std::fs::read_link(&file)
@@ -231,7 +259,8 @@ impl VMToolsInstaller {
                     }
                     _ => {
                         hash.update(format!("f {name}/{relative}\0").as_bytes());
-                        let bytes = std::fs::read(&file).map_err(|e| RuntimeInstallError::Io(e.to_string()))?;
+                        let bytes = std::fs::read(&file)
+                            .map_err(|e| RuntimeInstallError::Io(e.to_string()))?;
                         hash.update(&bytes);
                     }
                 }
@@ -296,7 +325,9 @@ fn walk(root: &Path) -> Vec<String> {
     found
 }
 fn walk_into(root: &Path, current: &Path, found: &mut Vec<String>) {
-    let Ok(entries) = std::fs::read_dir(current) else { return };
+    let Ok(entries) = std::fs::read_dir(current) else {
+        return;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
         if let Ok(relative) = path.strip_prefix(root) {
@@ -311,13 +342,24 @@ fn walk_into(root: &Path, current: &Path, found: &mut Vec<String>) {
 /// The first running executable under the folder, by its real path (the kernel reports /private/var/…) or as given.
 fn running_under(vm: &Path, running_executables: &dyn Fn() -> Vec<String>) -> Option<String> {
     let given = vm.to_string_lossy().into_owned();
-    let roots: Vec<String> = [given.clone(), posix::real_path(Path::new(&given)).unwrap_or(given)]
-        .into_iter()
-        .map(|root| if root.ends_with('/') { root } else { format!("{root}/") })
-        .collect();
+    let roots: Vec<String> = [
+        given.clone(),
+        posix::real_path(Path::new(&given)).unwrap_or(given),
+    ]
+    .into_iter()
+    .map(|root| {
+        if root.ends_with('/') {
+            root
+        } else {
+            format!("{root}/")
+        }
+    })
+    .collect();
     running_executables().into_iter().find(|path| {
         let real = posix::real_path(Path::new(path)).unwrap_or_else(|| path.clone());
-        roots.iter().any(|root| real.starts_with(root.as_str()) || path.starts_with(root.as_str()))
+        roots
+            .iter()
+            .any(|root| real.starts_with(root.as_str()) || path.starts_with(root.as_str()))
     })
 }
 
@@ -367,7 +409,8 @@ mod tests {
     fn copying_runner() -> FakeRunner {
         FakeRunner::new(|call| {
             if call.tool == "cp" {
-                let _ = copy_recursive(Path::new(&call.arguments[2]), Path::new(&call.arguments[3]));
+                let _ =
+                    copy_recursive(Path::new(&call.arguments[2]), Path::new(&call.arguments[3]));
             }
             0
         })
@@ -387,7 +430,12 @@ mod tests {
         }
     }
 
-    fn install(tools: &Path, scripts: Option<&Path>, vm: &Path, running: &[String]) -> Result<VMToolsInstallOutcome, RuntimeInstallError> {
+    fn install(
+        tools: &Path,
+        scripts: Option<&Path>,
+        vm: &Path,
+        running: &[String],
+    ) -> Result<VMToolsInstallOutcome, RuntimeInstallError> {
         let runner = copying_runner();
         let running = running.to_vec();
         VMToolsInstaller::install(tools, scripts, vm, &runner, &|| running.clone())
@@ -397,12 +445,21 @@ mod tests {
     fn installs_every_item_and_records_the_identity() {
         let tools = make_tools("a");
         let vm = empty_folder();
-        assert_eq!(install(&tools, None, &vm, &[]).unwrap(), VMToolsInstallOutcome::Installed);
+        assert_eq!(
+            install(&tools, None, &vm, &[]).unwrap(),
+            VMToolsInstallOutcome::Installed
+        );
         for item in VMToolsInstaller::ITEMS {
             assert!(vm.join(item).exists(), "{item}");
         }
-        assert_eq!(text(&vm.join("libkrun/libkrun.1.dylib")).unwrap(), "a libkrun/libkrun.1.dylib\n");
-        assert_eq!(text(&vm.join("tools.identity")).unwrap().chars().count(), 65);
+        assert_eq!(
+            text(&vm.join("libkrun/libkrun.1.dylib")).unwrap(),
+            "a libkrun/libkrun.1.dylib\n"
+        );
+        assert_eq!(
+            text(&vm.join("tools.identity")).unwrap().chars().count(),
+            65
+        );
     }
 
     #[test]
@@ -411,8 +468,14 @@ mod tests {
         let tools = make_tools("a");
         let vm = empty_folder();
         let _ = install(&tools, None, &vm, &[]).unwrap();
-        assert_eq!(text(&vm.join("dxmt/d3d12.dylib")).unwrap(), "a dxmt/d3d12.dylib\n");
-        assert_eq!(text(&vm.join("dxmt/dxmt-replay")).unwrap(), "a dxmt/dxmt-replay\n");
+        assert_eq!(
+            text(&vm.join("dxmt/d3d12.dylib")).unwrap(),
+            "a dxmt/d3d12.dylib\n"
+        );
+        assert_eq!(
+            text(&vm.join("dxmt/dxmt-replay")).unwrap(),
+            "a dxmt/dxmt-replay\n"
+        );
     }
 
     #[test]
@@ -422,31 +485,54 @@ mod tests {
         install(&tools, None, &vm, &[]).unwrap();
         let file = vm.join("macneutron-vm.app/Contents/MacOS/macneutron-vm");
         let before = std::fs::metadata(&file).unwrap().modified().unwrap();
-        assert_eq!(install(&tools, None, &vm, &[]).unwrap(), VMToolsInstallOutcome::Unchanged);
-        assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), before);
+        assert_eq!(
+            install(&tools, None, &vm, &[]).unwrap(),
+            VMToolsInstallOutcome::Unchanged
+        );
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().modified().unwrap(),
+            before
+        );
     }
 
     #[test]
     fn new_tools_replace_old_ones_but_not_the_games_files() {
         let vm = empty_folder();
         install(&make_tools("a"), None, &vm, &[]).unwrap();
-        let kept = ["state/1.img", "state/1.tpm/id", "runs/1/run.log", "images/manifest.sha256"];
+        let kept = [
+            "state/1.img",
+            "state/1.tpm/id",
+            "runs/1/run.log",
+            "images/manifest.sha256",
+        ];
         for path in kept {
             write(&format!("game {path}\n"), &vm.join(path), false);
         }
-        assert_eq!(install(&make_tools("b"), None, &vm, &[]).unwrap(), VMToolsInstallOutcome::Installed);
+        assert_eq!(
+            install(&make_tools("b"), None, &vm, &[]).unwrap(),
+            VMToolsInstallOutcome::Installed
+        );
         for path in kept {
             assert_eq!(text(&vm.join(path)).unwrap(), format!("game {path}\n"));
         }
-        assert_eq!(text(&vm.join("metal-host/winemetal.so")).unwrap(), "b metal-host/winemetal.so\n");
-        assert_eq!(text(&vm.join("tools.identity")).unwrap().chars().count(), 65);
+        assert_eq!(
+            text(&vm.join("metal-host/winemetal.so")).unwrap(),
+            "b metal-host/winemetal.so\n"
+        );
+        assert_eq!(
+            text(&vm.join("tools.identity")).unwrap().chars().count(),
+            65
+        );
     }
 
     #[test]
     fn a_running_vm_defers_the_install() {
         let vm = empty_folder();
         std::fs::create_dir_all(&vm).unwrap();
-        let running = vm.join("macneutron-vm.app/Contents/MacOS/macneutron-vm").to_string_lossy().into_owned();
+        let running = vm
+            .join("macneutron-vm.app/Contents/MacOS/macneutron-vm")
+            .to_string_lossy()
+            .into_owned();
         assert_eq!(
             install(&make_tools("a"), None, &vm, std::slice::from_ref(&running)).unwrap(),
             VMToolsInstallOutcome::Deferred(running)
@@ -458,8 +544,17 @@ mod tests {
     fn a_vm_started_during_the_copy_defers_the_swap() {
         let vm = empty_folder();
         install(&make_tools("a"), None, &vm, &[]).unwrap();
-        let running = vm.join("macneutron-vm.app/Contents/MacOS/macneutron-vm").to_string_lossy().into_owned();
-        let count_new = |vm: &Path| std::fs::read_dir(vm).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".new")).count();
+        let running = vm
+            .join("macneutron-vm.app/Contents/MacOS/macneutron-vm")
+            .to_string_lossy()
+            .into_owned();
+        let count_new = |vm: &Path| {
+            std::fs::read_dir(vm)
+                .unwrap()
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().ends_with(".new"))
+                .count()
+        };
         let before = count_new(&vm);
         let calls = std::cell::Cell::new(0);
         let runner = copying_runner();
@@ -486,7 +581,10 @@ mod tests {
         write("junk\n", &vm.join("libkrun.new/junk"), false);
         install(&make_tools("a"), None, &vm, &[]).unwrap();
         assert!(!vm.join("libkrun.new").exists());
-        assert_eq!(text(&vm.join("libkrun/libkrun.1.dylib")).unwrap(), "a libkrun/libkrun.1.dylib\n");
+        assert_eq!(
+            text(&vm.join("libkrun/libkrun.1.dylib")).unwrap(),
+            "a libkrun/libkrun.1.dylib\n"
+        );
     }
 
     #[test]
@@ -496,10 +594,16 @@ mod tests {
         write("dev\n", &target.join("images/manifest.sha256"), false);
         let vm = make_temp_dir().join("vm");
         std::os::unix::fs::symlink(&target, &vm).unwrap();
-        assert_eq!(install(&make_tools("a"), None, &vm, &[]).unwrap(), VMToolsInstallOutcome::DeveloperFolder);
+        assert_eq!(
+            install(&make_tools("a"), None, &vm, &[]).unwrap(),
+            VMToolsInstallOutcome::DeveloperFolder
+        );
         let valve = make_temp_dir();
         write("valve\n", &valve.join("steamclient64.dll"), false);
-        let valve = ValveInstall { version: "1".into(), folder: valve };
+        let valve = ValveInstall {
+            version: "1".into(),
+            folder: valve,
+        };
         VMToolsInstaller::copy_valve_client(Some(&valve), &vm).unwrap();
         let contents: Vec<String> = std::fs::read_dir(&target)
             .unwrap()
@@ -519,8 +623,14 @@ mod tests {
         let vm = make_temp_dir().join("vm");
         std::os::unix::fs::symlink(&target, &vm).unwrap();
         assert!(!VMToolsInstaller::is_developer_folder(&vm));
-        assert_eq!(install(&make_tools("a"), None, &vm, &[]).unwrap(), VMToolsInstallOutcome::Installed);
-        assert_eq!(text(&target.join("libkrun/libkrun.1.dylib")).unwrap(), "a libkrun/libkrun.1.dylib\n");
+        assert_eq!(
+            install(&make_tools("a"), None, &vm, &[]).unwrap(),
+            VMToolsInstallOutcome::Installed
+        );
+        assert_eq!(
+            text(&target.join("libkrun/libkrun.1.dylib")).unwrap(),
+            "a libkrun/libkrun.1.dylib\n"
+        );
     }
 
     #[test]
@@ -530,12 +640,18 @@ mod tests {
         let link = vm.to_string_lossy().into_owned(); // no trailing "/": the link itself
         std::os::unix::fs::symlink("/Volumes/Gone/vm", &link).unwrap();
         assert!(!VMToolsInstaller::is_developer_folder(&vm));
-        assert_eq!(VMToolsInstaller::missing_target(&vm).as_deref(), Some("/Volumes/Gone/vm"));
+        assert_eq!(
+            VMToolsInstaller::missing_target(&vm).as_deref(),
+            Some("/Volumes/Gone/vm")
+        );
         assert!(VMToolsInstaller::remove_dead_link(&vm));
         assert_eq!(std::fs::read_link(&link).ok(), None);
         assert_eq!(VMToolsInstaller::missing_target(&vm), None);
         let _ = install(&make_tools("a"), None, &vm, &[]).unwrap();
-        assert_eq!(text(&vm.join("libkrun/libkrun.1.dylib")).unwrap(), "a libkrun/libkrun.1.dylib\n");
+        assert_eq!(
+            text(&vm.join("libkrun/libkrun.1.dylib")).unwrap(),
+            "a libkrun/libkrun.1.dylib\n"
+        );
     }
 
     #[test]
@@ -543,7 +659,10 @@ mod tests {
         let vm = empty_folder();
         let valve = make_temp_dir();
         write("valve 1\n", &valve.join("steamclient64.dll"), false);
-        let valve = ValveInstall { version: "1".into(), folder: valve };
+        let valve = ValveInstall {
+            version: "1".into(),
+            folder: valve,
+        };
         VMToolsInstaller::copy_valve_client(Some(&valve), &vm).unwrap();
         let copied = vm.join("share/valve/steamclient64.dll");
         assert_eq!(text(&copied).unwrap(), "valve 1\n");
@@ -566,7 +685,10 @@ mod tests {
             install(&tools, Some(&scripts), &vm, &[]).unwrap(),
             VMToolsInstallOutcome::Installed
         );
-        assert_eq!(text(&vm.join("run-guest.sh")).unwrap(), "script run-guest.sh\n");
+        assert_eq!(
+            text(&vm.join("run-guest.sh")).unwrap(),
+            "script run-guest.sh\n"
+        );
         assert_eq!(
             text(&vm.join("macneutron-vm.app/Contents/MacOS/macneutron-vm")).unwrap(),
             "a macneutron-vm.app/Contents/MacOS/macneutron-vm\n"
@@ -580,7 +702,10 @@ mod tests {
         let vm = empty_folder();
         install(&tools, None, &vm, &[]).unwrap();
         write("b run-game.sh\n", &tools.join("run-game.sh"), true);
-        assert_eq!(install(&tools, None, &vm, &[]).unwrap(), VMToolsInstallOutcome::Installed);
+        assert_eq!(
+            install(&tools, None, &vm, &[]).unwrap(),
+            VMToolsInstallOutcome::Installed
+        );
         assert_eq!(text(&vm.join("run-game.sh")).unwrap(), "b run-game.sh\n");
     }
 
@@ -596,12 +721,18 @@ mod tests {
         // Changes its bytes after the signature: no longer verifies.
         {
             use std::io::Write;
-            let mut file = std::fs::OpenOptions::new().append(true).open(&vm_tool).unwrap();
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&vm_tool)
+                .unwrap();
             file.write_all(b"x").unwrap();
         }
         let runner = crate::runtime_installer::standard_runner();
         let outcome = VMToolsInstaller::install(&tools, None, &vm, &runner, &|| Vec::new());
-        assert!(matches!(outcome, Err(RuntimeInstallError::SignatureInvalid(_))), "{outcome:?}");
+        assert!(
+            matches!(outcome, Err(RuntimeInstallError::SignatureInvalid(_))),
+            "{outcome:?}"
+        );
         assert_eq!(
             text(&vm.join("macneutron-vm.app/Contents/MacOS/macneutron-vm")).unwrap(),
             "a macneutron-vm.app/Contents/MacOS/macneutron-vm\n"
@@ -629,9 +760,20 @@ mod tests {
         write("valve 64\n", &valve_dir.join("steamclient64.dll"), false);
         write("valve legacy\n", &valve_dir.join("Steam.dll"), false);
         write("valve 32\n", &valve_dir.join("steamclient.dll"), false);
-        write("overlay 64\n", &valve_dir.join("GameOverlayRenderer64.dll"), false);
-        write("overlay 32\n", &valve_dir.join("GameOverlayRenderer.dll"), false);
-        let valve = ValveInstall { version: "1".into(), folder: valve_dir.clone() };
+        write(
+            "overlay 64\n",
+            &valve_dir.join("GameOverlayRenderer64.dll"),
+            false,
+        );
+        write(
+            "overlay 32\n",
+            &valve_dir.join("GameOverlayRenderer.dll"),
+            false,
+        );
+        let valve = ValveInstall {
+            version: "1".into(),
+            folder: valve_dir.clone(),
+        };
 
         VMToolsInstaller::copy_valve_client(Some(&valve), &vm).unwrap();
         let copied64 = vm.join("share/valve/steamclient64.dll");
@@ -645,7 +787,12 @@ mod tests {
         assert_eq!(text(&copied_ov64).unwrap(), "overlay 64\n");
         assert_eq!(text(&copied_ov32).unwrap(), "overlay 32\n");
 
-        for name in ["Steam.dll", "steamclient.dll", "GameOverlayRenderer64.dll", "GameOverlayRenderer.dll"] {
+        for name in [
+            "Steam.dll",
+            "steamclient.dll",
+            "GameOverlayRenderer64.dll",
+            "GameOverlayRenderer.dll",
+        ] {
             std::fs::remove_file(valve_dir.join(name)).unwrap();
         }
         VMToolsInstaller::copy_valve_client(Some(&valve), &vm).unwrap();
@@ -657,8 +804,16 @@ mod tests {
 
         write("valve legacy 2\n", &valve_dir.join("Steam.dll"), false);
         write("valve 32 2\n", &valve_dir.join("steamclient.dll"), false);
-        write("overlay 64 2\n", &valve_dir.join("GameOverlayRenderer64.dll"), false);
-        write("overlay 32 2\n", &valve_dir.join("GameOverlayRenderer.dll"), false);
+        write(
+            "overlay 64 2\n",
+            &valve_dir.join("GameOverlayRenderer64.dll"),
+            false,
+        );
+        write(
+            "overlay 32 2\n",
+            &valve_dir.join("GameOverlayRenderer.dll"),
+            false,
+        );
         VMToolsInstaller::copy_valve_client(Some(&valve), &vm).unwrap();
         assert!(copied_legacy.exists());
         assert!(copied32.exists());
@@ -683,10 +838,16 @@ mod tests {
             tools.join("run-game.sh"),
         ];
         for file in &targets {
-            assert_eq!(set_xattr(file, "com.apple.quarantine", b"0083;66f00000;Safari;"), 0);
+            assert_eq!(
+                set_xattr(file, "com.apple.quarantine", b"0083;66f00000;Safari;"),
+                0
+            );
             let _ = set_xattr(file, "com.apple.provenance", b"test-prov");
         }
-        assert_eq!(install(&tools, None, &vm, &[]).unwrap(), VMToolsInstallOutcome::Installed);
+        assert_eq!(
+            install(&tools, None, &vm, &[]).unwrap(),
+            VMToolsInstallOutcome::Installed
+        );
         let can_strip_provenance = can_remove_provenance(&vm);
         for rel in [
             "macneutron-vm.app/Contents/MacOS/macneutron-vm",
@@ -694,7 +855,11 @@ mod tests {
             "run-game.sh",
         ] {
             let dest = vm.join(rel);
-            assert!(!has_xattr(&dest, "com.apple.quarantine"), "{}", dest.display());
+            assert!(
+                !has_xattr(&dest, "com.apple.quarantine"),
+                "{}",
+                dest.display()
+            );
             assert_ne!(
                 xattr_bytes(&dest, "com.apple.provenance").as_deref(),
                 Some(b"test-prov".as_slice()),
@@ -702,7 +867,11 @@ mod tests {
                 dest.display()
             );
             if can_strip_provenance {
-                assert!(!has_xattr(&dest, "com.apple.provenance"), "{}", dest.display());
+                assert!(
+                    !has_xattr(&dest, "com.apple.provenance"),
+                    "{}",
+                    dest.display()
+                );
             }
         }
     }
@@ -711,9 +880,14 @@ mod tests {
     fn legacy_bare_binary_is_removed_on_upgrade() {
         let vm = empty_folder();
         write("legacy\n", &vm.join("macneutron-vm"), true);
-        assert_eq!(install(&make_tools("a"), None, &vm, &[]).unwrap(), VMToolsInstallOutcome::Installed);
+        assert_eq!(
+            install(&make_tools("a"), None, &vm, &[]).unwrap(),
+            VMToolsInstallOutcome::Installed
+        );
         assert!(!vm.join("macneutron-vm").exists());
-        assert!(vm.join("macneutron-vm.app/Contents/MacOS/macneutron-vm").exists());
+        assert!(vm
+            .join("macneutron-vm.app/Contents/MacOS/macneutron-vm")
+            .exists());
     }
 
     fn set_xattr(path: &Path, name: &str, value: &[u8]) -> i32 {
@@ -738,7 +912,16 @@ mod tests {
         use std::os::unix::ffi::OsStrExt;
         let cpath = CString::new(path.as_os_str().as_bytes()).unwrap();
         let cname = CString::new(name).unwrap();
-        let len = unsafe { libc::getxattr(cpath.as_ptr(), cname.as_ptr(), std::ptr::null_mut(), 0, 0, 0) };
+        let len = unsafe {
+            libc::getxattr(
+                cpath.as_ptr(),
+                cname.as_ptr(),
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+            )
+        };
         if len < 0 {
             return None;
         }

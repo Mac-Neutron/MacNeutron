@@ -8,7 +8,11 @@ const IO_RETURN_SUCCESS: i32 = 0;
 
 #[link(name = "CoreFoundation", kind = "framework")]
 extern "C" {
-    fn CFStringCreateWithCString(alloc: *const c_void, c_str: *const c_char, encoding: u32) -> *const c_void;
+    fn CFStringCreateWithCString(
+        alloc: *const c_void,
+        c_str: *const c_char,
+        encoding: u32,
+    ) -> *const c_void;
     fn CFRelease(cf: *const c_void);
 }
 
@@ -36,17 +40,26 @@ impl DisplaySleepAssertion {
         let c_type = CString::new("PreventUserIdleDisplaySleep").ok()?;
         let c_reason = CString::new(reason).ok()?;
         unsafe {
-            let cf_type = CFStringCreateWithCString(std::ptr::null(), c_type.as_ptr(), CF_STRING_ENCODING_UTF8);
+            let cf_type = CFStringCreateWithCString(
+                std::ptr::null(),
+                c_type.as_ptr(),
+                CF_STRING_ENCODING_UTF8,
+            );
             if cf_type.is_null() {
                 return None;
             }
-            let cf_reason = CFStringCreateWithCString(std::ptr::null(), c_reason.as_ptr(), CF_STRING_ENCODING_UTF8);
+            let cf_reason = CFStringCreateWithCString(
+                std::ptr::null(),
+                c_reason.as_ptr(),
+                CF_STRING_ENCODING_UTF8,
+            );
             if cf_reason.is_null() {
                 CFRelease(cf_type);
                 return None;
             }
             let mut id: u32 = 0;
-            let ret = IOPMAssertionCreateWithName(cf_type, IOPM_ASSERTION_LEVEL_ON, cf_reason, &mut id);
+            let ret =
+                IOPMAssertionCreateWithName(cf_type, IOPM_ASSERTION_LEVEL_ON, cf_reason, &mut id);
             CFRelease(cf_reason);
             CFRelease(cf_type);
             (ret == IO_RETURN_SUCCESS).then_some(Self { id })
@@ -73,7 +86,8 @@ mod tests {
 
     #[test]
     fn acquires_and_releases_display_sleep_assertion() {
-        let guard = DisplaySleepAssertion::acquire("MacNeutron unit test").expect("display sleep assertion");
+        let guard = DisplaySleepAssertion::acquire("MacNeutron unit test")
+            .expect("display sleep assertion");
         assert_ne!(guard.id(), 0);
         drop(guard);
     }

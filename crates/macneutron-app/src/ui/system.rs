@@ -91,7 +91,11 @@ mod carbon {
 /// 'MNRG', to tell our event from another handler on the application target.
 const MENU_HOT_KEY_SIGNATURE: u32 = 0x4D4E5247;
 
-extern "C" fn hot_key_pressed(_call: carbon::EventHandlerCallRef, event: carbon::EventRef, _data: *mut c_void) -> carbon::OSStatus {
+extern "C" fn hot_key_pressed(
+    _call: carbon::EventHandlerCallRef,
+    event: carbon::EventRef,
+    _data: *mut c_void,
+) -> carbon::OSStatus {
     let mut id = carbon::EventHotKeyID::default();
     let found = !event.is_null()
         && unsafe {
@@ -139,7 +143,8 @@ fn main_app_service() -> Retained<SMAppService> {
 
 /// `SMAppService.mainApp`.
 pub fn login_item() -> LoginItem {
-    let describe = |error: Retained<objc2_foundation::NSError>| error.localizedDescription().to_string();
+    let describe =
+        |error: Retained<objc2_foundation::NSError>| error.localizedDescription().to_string();
     LoginItem {
         status: Box::new(|| match unsafe { main_app_service().status() } {
             SMAppServiceStatus::Enabled => LoginItemStatus::Enabled,
@@ -147,8 +152,12 @@ pub fn login_item() -> LoginItem {
             SMAppServiceStatus::NotFound => LoginItemStatus::NotFound,
             _ => LoginItemStatus::NotRegistered,
         }),
-        register: Box::new(move || unsafe { main_app_service().registerAndReturnError() }.map_err(describe)),
-        unregister: Box::new(move || unsafe { main_app_service().unregisterAndReturnError() }.map_err(describe)),
+        register: Box::new(move || {
+            unsafe { main_app_service().registerAndReturnError() }.map_err(describe)
+        }),
+        unregister: Box::new(move || {
+            unsafe { main_app_service().unregisterAndReturnError() }.map_err(describe)
+        }),
     }
 }
 
@@ -163,7 +172,8 @@ pub struct UserDefaults;
 
 impl Defaults for UserDefaults {
     fn value(&self, key: &str) -> Option<plist::Value> {
-        let object: Retained<AnyObject> = NSUserDefaults::standardUserDefaults().objectForKey(&NSString::from_str(key))?;
+        let object: Retained<AnyObject> =
+            NSUserDefaults::standardUserDefaults().objectForKey(&NSString::from_str(key))?;
         if let Some(date) = object.downcast_ref::<NSDate>() {
             let seconds = date.timeIntervalSince1970();
             let time = if seconds >= 0.0 {
@@ -177,7 +187,9 @@ impl Defaults for UserDefaults {
             return Some(plist::Value::String(string.to_string()));
         }
         // ponytail: every NSNumber reads as a Bool: the only number UpdateModel keeps is checkForUpdates.
-        object.downcast_ref::<NSNumber>().map(|number| plist::Value::Boolean(number.boolValue()))
+        object
+            .downcast_ref::<NSNumber>()
+            .map(|number| plist::Value::Boolean(number.boolValue()))
     }
 
     fn set(&self, key: &str, value: plist::Value) {
@@ -185,7 +197,9 @@ impl Defaults for UserDefaults {
         let key = NSString::from_str(key);
         match value {
             plist::Value::Boolean(on) => defaults.setBool_forKey(on, &key),
-            plist::Value::String(string) => unsafe { defaults.setObject_forKey(Some(&NSString::from_str(&string)), &key) },
+            plist::Value::String(string) => unsafe {
+                defaults.setObject_forKey(Some(&NSString::from_str(&string)), &key)
+            },
             plist::Value::Date(date) => {
                 let seconds = match SystemTime::from(date).duration_since(UNIX_EPOCH) {
                     Ok(since) => since.as_secs_f64(),

@@ -22,9 +22,10 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColor,
-    NSFontTextStyleCallout, NSFontTextStyleHeadline, NSFontTextStyleTitle2, NSFontTextStyleTitle3, NSGridView, NSMenu,
-    NSMenuItem, NSModalResponse, NSStatusBar, NSStatusItem, NSVariableStatusItemLength, NSView, NSWindow,
+    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy,
+    NSBackingStoreType, NSColor, NSFontTextStyleCallout, NSFontTextStyleHeadline,
+    NSFontTextStyleTitle2, NSFontTextStyleTitle3, NSGridView, NSMenu, NSMenuItem, NSModalResponse,
+    NSStatusBar, NSStatusItem, NSVariableStatusItemLength, NSView, NSWindow,
     NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{NSArray, NSEdgeInsets, NSNotification, NSPoint, NSRect, NSSize, NSURL};
@@ -170,7 +171,10 @@ pub fn install(mtm: MainThreadMarker, model: Arc<AppModel>, updates: Arc<UpdateM
 
 impl App {
     fn kit<'a>(&self, targets: &'a Targets) -> Kit<'a> {
-        Kit { mtm: self.mtm, targets }
+        Kit {
+            mtm: self.mtm,
+            targets,
+        }
     }
 
     /// `applicationDidFinishLaunching`: the hot key, and the setup window when setup isn't done.
@@ -185,7 +189,11 @@ impl App {
         *self.inputs.borrow_mut() = Inputs::read(&self.model, &self.updates);
         self.draw_status_icon();
         for scene in Scene::ALL {
-            let visible = self.panes.borrow().get(&scene).is_some_and(|pane| pane.window.isVisible());
+            let visible = self
+                .panes
+                .borrow()
+                .get(&scene)
+                .is_some_and(|pane| pane.window.isVisible());
             if visible {
                 self.draw(scene, false);
             }
@@ -193,9 +201,14 @@ impl App {
     }
 
     fn draw_status_icon(&self) {
-        let Some(item) = self.status_item.get() else { return };
+        let Some(item) = self.status_item.get() else {
+            return;
+        };
         let symbol = self.inputs.borrow().status.symbol();
-        let image = objc2_app_kit::NSImage::imageWithSystemSymbolName_accessibilityDescription(&ns(symbol), Some(&ns("MacNeutron")));
+        let image = objc2_app_kit::NSImage::imageWithSystemSymbolName_accessibilityDescription(
+            &ns(symbol),
+            Some(&ns("MacNeutron")),
+        );
         if let (Some(button), Some(image)) = (item.button(self.mtm), image) {
             image.setTemplate(true);
             button.setImage(Some(&image));
@@ -204,9 +217,16 @@ impl App {
 
     /// Opens the menu (the hot key): clicks the status item's button.
     pub(crate) fn open_menu(&self) {
-        match self.status_item.get().and_then(|item| item.button(self.mtm)) {
+        match self
+            .status_item
+            .get()
+            .and_then(|item| item.button(self.mtm))
+        {
             Some(button) => unsafe { button.performClick(None) },
-            None => self.model.log.append("menu hotkey Shift-F9: no menu bar item to open\n"),
+            None => self
+                .model
+                .log
+                .append("menu hotkey Shift-F9: no menu bar item to open\n"),
         }
     }
 
@@ -248,7 +268,9 @@ impl App {
         if let Some(pane) = self.panes.borrow().get(&scene) {
             return pane.clone();
         }
-        let mut style = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Miniaturizable;
+        let mut style = NSWindowStyleMask::Titled
+            | NSWindowStyleMask::Closable
+            | NSWindowStyleMask::Miniaturizable;
         if scene == Scene::Games {
             style |= NSWindowStyleMask::Resizable;
         }
@@ -268,7 +290,11 @@ impl App {
             self.games.make(self, &window);
         }
         window.center();
-        let pane = Rc::new(Pane { window, targets: Targets::default(), drawn: RefCell::new(None) });
+        let pane = Rc::new(Pane {
+            window,
+            targets: Targets::default(),
+            drawn: RefCell::new(None),
+        });
         self.panes.borrow_mut().insert(scene, pane.clone());
         pane
     }
@@ -290,7 +316,9 @@ impl App {
 
     /// `raiseWindow`: brings the window to this Space and in front of other apps, then asks to activate.
     fn raise(&self, window: &NSWindow) {
-        window.setCollectionBehavior(window.collectionBehavior() | NSWindowCollectionBehavior::MoveToActiveSpace);
+        window.setCollectionBehavior(
+            window.collectionBehavior() | NSWindowCollectionBehavior::MoveToActiveSpace,
+        );
         if window.isMiniaturized() {
             window.deminiaturize(None);
         }
@@ -304,10 +332,17 @@ impl App {
     }
 
     pub(crate) fn window_will_close(&self, notification: &NSNotification) {
-        let games = self.panes.borrow().get(&Scene::Games).map(|pane| pane.window.clone());
+        let games = self
+            .panes
+            .borrow()
+            .get(&Scene::Games)
+            .map(|pane| pane.window.clone());
         let closing = notification.object();
         if let (Some(games), Some(closing)) = (games, closing) {
-            if std::ptr::eq(&*games as *const NSWindow as *const AnyObject, &*closing as *const AnyObject) {
+            if std::ptr::eq(
+                &*games as *const NSWindow as *const AnyObject,
+                &*closing as *const AnyObject,
+            ) {
                 games.makeFirstResponder(None); // ends the launch options' editing, which saves it
             }
         }
@@ -320,7 +355,9 @@ impl App {
         let drawn = match scene {
             Scene::Games => return self.games.draw(self, &inputs, force),
             Scene::Setup => Drawn::Setup(views::setup(&inputs)),
-            Scene::Cleanup => Drawn::Cleanup(views::cleanup(&inputs.state, &self.selected.borrow())),
+            Scene::Cleanup => {
+                Drawn::Cleanup(views::cleanup(&inputs.state, &self.selected.borrow()))
+            }
             Scene::Settings => Drawn::Settings(views::settings(&inputs)),
         };
         if !force && pane.drawn.borrow().as_ref() == Some(&drawn) {
@@ -345,7 +382,11 @@ impl App {
         std::thread::spawn(move || work(&model));
     }
 
-    fn update_game(&self, app_id: u32, change: impl FnOnce(&mut macneutron_core::GameSettings) + Send + 'static) {
+    fn update_game(
+        &self,
+        app_id: u32,
+        change: impl FnOnce(&mut macneutron_core::GameSettings) + Send + 'static,
+    ) {
         self.work(move |model| model.update(app_id, change));
     }
 
@@ -400,16 +441,27 @@ impl App {
                 open_url(macneutron_core::eac::EAC_CONSOLE_URL);
             }
             Act::RevealEacRuntime => {
-                let path = self.inputs.borrow().state.eac_runtime.path().map(Path::to_path_buf);
+                let path = self
+                    .inputs
+                    .borrow()
+                    .state
+                    .eac_runtime
+                    .path()
+                    .map(Path::to_path_buf);
                 if let Some(path) = path {
                     open_path(&path);
                 }
             }
             Act::TurnOffSteamPlay => {
                 let model = self.model.clone();
-                self.confirm(Scene::Settings, views::turn_off_confirmation(), true, move || {
-                    std::thread::spawn(move || model.disable_steam_play());
-                });
+                self.confirm(
+                    Scene::Settings,
+                    views::turn_off_confirmation(),
+                    true,
+                    move || {
+                        std::thread::spawn(move || model.disable_steam_play());
+                    },
+                );
             }
             Act::TurnOnSteamPlay => self.work(AppModel::enable_steam_play),
             Act::SelectOrphan(app_id) => {
@@ -424,10 +476,14 @@ impl App {
                 });
             }
             Act::DeleteSelected => {
-                let confirmation = views::delete_confirmation(&self.inputs.borrow().state, &self.selected.borrow());
+                let confirmation = views::delete_confirmation(
+                    &self.inputs.borrow().state,
+                    &self.selected.borrow(),
+                );
                 self.confirm(Scene::Cleanup, confirmation, true, || {
                     with_app(|app| {
-                        let picked = views::chosen(&app.inputs.borrow().state, &app.selected.borrow());
+                        let picked =
+                            views::chosen(&app.inputs.borrow().state, &app.selected.borrow());
                         app.work(move |model| model.clean_up(&picked));
                         app.selected.borrow_mut().clear();
                         app.draw(Scene::Cleanup, false);
@@ -439,7 +495,8 @@ impl App {
                 self.draw(Scene::Games, false);
             }
             Act::RunsAs(app_id) => {
-                let tag = views::RUNS_AS[kit::selected_index(sender).min(views::RUNS_AS.len() - 1)].0;
+                let tag =
+                    views::RUNS_AS[kit::selected_index(sender).min(views::RUNS_AS.len() - 1)].0;
                 let (app_id, run_as) = (*app_id, views::run_as_setting(tag));
                 let model = self.model.clone();
                 self.confirm_then(
@@ -447,7 +504,9 @@ impl App {
                     views::switch_confirmation(),
                     false,
                     move || {
-                        std::thread::spawn(move || model.update(app_id, move |settings| settings.run_as = run_as));
+                        std::thread::spawn(move || {
+                            model.update(app_id, move |settings| settings.run_as = run_as)
+                        });
                     },
                     || {
                         with_app(|app| app.games.reload(app)); // the picker goes back to the current version
@@ -455,7 +514,8 @@ impl App {
                 );
             }
             Act::Graphics(app_id) => {
-                let tag = views::GRAPHICS[kit::selected_index(sender).min(views::GRAPHICS.len() - 1)].0;
+                let tag =
+                    views::GRAPHICS[kit::selected_index(sender).min(views::GRAPHICS.len() - 1)].0;
                 let graphics = (!tag.is_empty()).then(|| tag.to_string());
                 self.update_game(*app_id, move |settings| settings.graphics = graphics);
             }
@@ -471,9 +531,14 @@ impl App {
             }
             Act::LaunchOptions(app_id) => {
                 let draft = kit::string_value(sender);
-                let change = self.inputs.borrow().state.games.iter().find(|row| row.id() == *app_id).and_then(|row| {
-                    views::launch_options_change(&row.settings, &draft)
-                });
+                let change = self
+                    .inputs
+                    .borrow()
+                    .state
+                    .games
+                    .iter()
+                    .find(|row| row.id() == *app_id)
+                    .and_then(|row| views::launch_options_change(&row.settings, &draft));
                 if let Some(value) = change {
                     self.update_game(*app_id, move |settings| settings.launch_options = value);
                 }
@@ -481,7 +546,13 @@ impl App {
         }
     }
 
-    fn confirm(&self, scene: Scene, confirmation: Confirmation, destructive: bool, confirmed: impl FnOnce() + 'static) {
+    fn confirm(
+        &self,
+        scene: Scene,
+        confirmation: Confirmation,
+        destructive: bool,
+        confirmed: impl FnOnce() + 'static,
+    ) {
         self.confirm_then(scene, confirmation, destructive, confirmed, || {});
     }
 
@@ -497,7 +568,9 @@ impl App {
         let alert = NSAlert::new(self.mtm);
         alert.setMessageText(&ns(&confirmation.title));
         alert.setInformativeText(&ns(&confirmation.message));
-        alert.addButtonWithTitle(&ns(&confirmation.button)).setHasDestructiveAction(destructive);
+        alert
+            .addButtonWithTitle(&ns(&confirmation.button))
+            .setHasDestructiveAction(destructive);
         alert.addButtonWithTitle(&ns("Cancel"));
         let answers = RefCell::new(Some((confirmed, cancelled)));
         let handler = RcBlock::new(move |response: NSModalResponse| {
@@ -545,13 +618,21 @@ fn set_fitted_content(window: &NSWindow, content: &NSView) {
     let frame = window.frame();
     let fitted = window.frameRectForContentRect(NSRect::new(NSPoint::new(0.0, 0.0), size));
     let top = frame.origin.y + frame.size.height;
-    window.setFrame_display(NSRect::new(NSPoint::new(frame.origin.x, top - fitted.size.height), fitted.size), true);
+    window.setFrame_display(
+        NSRect::new(
+            NSPoint::new(frame.origin.x, top - fitted.size.height),
+            fitted.size,
+        ),
+        true,
+    );
     window.setContentView(Some(content));
 }
 
 fn width(view: &NSView, points: f64) {
     view.setTranslatesAutoresizingMaskIntoConstraints(false);
-    view.widthAnchor().constraintEqualToConstant(points).setActive(true);
+    view.widthAnchor()
+        .constraintEqualToConstant(points)
+        .setActive(true);
 }
 
 // MARK: Settings (SettingsView.swift)
@@ -566,7 +647,17 @@ fn settings_view(kit: &Kit, rows: &[Row], total: f64) -> Retained<NSView> {
             views.push(upcast(&line));
         }
         let row = form_row(kit, row, inner - 20.0);
-        let padded = kit.stack(&[row], false, 0.0, NSEdgeInsets { top: 8.0, left: 10.0, bottom: 8.0, right: 10.0 });
+        let padded = kit.stack(
+            &[row],
+            false,
+            0.0,
+            NSEdgeInsets {
+                top: 8.0,
+                left: 10.0,
+                bottom: 8.0,
+                right: 10.0,
+            },
+        );
         width(&padded, inner);
         views.push(upcast(&padded));
     }
@@ -580,13 +671,25 @@ fn settings_view(kit: &Kit, rows: &[Row], total: f64) -> Retained<NSView> {
 
 fn form_row(kit: &Kit, row: &Row, room: f64) -> Retained<NSView> {
     match row {
-        Row::Switch { title, on, act, enabled } => {
+        Row::Switch {
+            title,
+            on,
+            act,
+            enabled,
+        } => {
             let switch = kit.switch(*on, act.clone(), *enabled);
             let label = kit.wrapping(title, None, room - 50.0, false);
             upcast(&kit.hstack(&[upcast(&label), kit.spacer(), upcast(&switch)], 8.0))
         }
-        Row::Labeled { label, tone, controls } => {
-            let controls: Vec<Retained<NSView>> = controls.iter().map(|control| form_control(kit, control)).collect();
+        Row::Labeled {
+            label,
+            tone,
+            controls,
+        } => {
+            let controls: Vec<Retained<NSView>> = controls
+                .iter()
+                .map(|control| form_control(kit, control))
+                .collect();
             let trailing = kit.hstack(&controls, 8.0);
             let used = trailing.fittingSize().width;
             let label = kit.wrapping(label, *tone, (room - used - 8.0).max(84.0), false);
@@ -602,14 +705,28 @@ fn form_row(kit: &Kit, row: &Row, room: f64) -> Retained<NSView> {
 
 fn form_control(kit: &Kit, control: &Control) -> Retained<NSView> {
     match control {
-        Control::Button { title, act, enabled, destructive } => {
+        Control::Button {
+            title,
+            act,
+            enabled,
+            destructive,
+        } => {
             let button = kit.button(title, act.clone(), *enabled);
             button.setHasDestructiveAction(*destructive);
             upcast(&button)
         }
-        Control::Check { title, on, act, enabled } => upcast(&kit.checkbox(title, *on, act.clone(), *enabled)),
+        Control::Check {
+            title,
+            on,
+            act,
+            enabled,
+        } => upcast(&kit.checkbox(title, *on, act.clone(), *enabled)),
         Control::Text(text, tone) => upcast(&kit.text(text, Some(*tone))),
-        Control::Link { title, url, enabled } => {
+        Control::Link {
+            title,
+            url,
+            enabled,
+        } => {
             let link = kit.button(title, Act::OpenURL(url.clone()), *enabled);
             link.setBordered(false);
             link.setContentTintColor(Some(&NSColor::linkColor()));
@@ -634,11 +751,25 @@ fn cleanup_view(kit: &Kit, view: &views::Cleanup) -> Retained<NSView> {
         )),
     ];
     if view.rows.is_empty() {
-        views.push(upcast(&kit.text("Nothing to clean up.", Some(Tone::Secondary))));
+        views.push(upcast(
+            &kit.text("Nothing to clean up.", Some(Tone::Secondary)),
+        ));
     }
     for row in &view.rows {
-        let check = kit.checkbox(&row.name, row.selected, Act::SelectOrphan(row.app_id.clone()), true);
-        let line = kit.hstack(&[upcast(&check), kit.spacer(), upcast(&kit.text(&row.size, Some(Tone::Secondary)))], 8.0);
+        let check = kit.checkbox(
+            &row.name,
+            row.selected,
+            Act::SelectOrphan(row.app_id.clone()),
+            true,
+        );
+        let line = kit.hstack(
+            &[
+                upcast(&check),
+                kit.spacer(),
+                upcast(&kit.text(&row.size, Some(Tone::Secondary))),
+            ],
+            8.0,
+        );
         width(&line, room);
         views.push(upcast(&line));
     }
@@ -659,8 +790,13 @@ fn setup_view(kit: &Kit, view: &views::Setup) -> Retained<NSView> {
     let title_style = unsafe { NSFontTextStyleTitle2 };
     let heading = kit.text("Set up MacNeutron", None);
     heading.setFont(Some(&font(title_style)));
-    let mut views: Vec<Retained<NSView>> =
-        vec![upcast(&kit.hstack(&[upcast(&kit.symbol("atom", title_style, None)), upcast(&heading)], 6.0))];
+    let mut views: Vec<Retained<NSView>> = vec![upcast(&kit.hstack(
+        &[
+            upcast(&kit.symbol("atom", title_style, None)),
+            upcast(&heading),
+        ],
+        6.0,
+    ))];
     for step in &view.steps {
         views.push(step_view(kit, step, room, view.enabled));
     }
@@ -678,17 +814,33 @@ fn setup_view(kit: &Kit, view: &views::Setup) -> Retained<NSView> {
             upcast(&label)
         };
         let rows = NSArray::from_retained_slice(&[
-            NSArray::from_retained_slice(&[heading("apple.logo", native), heading("square.grid.2x2", windows)]),
+            NSArray::from_retained_slice(&[
+                heading("apple.logo", native),
+                heading("square.grid.2x2", windows),
+            ]),
             NSArray::from_retained_slice(&[names(native_names), names(windows_names)]),
         ]);
         let grid = NSGridView::gridViewWithViews(&rows, kit.mtm);
         grid.setColumnSpacing(24.0);
         grid.setRowSpacing(4.0);
-        let indented = kit.stack(&[upcast(&grid)], false, 0.0, NSEdgeInsets { top: 0.0, left: 30.0, bottom: 0.0, right: 0.0 });
+        let indented = kit.stack(
+            &[upcast(&grid)],
+            false,
+            0.0,
+            NSEdgeInsets {
+                top: 0.0,
+                left: 30.0,
+                bottom: 0.0,
+                right: 0.0,
+            },
+        );
         views.push(upcast(&indented));
     }
     if let Some(busy) = &view.busy {
-        views.push(upcast(&kit.hstack(&[upcast(&kit.spinner()), upcast(&kit.text(busy, None))], 6.0)));
+        views.push(upcast(&kit.hstack(
+            &[upcast(&kit.spinner()), upcast(&kit.text(busy, None))],
+            6.0,
+        )));
     }
     if let Some(error) = &view.error {
         views.push(upcast(&kit.wrapping(error, Some(Tone::Red), room, true)));
@@ -709,17 +861,35 @@ fn step_view(kit: &Kit, step: &views::Step, room: f64, enabled: bool) -> Retaine
     let action: Option<Retained<NSView>> = match &step.action {
         StepAction::None => None,
         StepAction::Spinner => Some(upcast(&kit.spinner())),
-        StepAction::Button { title, act, enabled: on } => {
+        StepAction::Button {
+            title,
+            act,
+            enabled: on,
+        } => {
             let button = kit.button(title, act.clone(), *on && enabled);
             button.setBezelColor(Some(&NSColor::controlAccentColor())); // .borderedProminent
             Some(upcast(&button))
         }
     };
-    let action_width = action.as_ref().map_or(0.0, |view| view.fittingSize().width + 10.0);
-    let detail = kit.wrapping(&step.detail, Some(Tone::Secondary), room - 20.0 - 40.0 - action_width, false);
+    let action_width = action
+        .as_ref()
+        .map_or(0.0, |view| view.fittingSize().width + 10.0);
+    let detail = kit.wrapping(
+        &step.detail,
+        Some(Tone::Secondary),
+        room - 20.0 - 40.0 - action_width,
+        false,
+    );
     detail.setFont(Some(&font(unsafe { NSFontTextStyleCallout })));
-    let text = kit.vstack(&[upcast(&kit.text(&step.title, None)), upcast(&detail)], 2.0);
-    let mut parts = vec![upcast(&kit.symbol(symbol, title3, Some(&tint))), upcast(&text), kit.spacer()];
+    let text = kit.vstack(
+        &[upcast(&kit.text(&step.title, None)), upcast(&detail)],
+        2.0,
+    );
+    let mut parts = vec![
+        upcast(&kit.symbol(symbol, title3, Some(&tint))),
+        upcast(&text),
+        kit.spacer(),
+    ];
     parts.extend(action);
     let line = kit.stack(&parts, false, 10.0, insets(10.0));
     line.setAlignment(objc2_app_kit::NSLayoutAttribute::Top);
@@ -730,7 +900,13 @@ fn step_view(kit: &Kit, step: &views::Step, room: f64, enabled: bool) -> Retaine
 
 /// Shows each scene's window as a fresh launch would and writes a PNG of each, plus the menu's lines, into `folder`
 /// (the preview example: a fake model, nothing installed, no Steam).
-pub fn preview(mtm: MainThreadMarker, model: Arc<AppModel>, updates: Arc<UpdateModel>, folder: &Path, select: Option<u32>) {
+pub fn preview(
+    mtm: MainThreadMarker,
+    model: Arc<AppModel>,
+    updates: Arc<UpdateModel>,
+    folder: &Path,
+    select: Option<u32>,
+) {
     let app = install(mtm, model, updates);
     PREVIEW_CHECKS.with(|checks| *checks.borrow_mut() = folder.to_path_buf());
     let lines: Vec<String> = views::menu(&app.inputs.borrow())
@@ -766,26 +942,44 @@ fn check_entry_points(app: &App) {
     let menu = NSMenu::new(app.mtm);
     let _: () = unsafe { msg_send![&*app.delegate, menuNeedsUpdate: &*menu] };
     let expected = views::menu(&app.inputs.borrow()).len();
-    lines.push(format!("menuNeedsUpdate: {} items, views::menu {expected}", menu.numberOfItems()));
+    lines.push(format!(
+        "menuNeedsUpdate: {} items, views::menu {expected}",
+        menu.numberOfItems()
+    ));
 
-    let cleanup = app.window(Scene::Cleanup).contentView().expect("cleanup content");
+    let cleanup = app
+        .window(Scene::Cleanup)
+        .contentView()
+        .expect("cleanup content");
     let check = find_button(&cleanup, "App 440").expect("the App 440 toggle");
     unsafe { check.performClick(None) };
-    lines.push(format!("fire: (performClick on App 440) selected {:?}", app.selected.borrow()));
+    lines.push(format!(
+        "fire: (performClick on App 440) selected {:?}",
+        app.selected.borrow()
+    ));
 
     let before = app.games.selected();
     app.games.select_row(0);
-    lines.push(format!("tableViewSelectionDidChange: selection {before:?} -> {:?}", app.games.selected()));
+    lines.push(format!(
+        "tableViewSelectionDidChange: selection {before:?} -> {:?}",
+        app.games.selected()
+    ));
 
     let games = app.window(Scene::Games);
     games.close();
-    lines.push(format!("windowWillClose: games visible {}", games.isVisible()));
+    lines.push(format!(
+        "windowWillClose: games visible {}",
+        games.isVisible()
+    ));
 
     let application = NSApplication::sharedApplication(app.mtm);
     application.setDelegate(Some(ProtocolObject::from_ref(&*app.delegate)));
     application.finishLaunching();
     lines.push("applicationDidFinishLaunching: returned".into());
-    let _ = std::fs::write(PREVIEW_CHECKS.with(|folder| folder.borrow().join("checks.txt")), lines.join("\n") + "\n");
+    let _ = std::fs::write(
+        PREVIEW_CHECKS.with(|folder| folder.borrow().join("checks.txt")),
+        lines.join("\n") + "\n",
+    );
 }
 
 thread_local! {
@@ -798,18 +992,32 @@ fn find_button(view: &NSView, title: &str) -> Option<Retained<objc2_app_kit::NSB
             return Some(button.retain());
         }
     }
-    view.subviews().iter().find_map(|sub| find_button(&sub, title))
+    view.subviews()
+        .iter()
+        .find_map(|sub| find_button(&sub, title))
 }
 
 /// The window's content (toolbar and title bar excluded), as a PNG.
 fn snapshot(window: &NSWindow, path: &Path) {
     use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep};
     // The frame view: the window's background and title bar, which the content view doesn't draw.
-    let Some(view) = window.contentView().and_then(|content| unsafe { content.superview() }) else { return };
+    let Some(view) = window
+        .contentView()
+        .and_then(|content| unsafe { content.superview() })
+    else {
+        return;
+    };
     let bounds = view.bounds();
-    let Some(bitmap) = view.bitmapImageRepForCachingDisplayInRect(bounds) else { return };
+    let Some(bitmap) = view.bitmapImageRepForCachingDisplayInRect(bounds) else {
+        return;
+    };
     view.cacheDisplayInRect_toBitmapImageRep(bounds, &bitmap);
-    let data = unsafe { bitmap.representationUsingType_properties(NSBitmapImageFileType::PNG, &objc2_foundation::NSDictionary::new()) };
+    let data = unsafe {
+        bitmap.representationUsingType_properties(
+            NSBitmapImageFileType::PNG,
+            &objc2_foundation::NSDictionary::new(),
+        )
+    };
     if let Some(data) = data {
         let _ = std::fs::write(path, data.to_vec());
     }

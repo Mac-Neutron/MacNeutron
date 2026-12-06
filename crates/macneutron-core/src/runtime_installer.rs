@@ -92,12 +92,25 @@ impl RuntimeInstaller {
         let Ok(text) = std::fs::read_to_string(in_root.join("compatibilitytool.vdf")) else {
             return false;
         };
-        let Ok(nodes) = KeyValues::parse(&text) else { return false };
-        node_at(&nodes, &["compatibilitytools", "compat_tools", MappingPlanner::LEGACY_RUNTIME_TOOL]).is_some()
+        let Ok(nodes) = KeyValues::parse(&text) else {
+            return false;
+        };
+        node_at(
+            &nodes,
+            &[
+                "compatibilitytools",
+                "compat_tools",
+                MappingPlanner::LEGACY_RUNTIME_TOOL,
+            ],
+        )
+        .is_some()
     }
 
     pub fn write_compatibility_tool(in_root: &Path, legacy_name: bool) -> std::io::Result<()> {
-        write_atomic(&in_root.join("compatibilitytool.vdf"), Self::compatibility_tool(legacy_name).as_bytes())
+        write_atomic(
+            &in_root.join("compatibilitytool.vdf"),
+            Self::compatibility_tool(legacy_name).as_bytes(),
+        )
     }
 
     /// Steam runs the thin arm64 CLI directly (R0b passed); there's no `/bin/sh` stub in between.
@@ -135,7 +148,9 @@ impl RuntimeInstaller {
                     path
                 })
         };
-        if !wine_app.join("Contents/MacOS/wine").is_file() || !is_executable(&wine_app.join("Contents/MacOS/wine")) {
+        if !wine_app.join("Contents/MacOS/wine").is_file()
+            || !is_executable(&wine_app.join("Contents/MacOS/wine"))
+        {
             return Err(RuntimeInstallError::NotAWineApp(source_path));
         }
         if let Some(path) = running(log) {
@@ -150,60 +165,75 @@ impl RuntimeInstaller {
         let damaged = layout.runtime_damaged_marker().exists();
         let installed = identity(&layout.wine_app());
         let mut calls = Vec::new();
-        let outcome = if !force && !damaged && installed.is_some() && installed == identity(wine_app) {
-            RuntimeInstallOutcome::Unchanged
-        } else {
-            // 4. An APFS clone on the same volume, a full copy otherwise.
-            std::fs::create_dir_all(&layout.root).map_err(|e| RuntimeInstallError::Io(e.to_string()))?;
-            let new_path = new.to_string_lossy().into_owned();
-            calls.push(format!("cp -c -R {source_path} {new_path}"));
-            let copied = runner
-                .run(
-                    Path::new("/bin/cp"),
-                    &["-c".into(), "-R".into(), source_path.clone(), new_path.clone()],
-                    &BTreeMap::new(),
-                    None,
-                )
-                .unwrap_or(-1);
-            if copied != 0 {
-                let _ = std::fs::remove_dir_all(&new);
-                return Err(RuntimeInstallError::CopyFailed(copied));
-            }
-            scrub_tree_xattrs(&new);
-            calls.push(format!("codesign --verify --strict {new_path}"));
-            let verified = runner
-                .run(
-                    Path::new("/usr/bin/codesign"),
-                    &["--verify".into(), "--strict".into(), new_path.clone()],
-                    &BTreeMap::new(),
-                    None,
-                )
-                .unwrap_or(-1);
-            if verified != 0 {
-                let _ = std::fs::remove_dir_all(&new);
-                return Err(RuntimeInstallError::SignatureInvalid(verified));
-            }
-            // Again: the copy and its check take seconds, and a game started meanwhile runs from the old copy.
-            if let Some(path) = running(log) {
-                let _ = std::fs::remove_dir_all(&new);
-                return Ok((RuntimeInstallOutcome::Deferred(path), calls));
-            }
-            let target = layout.root.join("wine.app");
-            let swapped = if target.exists() { posix::rename_swap(&new, &target) } else { posix::rename(&new, &target) };
-            if !swapped {
-                let error = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
-                let _ = std::fs::remove_dir_all(&new);
-                return Err(RuntimeInstallError::SwapFailed(error));
-            }
-            let _ = std::fs::remove_dir_all(&new); // the old copy, after a swap
-            scrub_tree_xattrs(&layout.wine_app());
-            let _ = std::fs::remove_file(layout.runtime_damaged_marker());
-            RuntimeInstallOutcome::Installed
-        };
+        let outcome =
+            if !force && !damaged && installed.is_some() && installed == identity(wine_app) {
+                RuntimeInstallOutcome::Unchanged
+            } else {
+                // 4. An APFS clone on the same volume, a full copy otherwise.
+                std::fs::create_dir_all(&layout.root)
+                    .map_err(|e| RuntimeInstallError::Io(e.to_string()))?;
+                let new_path = new.to_string_lossy().into_owned();
+                calls.push(format!("cp -c -R {source_path} {new_path}"));
+                let copied = runner
+                    .run(
+                        Path::new("/bin/cp"),
+                        &[
+                            "-c".into(),
+                            "-R".into(),
+                            source_path.clone(),
+                            new_path.clone(),
+                        ],
+                        &BTreeMap::new(),
+                        None,
+                    )
+                    .unwrap_or(-1);
+                if copied != 0 {
+                    let _ = std::fs::remove_dir_all(&new);
+                    return Err(RuntimeInstallError::CopyFailed(copied));
+                }
+                scrub_tree_xattrs(&new);
+                calls.push(format!("codesign --verify --strict {new_path}"));
+                let verified = runner
+                    .run(
+                        Path::new("/usr/bin/codesign"),
+                        &["--verify".into(), "--strict".into(), new_path.clone()],
+                        &BTreeMap::new(),
+                        None,
+                    )
+                    .unwrap_or(-1);
+                if verified != 0 {
+                    let _ = std::fs::remove_dir_all(&new);
+                    return Err(RuntimeInstallError::SignatureInvalid(verified));
+                }
+                // Again: the copy and its check take seconds, and a game started meanwhile runs from the old copy.
+                if let Some(path) = running(log) {
+                    let _ = std::fs::remove_dir_all(&new);
+                    return Ok((RuntimeInstallOutcome::Deferred(path), calls));
+                }
+                let target = layout.root.join("wine.app");
+                let swapped = if target.exists() {
+                    posix::rename_swap(&new, &target)
+                } else {
+                    posix::rename(&new, &target)
+                };
+                if !swapped {
+                    let error = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+                    let _ = std::fs::remove_dir_all(&new);
+                    return Err(RuntimeInstallError::SwapFailed(error));
+                }
+                let _ = std::fs::remove_dir_all(&new); // the old copy, after a swap
+                scrub_tree_xattrs(&layout.wine_app());
+                let _ = std::fs::remove_file(layout.runtime_damaged_marker());
+                RuntimeInstallOutcome::Installed
+            };
         // 5.
-        Self::write_tool_files(layout, launcher_binary, steam_exe).map_err(|e| RuntimeInstallError::Io(e.to_string()))?;
+        Self::write_tool_files(layout, launcher_binary, steam_exe)
+            .map_err(|e| RuntimeInstallError::Io(e.to_string()))?;
         // 6. The Rosetta-era runtime's entries, and its /bin/sh stub.
-        for name in ToolLayout::ROSETTA_ERA_ENTRIES.iter().chain(std::iter::once(&"proton")) {
+        for name in ToolLayout::ROSETTA_ERA_ENTRIES
+            .iter()
+            .chain(std::iter::once(&"proton"))
+        {
             let path = layout.root.join(name);
             let _ = std::fs::remove_dir_all(&path);
             let _ = std::fs::remove_file(&path);
@@ -214,18 +244,33 @@ impl RuntimeInstaller {
     /// Writes Steam's tool files, then installs the launcher and `steam_exe`, or the `steam.exe` it finds beside the
     /// launcher. Safe to repeat: identical files are skipped, and new ones are renamed into place, so a game Steam
     /// launches meanwhile never finds the launcher missing.
-    pub fn write_tool_files(layout: &ToolLayout, launcher_binary: &Path, steam_exe: Option<&Path>) -> std::io::Result<()> {
+    pub fn write_tool_files(
+        layout: &ToolLayout,
+        launcher_binary: &Path,
+        steam_exe: Option<&Path>,
+    ) -> std::io::Result<()> {
         std::fs::create_dir_all(&layout.root)?;
         Self::install_file(launcher_binary, &layout.launcher_binary())?; // before the manifest that runs it
-        // The legacy name goes only once Steam Play mode has moved its mappings (SteamPlayMode.finishRename).
+                                                                         // The legacy name goes only once Steam Play mode has moved its mappings (SteamPlayMode.finishRename).
         let legacy = Self::registers_legacy_name(&layout.root);
         Self::write_compatibility_tool(&layout.root, legacy)?;
-        write_atomic(&layout.root.join("toolmanifest.vdf"), Self::TOOL_MANIFEST.as_bytes())?;
+        write_atomic(
+            &layout.root.join("toolmanifest.vdf"),
+            Self::TOOL_MANIFEST.as_bytes(),
+        )?;
         // Next to the launcher, or in MacNeutron.app's Contents/Resources: steam.exe isn't Mach-O code,
         // so codesign won't accept it in Contents/Helpers.
         let helpers = launcher_binary.parent().unwrap_or_else(|| Path::new("/"));
-        let candidates = [helpers.join("steam.exe"), helpers.parent().unwrap_or(Path::new("/")).join("Resources/steam.exe")];
-        let found = steam_exe.map(|p| p.to_path_buf()).or_else(|| candidates.into_iter().find(|p| p.exists()));
+        let candidates = [
+            helpers.join("steam.exe"),
+            helpers
+                .parent()
+                .unwrap_or(Path::new("/"))
+                .join("Resources/steam.exe"),
+        ];
+        let found = steam_exe
+            .map(|p| p.to_path_buf())
+            .or_else(|| candidates.into_iter().find(|p| p.exists()));
         if let Some(steam_exe) = found {
             Self::install_file(&steam_exe, &layout.steam_helper())?;
         }
@@ -239,7 +284,10 @@ impl RuntimeInstaller {
             return Ok(());
         }
         let contents = std::fs::read(source)?;
-        if std::fs::read(destination).map(|d| d == contents).unwrap_or(false) {
+        if std::fs::read(destination)
+            .map(|d| d == contents)
+            .unwrap_or(false)
+        {
             scrub_xattrs(destination); // an earlier copy's
             return Ok(());
         }
@@ -277,7 +325,9 @@ pub(crate) fn scrub_tree_xattrs(root: &Path) {
     if kind != posix::Kind::Directory {
         return;
     }
-    let Ok(entries) = std::fs::read_dir(root) else { return };
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
     for entry in entries.flatten() {
         scrub_tree_xattrs(&entry.path());
     }
@@ -285,7 +335,9 @@ pub(crate) fn scrub_tree_xattrs(root: &Path) {
 
 fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path).map(|m| m.permissions().mode() & 0o111 != 0).unwrap_or(false)
+    std::fs::metadata(path)
+        .map(|m| m.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
 }
 
 /// Writes `bytes` to `path` through a temporary file and a rename, so a reader never sees a half-written file.
@@ -327,7 +379,11 @@ mod tests {
     /// Stands in for bin/macneutron: prints each argument on its own line.
     fn make_echo_launcher() -> PathBuf {
         let url = make_temp_dir().join("macneutron");
-        write("#!/bin/sh\nfor a in \"$@\"; do echo \"$a\"; done\n", &url, true);
+        write(
+            "#!/bin/sh\nfor a in \"$@\"; do echo \"$a\"; done\n",
+            &url,
+            true,
+        );
         url
     }
 
@@ -366,13 +422,18 @@ mod tests {
         running: &[String],
         scans: Option<Vec<Vec<String>>>,
         log_dir: Option<PathBuf>,
-    ) -> (Result<RuntimeInstallOutcome, RuntimeInstallError>, FakeRunner, LauncherLog) {
+    ) -> (
+        Result<RuntimeInstallOutcome, RuntimeInstallError>,
+        FakeRunner,
+        LauncherLog,
+    ) {
         let runner = FakeRunner::new(move |call| {
             if call.tool == "cp" {
                 if cp_status != 0 {
                     return cp_status;
                 }
-                let _ = copy_recursive(Path::new(&call.arguments[2]), Path::new(&call.arguments[3]));
+                let _ =
+                    copy_recursive(Path::new(&call.arguments[2]), Path::new(&call.arguments[3]));
             }
             if call.tool == "codesign" {
                 codesign_status
@@ -381,7 +442,9 @@ mod tests {
             }
         });
         let answers = std::cell::RefCell::new(scans.unwrap_or_else(|| vec![running.to_vec()]));
-        let launcher = launcher.map(|p| p.to_path_buf()).unwrap_or_else(make_echo_launcher);
+        let launcher = launcher
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(make_echo_launcher);
         let log = LauncherLog::new(log_dir.unwrap_or_else(make_temp_dir));
         let outcome = RuntimeInstaller::install(
             source,
@@ -408,9 +471,16 @@ mod tests {
     fn install_puts_steam_exe_next_to_the_launcher() {
         let layout = ToolLayout::new(make_temp_dir().join("macneutron"));
         let launcher = make_echo_launcher();
-        write("steam.exe v1", &launcher.parent().unwrap().join("steam.exe"), false);
+        write(
+            "steam.exe v1",
+            &launcher.parent().unwrap().join("steam.exe"),
+            false,
+        );
         RuntimeInstaller::write_tool_files(&layout, &launcher, None).unwrap();
-        assert_eq!(std::fs::read_to_string(layout.steam_helper()).unwrap(), "steam.exe v1");
+        assert_eq!(
+            std::fs::read_to_string(layout.steam_helper()).unwrap(),
+            "steam.exe v1"
+        );
     }
 
     #[test]
@@ -420,9 +490,19 @@ mod tests {
         RuntimeInstaller::write_tool_files(&layout, &launcher, None).unwrap();
         write("#!/bin/sh\necho v2\n", &launcher, true);
         RuntimeInstaller::write_tool_files(&layout, &launcher, None).unwrap();
-        assert_eq!(std::fs::read_to_string(layout.launcher_binary()).unwrap(), "#!/bin/sh\necho v2\n");
+        assert_eq!(
+            std::fs::read_to_string(layout.launcher_binary()).unwrap(),
+            "#!/bin/sh\necho v2\n"
+        );
         use std::os::unix::fs::PermissionsExt;
-        assert!(std::fs::metadata(layout.launcher_binary()).unwrap().permissions().mode() & 0o111 != 0);
+        assert!(
+            std::fs::metadata(layout.launcher_binary())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o111
+                != 0
+        );
     }
 
     #[test]
@@ -446,17 +526,25 @@ mod tests {
         let contents = make_temp_dir().join("MacNeutron.app/Contents");
         let launcher = contents.join("Helpers/macneutron");
         write("#!/bin/sh\n", &launcher, true);
-        write("steam.exe from resources", &contents.join("Resources/steam.exe"), false);
+        write(
+            "steam.exe from resources",
+            &contents.join("Resources/steam.exe"),
+            false,
+        );
         let layout = ToolLayout::new(make_temp_dir().join("macneutron"));
         RuntimeInstaller::write_tool_files(&layout, &launcher, None).unwrap();
-        assert_eq!(std::fs::read_to_string(layout.steam_helper()).unwrap(), "steam.exe from resources");
+        assert_eq!(
+            std::fs::read_to_string(layout.steam_helper()).unwrap(),
+            "steam.exe from resources"
+        );
     }
 
     #[test]
     fn equal_identity_skips_the_copy_but_writes_tool_files() {
         let layout = make_installed_layout("A");
         let source = make_fake_wine_app(&make_temp_dir(), "A");
-        let (outcome, runner, _) = install_fake(&source, &layout, None, None, false, 0, 0, &[], None, None);
+        let (outcome, runner, _) =
+            install_fake(&source, &layout, None, None, false, 0, 0, &[], None, None);
         assert_eq!(outcome.unwrap(), RuntimeInstallOutcome::Unchanged);
         assert!(runner.calls().is_empty());
         assert!(exists(&layout.launcher_binary()));
@@ -468,11 +556,19 @@ mod tests {
     fn different_identity_replaces_the_runtime() {
         let layout = make_installed_layout("A");
         let source = make_fake_wine_app(&make_temp_dir(), "B");
-        let (outcome, runner, _) = install_fake(&source, &layout, None, None, false, 0, 0, &[], None, None);
+        let (outcome, runner, _) =
+            install_fake(&source, &layout, None, None, false, 0, 0, &[], None, None);
         assert_eq!(outcome.unwrap(), RuntimeInstallOutcome::Installed);
         assert_eq!(fake_identity(&layout.wine_app()).as_deref(), Some("B"));
-        assert_eq!(runner.tools(), vec![String::from("cp"), String::from("codesign")]);
-        let new = layout.root.join("wine.app.new").to_string_lossy().into_owned();
+        assert_eq!(
+            runner.tools(),
+            vec![String::from("cp"), String::from("codesign")]
+        );
+        let new = layout
+            .root
+            .join("wine.app.new")
+            .to_string_lossy()
+            .into_owned();
         let calls = runner.calls();
         assert_eq!(
             calls[0].arguments,
@@ -483,7 +579,10 @@ mod tests {
                 new.clone()
             ]
         );
-        assert_eq!(calls[1].arguments, vec![String::from("--verify"), String::from("--strict"), new]);
+        assert_eq!(
+            calls[1].arguments,
+            vec![String::from("--verify"), String::from("--strict"), new]
+        );
         assert!(!exists(&layout.root.join("wine.app.new")));
         assert!(!exists(&layout.wineserver())); // the old copy is gone
     }
@@ -492,9 +591,13 @@ mod tests {
     fn force_reinstalls_over_an_equal_identity() {
         let layout = make_installed_layout("A");
         let source = make_fake_wine_app(&make_temp_dir(), "A");
-        let (outcome, runner, _) = install_fake(&source, &layout, None, None, true, 0, 0, &[], None, None);
+        let (outcome, runner, _) =
+            install_fake(&source, &layout, None, None, true, 0, 0, &[], None, None);
         assert_eq!(outcome.unwrap(), RuntimeInstallOutcome::Installed);
-        assert_eq!(runner.tools(), vec![String::from("cp"), String::from("codesign")]);
+        assert_eq!(
+            runner.tools(),
+            vec![String::from("cp"), String::from("codesign")]
+        );
         assert!(!exists(&layout.wineserver()));
     }
 
@@ -503,7 +606,8 @@ mod tests {
         let layout = make_installed_layout("A");
         write("", &layout.runtime_damaged_marker(), false);
         let source = make_fake_wine_app(&make_temp_dir(), "A");
-        let (outcome, _, _) = install_fake(&source, &layout, None, None, false, 0, 0, &[], None, None);
+        let (outcome, _, _) =
+            install_fake(&source, &layout, None, None, false, 0, 0, &[], None, None);
         assert_eq!(outcome.unwrap(), RuntimeInstallOutcome::Installed);
         assert!(!exists(&layout.runtime_damaged_marker()));
         assert!(!exists(&layout.wineserver()));
@@ -516,8 +620,22 @@ mod tests {
         let server = posix::real_path(&layout.wineserver()).unwrap();
         let source = make_fake_wine_app(&make_temp_dir(), "B");
         let running = vec!["/usr/bin/true".to_string(), server.clone()];
-        let (outcome, runner, log) = install_fake(&source, &layout, None, None, false, 0, 0, &running, None, Some(log_dir));
-        assert_eq!(outcome.unwrap(), RuntimeInstallOutcome::Deferred(server.clone()));
+        let (outcome, runner, log) = install_fake(
+            &source,
+            &layout,
+            None,
+            None,
+            false,
+            0,
+            0,
+            &running,
+            None,
+            Some(log_dir),
+        );
+        assert_eq!(
+            outcome.unwrap(),
+            RuntimeInstallOutcome::Deferred(server.clone())
+        );
         assert!(runner.calls().is_empty());
         assert_eq!(fake_identity(&layout.wine_app()).as_deref(), Some("A"));
         let text = std::fs::read_to_string(log.launcher_log()).unwrap();
@@ -532,12 +650,40 @@ mod tests {
         // $TMPDIR is under /var, a symlink to /private/var, on macOS; the kernel reports the latter.
         assert_ne!(kernel_path, layout.wine().to_string_lossy().into_owned());
         let source = make_fake_wine_app(&make_temp_dir(), "B");
-        let (outcome, _, _) = install_fake(&source, &layout, None, None, false, 0, 0, std::slice::from_ref(&kernel_path), None, None);
-        assert_eq!(outcome.unwrap(), RuntimeInstallOutcome::Deferred(kernel_path.clone()));
+        let (outcome, _, _) = install_fake(
+            &source,
+            &layout,
+            None,
+            None,
+            false,
+            0,
+            0,
+            std::slice::from_ref(&kernel_path),
+            None,
+            None,
+        );
+        assert_eq!(
+            outcome.unwrap(),
+            RuntimeInstallOutcome::Deferred(kernel_path.clone())
+        );
         // A sibling whose name only starts like wine.app doesn't count.
-        let sibling = format!("{}/wine.app2/Contents/MacOS/wine", posix::real_path(&layout.root).unwrap());
+        let sibling = format!(
+            "{}/wine.app2/Contents/MacOS/wine",
+            posix::real_path(&layout.root).unwrap()
+        );
         let source = make_fake_wine_app(&make_temp_dir(), "B");
-        let (other, _, _) = install_fake(&source, &layout, None, None, false, 0, 0, &[sibling], None, None);
+        let (other, _, _) = install_fake(
+            &source,
+            &layout,
+            None,
+            None,
+            false,
+            0,
+            0,
+            &[sibling],
+            None,
+            None,
+        );
         assert_eq!(other.unwrap(), RuntimeInstallOutcome::Installed);
     }
 
@@ -548,7 +694,18 @@ mod tests {
         write("#!/bin/sh\n", &rosetta_wine, true);
         let running = posix::real_path(&rosetta_wine).unwrap();
         let source = make_fake_wine_app(&make_temp_dir(), "B");
-        let (outcome, _, _) = install_fake(&source, &layout, None, None, false, 0, 0, std::slice::from_ref(&running), None, None);
+        let (outcome, _, _) = install_fake(
+            &source,
+            &layout,
+            None,
+            None,
+            false,
+            0,
+            0,
+            std::slice::from_ref(&running),
+            None,
+            None,
+        );
         assert_eq!(outcome.unwrap(), RuntimeInstallOutcome::Deferred(running));
         assert!(exists(&rosetta_wine));
     }
@@ -559,14 +716,35 @@ mod tests {
         write("#!/bin/sh\necho old\n", &layout.launcher_binary(), true);
         let running = posix::real_path(&layout.wine()).unwrap();
         let source = make_fake_wine_app(&make_temp_dir(), "B");
-        let (outcome, _, _) = install_fake(&source, &layout, None, None, false, 0, 0, std::slice::from_ref(&running), None, None);
+        let (outcome, _, _) = install_fake(
+            &source,
+            &layout,
+            None,
+            None,
+            false,
+            0,
+            0,
+            std::slice::from_ref(&running),
+            None,
+            None,
+        );
         assert_eq!(outcome.unwrap(), RuntimeInstallOutcome::Deferred(running));
         assert_eq!(fake_identity(&layout.wine_app()).as_deref(), Some("A"));
         use std::os::unix::fs::PermissionsExt;
-        assert!(std::fs::metadata(layout.wine()).unwrap().permissions().mode() & 0o111 != 0);
+        assert!(
+            std::fs::metadata(layout.wine())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o111
+                != 0
+        );
         assert!(exists(&layout.wineserver()));
         // The CLI and the runtime change together: the old CLI stays with the old runtime.
-        assert_eq!(std::fs::read_to_string(layout.launcher_binary()).unwrap(), "#!/bin/sh\necho old\n");
+        assert_eq!(
+            std::fs::read_to_string(layout.launcher_binary()).unwrap(),
+            "#!/bin/sh\necho old\n"
+        );
         assert!(!exists(&layout.root.join("wine.app.new")));
     }
 
@@ -575,25 +753,45 @@ mod tests {
         // A copy interrupted mid-way left wine.app.new (and an older scheme's wine.app.old); `cp -R` into an existing
         // folder would nest the source inside it.
         let layout = make_installed_layout("A");
-        write("half", &layout.root.join("wine.app.new/Contents/MacOS/wine"), false);
-        write("old", &layout.root.join("wine.app.old/Contents/MacOS/wine"), false);
+        write(
+            "half",
+            &layout.root.join("wine.app.new/Contents/MacOS/wine"),
+            false,
+        );
+        write(
+            "old",
+            &layout.root.join("wine.app.old/Contents/MacOS/wine"),
+            false,
+        );
         let source = make_fake_wine_app(&make_temp_dir(), "B");
-        let (outcome, _, _) = install_fake(&source, &layout, None, None, false, 0, 0, &[], None, None);
+        let (outcome, _, _) =
+            install_fake(&source, &layout, None, None, false, 0, 0, &[], None, None);
         assert_eq!(outcome.unwrap(), RuntimeInstallOutcome::Installed);
         assert_eq!(fake_identity(&layout.wine_app()).as_deref(), Some("B"));
         assert!(!exists(&layout.wine_app().join("wine.app")));
         assert!(!exists(&layout.root.join("wine.app.new")));
         assert!(!exists(&layout.root.join("wine.app.old")));
         use std::os::unix::fs::PermissionsExt;
-        assert!(std::fs::metadata(layout.wine()).unwrap().permissions().mode() & 0o111 != 0);
+        assert!(
+            std::fs::metadata(layout.wine())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o111
+                != 0
+        );
     }
 
     #[test]
     fn a_bad_signature_leaves_the_old_runtime() {
         let layout = make_installed_layout("A");
         let source = make_fake_wine_app(&make_temp_dir(), "B");
-        let (outcome, _, _) = install_fake(&source, &layout, None, None, false, 1, 0, &[], None, None);
-        assert_eq!(outcome.unwrap_err(), RuntimeInstallError::SignatureInvalid(1));
+        let (outcome, _, _) =
+            install_fake(&source, &layout, None, None, false, 1, 0, &[], None, None);
+        assert_eq!(
+            outcome.unwrap_err(),
+            RuntimeInstallError::SignatureInvalid(1)
+        );
         assert_eq!(fake_identity(&layout.wine_app()).as_deref(), Some("A"));
         assert!(exists(&layout.wineserver()));
         assert!(!exists(&layout.root.join("wine.app.new")));
@@ -608,9 +806,26 @@ mod tests {
         let server = posix::real_path(&layout.wineserver()).unwrap();
         let source = make_fake_wine_app(&make_temp_dir(), "B");
         let scans = vec![vec![], vec!["/usr/bin/true".to_string(), server.clone()]];
-        let (outcome, runner, log) = install_fake(&source, &layout, None, None, false, 0, 0, &[], Some(scans), Some(log_dir));
-        assert_eq!(outcome.unwrap(), RuntimeInstallOutcome::Deferred(server.clone()));
-        assert_eq!(runner.tools(), vec![String::from("cp"), String::from("codesign")]);
+        let (outcome, runner, log) = install_fake(
+            &source,
+            &layout,
+            None,
+            None,
+            false,
+            0,
+            0,
+            &[],
+            Some(scans),
+            Some(log_dir),
+        );
+        assert_eq!(
+            outcome.unwrap(),
+            RuntimeInstallOutcome::Deferred(server.clone())
+        );
+        assert_eq!(
+            runner.tools(),
+            vec![String::from("cp"), String::from("codesign")]
+        );
         assert_eq!(fake_identity(&layout.wine_app()).as_deref(), Some("A"));
         assert!(exists(&layout.wineserver()));
         assert!(!exists(&layout.root.join("wine.app.new")));
@@ -622,7 +837,8 @@ mod tests {
     fn a_failed_copy_names_its_cause() {
         let layout = make_installed_layout("A");
         let source = make_fake_wine_app(&make_temp_dir(), "B");
-        let (outcome, _, _) = install_fake(&source, &layout, None, None, false, 0, 1, &[], None, None);
+        let (outcome, _, _) =
+            install_fake(&source, &layout, None, None, false, 0, 1, &[], None, None);
         assert_eq!(outcome.unwrap_err(), RuntimeInstallError::CopyFailed(1));
         assert_eq!(
             RuntimeInstallError::CopyFailed(1).to_string(),
@@ -641,14 +857,21 @@ mod tests {
         write("steam.exe", &steam_exe, false);
         let quarantine = "0083;66f00000;Safari;";
         for file in [&launcher, &steam_exe] {
-            assert_eq!(set_xattr(file, "com.apple.quarantine", quarantine.as_bytes()), 0);
+            assert_eq!(
+                set_xattr(file, "com.apple.quarantine", quarantine.as_bytes()),
+                0
+            );
             let _ = set_xattr(file, "com.apple.provenance", b"test-prov");
         }
         let layout = ToolLayout::new(make_temp_dir().join("macneutron"));
         RuntimeInstaller::write_tool_files(&layout, &launcher, None).unwrap();
         let can_strip_provenance = can_remove_provenance(&layout.root);
         for file in [layout.launcher_binary(), layout.steam_helper()] {
-            assert!(!has_xattr(&file, "com.apple.quarantine"), "{}", file.display());
+            assert!(
+                !has_xattr(&file, "com.apple.quarantine"),
+                "{}",
+                file.display()
+            );
             assert_ne!(
                 xattr_bytes(&file, "com.apple.provenance").as_deref(),
                 Some(b"test-prov".as_slice()),
@@ -656,7 +879,11 @@ mod tests {
                 file.display()
             );
             if can_strip_provenance {
-                assert!(!has_xattr(&file, "com.apple.provenance"), "{}", file.display());
+                assert!(
+                    !has_xattr(&file, "com.apple.provenance"),
+                    "{}",
+                    file.display()
+                );
             }
         }
         assert!(has_xattr(&launcher, "com.apple.quarantine")); // the source keeps it
@@ -667,9 +894,13 @@ mod tests {
         let layout = make_installed_layout("A");
         let source = make_fake_wine_app(&make_temp_dir(), "B");
         let wine_bin = source.join("Contents/MacOS/wine");
-        assert_eq!(set_xattr(&wine_bin, "com.apple.quarantine", b"0083;66f00000;Safari;"), 0);
+        assert_eq!(
+            set_xattr(&wine_bin, "com.apple.quarantine", b"0083;66f00000;Safari;"),
+            0
+        );
         let _ = set_xattr(&wine_bin, "com.apple.provenance", b"test-prov");
-        let (outcome, _, _) = install_fake(&source, &layout, None, None, false, 0, 0, &[], None, None);
+        let (outcome, _, _) =
+            install_fake(&source, &layout, None, None, false, 0, 0, &[], None, None);
         assert_eq!(outcome.unwrap(), RuntimeInstallOutcome::Installed);
         assert!(!has_xattr(&layout.wine(), "com.apple.quarantine"));
         assert_ne!(
@@ -686,7 +917,8 @@ mod tests {
         let layout = make_installed_layout("A");
         let source = make_temp_dir().join("wine.app");
         write("B", &source.join("Contents/id"), false);
-        let (outcome, _, _) = install_fake(&source, &layout, None, None, false, 0, 0, &[], None, None);
+        let (outcome, _, _) =
+            install_fake(&source, &layout, None, None, false, 0, 0, &[], None, None);
         assert_eq!(
             outcome.unwrap_err(),
             RuntimeInstallError::NotAWineApp(source.to_string_lossy().into_owned())
@@ -704,7 +936,8 @@ mod tests {
         }
         write("#!/bin/sh\n", &layout.root.join("proton"), true); // the stub is a file
         let source = make_fake_wine_app(&make_temp_dir(), "A");
-        let (outcome, _, _) = install_fake(&source, &layout, None, None, false, 0, 0, &[], None, None);
+        let (outcome, _, _) =
+            install_fake(&source, &layout, None, None, false, 0, 0, &[], None, None);
         assert_eq!(outcome.unwrap(), RuntimeInstallOutcome::Unchanged);
         for name in stale {
             assert!(!exists(&layout.root.join(name)), "{name}");
@@ -718,9 +951,21 @@ mod tests {
         make_fake_wine_app(&layout.root, "A");
         let source = make_fake_wine_app(&make_temp_dir().join("Gamé Folder"), "B");
         let running = posix::real_path(&layout.wine()).unwrap();
-        let (outcome, _, _) = install_fake(&source, &layout, None, None, false, 0, 0, std::slice::from_ref(&running), None, None);
+        let (outcome, _, _) = install_fake(
+            &source,
+            &layout,
+            None,
+            None,
+            false,
+            0,
+            0,
+            std::slice::from_ref(&running),
+            None,
+            None,
+        );
         assert_eq!(outcome.unwrap(), RuntimeInstallOutcome::Deferred(running));
-        let (outcome, _, _) = install_fake(&source, &layout, None, None, false, 0, 0, &[], None, None);
+        let (outcome, _, _) =
+            install_fake(&source, &layout, None, None, false, 0, 0, &[], None, None);
         assert_eq!(outcome.unwrap(), RuntimeInstallOutcome::Installed);
         assert_eq!(fake_identity(&layout.wine_app()).as_deref(), Some("B"));
         assert!(exists(&layout.launcher_binary()));
@@ -733,8 +978,22 @@ mod tests {
         let steam_exe = make_temp_dir().join("arm64 bridge/steam.exe");
         write("steam.exe arm64", &steam_exe, false);
         let source = make_fake_wine_app(&make_temp_dir(), "A");
-        let _ = install_fake(&source, &layout, None, Some(&steam_exe), false, 0, 0, &[], None, None);
-        assert_eq!(std::fs::read_to_string(layout.steam_helper()).unwrap(), "steam.exe arm64");
+        let _ = install_fake(
+            &source,
+            &layout,
+            None,
+            Some(&steam_exe),
+            false,
+            0,
+            0,
+            &[],
+            None,
+            None,
+        );
+        assert_eq!(
+            std::fs::read_to_string(layout.steam_helper()).unwrap(),
+            "steam.exe arm64"
+        );
     }
 
     #[test]
@@ -749,7 +1008,12 @@ mod tests {
 
     #[test]
     fn first_install_clones_verifies_and_swaps_in() {
-        let source = make_signed_wine_app(&make_temp_dir().join("Helpers dir"), Path::new("/usr/bin/true"), "test", "1");
+        let source = make_signed_wine_app(
+            &make_temp_dir().join("Helpers dir"),
+            Path::new("/usr/bin/true"),
+            "test",
+            "1",
+        );
         let layout = ToolLayout::new(make_temp_dir().join("Application Support/macneutron"));
         let log = LauncherLog::new(make_temp_dir());
         let launcher = make_echo_launcher();
@@ -788,10 +1052,23 @@ mod tests {
         let fresh_vdf = KeyValues::parse(&fresh_text).unwrap();
         let tools = node_at(&fresh_vdf, &["compatibilitytools", "compat_tools"]).unwrap();
         assert_eq!(
-            tools.children().iter().map(|n| n.key.clone()).collect::<Vec<_>>(),
+            tools
+                .children()
+                .iter()
+                .map(|n| n.key.clone())
+                .collect::<Vec<_>>(),
             vec!["macneutron-proton"]
         );
-        let display = node_at(&fresh_vdf, &["compatibilitytools", "compat_tools", "macneutron-proton", "display_name"]).unwrap();
+        let display = node_at(
+            &fresh_vdf,
+            &[
+                "compatibilitytools",
+                "compat_tools",
+                "macneutron-proton",
+                "display_name",
+            ],
+        )
+        .unwrap();
         assert_eq!(display.string_value().as_deref(), Some("MacNeutron"));
         assert!(!RuntimeInstaller::registers_legacy_name(&fresh.root));
 
@@ -802,14 +1079,28 @@ mod tests {
             false,
         );
         RuntimeInstaller::write_tool_files(&updated, &make_echo_launcher(), None).unwrap();
-        let both_text = std::fs::read_to_string(updated.root.join("compatibilitytool.vdf")).unwrap();
+        let both_text =
+            std::fs::read_to_string(updated.root.join("compatibilitytool.vdf")).unwrap();
         let both = KeyValues::parse(&both_text).unwrap();
         let tools = node_at(&both, &["compatibilitytools", "compat_tools"]).unwrap();
         assert_eq!(
-            tools.children().iter().map(|n| n.key.clone()).collect::<Vec<_>>(),
+            tools
+                .children()
+                .iter()
+                .map(|n| n.key.clone())
+                .collect::<Vec<_>>(),
             vec!["macneutron-proton", "macneutron"]
         );
-        let display = node_at(&both, &["compatibilitytools", "compat_tools", "macneutron", "display_name"]).unwrap();
+        let display = node_at(
+            &both,
+            &[
+                "compatibilitytools",
+                "compat_tools",
+                "macneutron",
+                "display_name",
+            ],
+        )
+        .unwrap();
         assert_eq!(display.string_value().as_deref(), Some("MacNeutron (old)"));
 
         RuntimeInstaller::write_compatibility_tool(&updated.root, false).unwrap();
@@ -839,7 +1130,16 @@ mod tests {
         use std::os::unix::ffi::OsStrExt;
         let cpath = CString::new(path.as_os_str().as_bytes()).unwrap();
         let cname = CString::new(name).unwrap();
-        let len = unsafe { libc::getxattr(cpath.as_ptr(), cname.as_ptr(), std::ptr::null_mut(), 0, 0, 0) };
+        let len = unsafe {
+            libc::getxattr(
+                cpath.as_ptr(),
+                cname.as_ptr(),
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+            )
+        };
         if len < 0 {
             return None;
         }

@@ -35,7 +35,21 @@ impl GraphicsBackend {
         let fallback = GraphicsBackend::Dxmt;
         let raw = match requested {
             // Swift trims `.whitespaces` (spaces and tabs, not newlines): GraphicsBackend.swift:15.
-            Some(r) => r.trim_matches(|c: char| c == '\t' || (c.is_whitespace() && !matches!(c, '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}'))).to_lowercase(),
+            Some(r) => r
+                .trim_matches(|c: char| {
+                    c == '\t'
+                        || (c.is_whitespace()
+                            && !matches!(
+                                c,
+                                '\n' | '\r'
+                                    | '\u{b}'
+                                    | '\u{c}'
+                                    | '\u{85}'
+                                    | '\u{2028}'
+                                    | '\u{2029}'
+                            ))
+                })
+                .to_lowercase(),
             None => return (fallback, None),
         };
         if raw.is_empty() {
@@ -43,11 +57,23 @@ impl GraphicsBackend {
         }
         // Settings files written before 0.1 can still name these.
         if raw == "d3dmetal" || raw == "dxvk" {
-            return (fallback, Some(format!("'{raw}' was removed in 0.1, using {}", fallback.raw_value())));
+            return (
+                fallback,
+                Some(format!(
+                    "'{raw}' was removed in 0.1, using {}",
+                    fallback.raw_value()
+                )),
+            );
         }
         match GraphicsBackend::from_str(&raw) {
             Some(backend) => (backend, None),
-            None => (fallback, Some(format!("unknown MACNEUTRON_GRAPHICS '{raw}', using {}", fallback.raw_value()))),
+            None => (
+                fallback,
+                Some(format!(
+                    "unknown MACNEUTRON_GRAPHICS '{raw}', using {}",
+                    fallback.raw_value()
+                )),
+            ),
         }
     }
 
@@ -75,39 +101,63 @@ mod tests {
         for old in ["d3dmetal", "dxvk"] {
             let (backend, note) = GraphicsBackend::select(Some(old));
             assert_eq!(backend, GraphicsBackend::Dxmt);
-            assert_eq!(note.as_deref(), Some(format!("'{old}' was removed in 0.1, using dxmt").as_str()));
+            assert_eq!(
+                note.as_deref(),
+                Some(format!("'{old}' was removed in 0.1, using dxmt").as_str())
+            );
         }
     }
 
     #[test]
     fn override_strings_per_backend() {
-        assert_eq!(GraphicsBackend::Dxmt.dll_overrides(), "dxgi,d3d10core,d3d11,d3d12=n,b;d3d9,d3d10=b");
-        assert_eq!(GraphicsBackend::WineD3D.dll_overrides(), "dxgi,d3d9,d3d10,d3d10core,d3d11,d3d12=b");
+        assert_eq!(
+            GraphicsBackend::Dxmt.dll_overrides(),
+            "dxgi,d3d10core,d3d11,d3d12=n,b;d3d9,d3d10=b"
+        );
+        assert_eq!(
+            GraphicsBackend::WineD3D.dll_overrides(),
+            "dxgi,d3d9,d3d10,d3d10core,d3d11,d3d12=b"
+        );
     }
 
     #[test]
     fn honors_request_case_insensitively() {
-        assert_eq!(GraphicsBackend::select(Some(" WINED3D ")), (GraphicsBackend::WineD3D, None));
+        assert_eq!(
+            GraphicsBackend::select(Some(" WINED3D ")),
+            (GraphicsBackend::WineD3D, None)
+        );
     }
 
     #[test]
     fn unknown_request_falls_back_with_note() {
         let (backend, note) = GraphicsBackend::select(Some("vulkan"));
         assert_eq!(backend, GraphicsBackend::Dxmt);
-        assert_eq!(note.as_deref(), Some("unknown MACNEUTRON_GRAPHICS 'vulkan', using dxmt"));
+        assert_eq!(
+            note.as_deref(),
+            Some("unknown MACNEUTRON_GRAPHICS 'vulkan', using dxmt")
+        );
     }
 
     #[test]
     fn every_backend_overrides_the_same_dll_set() {
         let managed: std::collections::BTreeSet<&str> =
-            ["dxgi", "d3d9", "d3d10", "d3d10core", "d3d11", "d3d12"].into_iter().collect();
+            ["dxgi", "d3d9", "d3d10", "d3d10core", "d3d11", "d3d12"]
+                .into_iter()
+                .collect();
         for backend in GraphicsBackend::all() {
             let names: Vec<&str> = backend
                 .dll_overrides()
                 .split(';')
                 .flat_map(|part| part.split('=').next().unwrap().split(','))
                 .collect();
-            assert_eq!(names.iter().copied().collect::<std::collections::BTreeSet<_>>(), managed, "{backend:?}");
+            assert_eq!(
+                names
+                    .iter()
+                    .copied()
+                    .collect::<std::collections::BTreeSet<_>>(),
+                managed,
+                "{backend:?}"
+            );
             assert_eq!(names.len(), managed.len(), "{backend:?} repeats a DLL");
         }
     }

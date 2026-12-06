@@ -77,7 +77,10 @@ impl LaunchEnvironment {
                         env.insert("MACNEUTRON_DISPLAY_SCALE".to_string(), ratio.to_string());
                     }
                     if !base.contains_key("MACNEUTRON_SHARPEN") {
-                        env.insert("MACNEUTRON_SHARPEN".to_string(), Self::UPSCALE_SHARPNESS.to_string());
+                        env.insert(
+                            "MACNEUTRON_SHARPEN".to_string(),
+                            Self::UPSCALE_SHARPNESS.to_string(),
+                        );
                     }
                 }
             }
@@ -92,7 +95,9 @@ impl LaunchEnvironment {
         if ShaderPrecache::enabled(backend, base) && !base.contains_key("DXMT_PIPELINE_RECORD") {
             env.insert(
                 "DXMT_PIPELINE_RECORD".to_string(),
-                ShaderPrecache::folder(context).to_string_lossy().into_owned(),
+                ShaderPrecache::folder(context)
+                    .to_string_lossy()
+                    .into_owned(),
             );
         }
         if !base.contains_key("FEX_X87REDUCEDPRECISION") {
@@ -184,12 +189,20 @@ mod tests {
     }
 
     fn base(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
 
     #[test]
     fn sets_prefix_overrides_and_defaults() {
-        let env = LaunchEnvironment::build(&base(&[("PATH", "/usr/bin")]), &context(), GraphicsBackend::Dxmt, false);
+        let env = LaunchEnvironment::build(
+            &base(&[("PATH", "/usr/bin")]),
+            &context(),
+            GraphicsBackend::Dxmt,
+            false,
+        );
         assert_eq!(env["WINEPREFIX"], "/c/42/pfx/");
         assert_eq!(
             env["WINEDLLOVERRIDES"],
@@ -203,7 +216,12 @@ mod tests {
 
     #[test]
     fn wined3d_overrides_use_builtins() {
-        let env = LaunchEnvironment::build(&BTreeMap::new(), &context(), GraphicsBackend::WineD3D, false);
+        let env = LaunchEnvironment::build(
+            &BTreeMap::new(),
+            &context(),
+            GraphicsBackend::WineD3D,
+            false,
+        );
         assert_eq!(
             env["WINEDLLOVERRIDES"],
             "dxgi=b;d3d9=b;d3d10=b;d3d10core=b;d3d11=b;d3d12=b;libxess=b;libxess_dx11=b"
@@ -212,16 +230,32 @@ mod tests {
 
     #[test]
     fn logging_turns_on_wine_debug_channels() {
-        let env = LaunchEnvironment::build(&base(&[("MACNEUTRON_LOG", "1")]), &context(), GraphicsBackend::Dxmt, true);
-        assert_eq!(env["WINEDEBUG"], "warn+all,warn-seh,+loaddll,warn+steamclient");
-        let full = LaunchEnvironment::build(&base(&[("MACNEUTRON_LOG", "2")]), &context(), GraphicsBackend::Dxmt, true);
+        let env = LaunchEnvironment::build(
+            &base(&[("MACNEUTRON_LOG", "1")]),
+            &context(),
+            GraphicsBackend::Dxmt,
+            true,
+        );
+        assert_eq!(
+            env["WINEDEBUG"],
+            "warn+all,warn-seh,+loaddll,warn+steamclient"
+        );
+        let full = LaunchEnvironment::build(
+            &base(&[("MACNEUTRON_LOG", "2")]),
+            &context(),
+            GraphicsBackend::Dxmt,
+            true,
+        );
         assert_eq!(full["WINEDEBUG"], "warn+all,+loaddll,+steamclient");
     }
 
     #[test]
     fn user_settings_win() {
         let env = LaunchEnvironment::build(
-            &base(&[("WINEDEBUG", "+seh"), ("WINEDLLOVERRIDES", "d3d11=b;xinput1_3=n")]),
+            &base(&[
+                ("WINEDEBUG", "+seh"),
+                ("WINEDLLOVERRIDES", "d3d11=b;xinput1_3=n"),
+            ]),
             &context(),
             GraphicsBackend::Dxmt,
             true,
@@ -235,7 +269,12 @@ mod tests {
 
     #[test]
     fn opt_outs_drop_defaults() {
-        let env = LaunchEnvironment::build(&base(&[("MACNEUTRON_NO_MSYNC", "1")]), &context(), GraphicsBackend::Dxmt, false);
+        let env = LaunchEnvironment::build(
+            &base(&[("MACNEUTRON_NO_MSYNC", "1")]),
+            &context(),
+            GraphicsBackend::Dxmt,
+            false,
+        );
         assert!(!env.contains_key("WINEMSYNC"));
         let set = LaunchEnvironment::build(
             &base(&[("MACNEUTRON_NO_MSYNC", "1"), ("WINEMSYNC", "1")]),
@@ -248,12 +287,20 @@ mod tests {
 
     #[test]
     fn merge_keeps_disabled_entries() {
-        assert_eq!(LaunchEnvironment::merge_overrides("a=b", Some("c=")), "a=b;c=");
+        assert_eq!(
+            LaunchEnvironment::merge_overrides("a=b", Some("c=")),
+            "a=b;c="
+        );
     }
 
     #[test]
     fn user_overrides_win() {
-        let env = LaunchEnvironment::build(&base(&[("WINEDLLOVERRIDES", "d3d12=b")]), &context(), GraphicsBackend::Dxmt, false);
+        let env = LaunchEnvironment::build(
+            &base(&[("WINEDLLOVERRIDES", "d3d12=b")]),
+            &context(),
+            GraphicsBackend::Dxmt,
+            false,
+        );
         assert_eq!(
             env["WINEDLLOVERRIDES"],
             "dxgi=n,b;d3d10core=n,b;d3d11=n,b;d3d12=b;d3d9=b;d3d10=b;libxess=b;libxess_dx11=b"
@@ -267,12 +314,16 @@ mod tests {
                 .get("WINEDLLOVERRIDES")
                 .cloned()
         };
-        assert!(overrides(&BTreeMap::new()).unwrap().ends_with(";libxess=b;libxess_dx11=b"));
+        assert!(overrides(&BTreeMap::new())
+            .unwrap()
+            .ends_with(";libxess=b;libxess_dx11=b"));
         assert_eq!(
             overrides(&base(&[("MACNEUTRON_XESS", "1")])).unwrap(),
             "dxgi=n,b;d3d10core=n,b;d3d11=n,b;d3d12=n,b;d3d9=b;d3d10=b"
         );
-        assert!(overrides(&base(&[("WINEDLLOVERRIDES", "libxess=n")])).unwrap().ends_with(";libxess=n;libxess_dx11=b"));
+        assert!(overrides(&base(&[("WINEDLLOVERRIDES", "libxess=n")]))
+            .unwrap()
+            .ends_with(";libxess=n;libxess_dx11=b"));
     }
 
     #[test]
@@ -282,10 +333,26 @@ mod tests {
                 .get("DXMT_PIPELINE_RECORD")
                 .cloned()
         };
-        assert_eq!(record(&BTreeMap::new(), GraphicsBackend::Dxmt).as_deref(), Some("/c/42/dxmt-pipelines"));
+        assert_eq!(
+            record(&BTreeMap::new(), GraphicsBackend::Dxmt).as_deref(),
+            Some("/c/42/dxmt-pipelines")
+        );
         assert_eq!(record(&BTreeMap::new(), GraphicsBackend::WineD3D), None);
-        assert_eq!(record(&base(&[("MACNEUTRON_PRECACHE", "0")]), GraphicsBackend::Dxmt), None);
-        assert_eq!(record(&base(&[("DXMT_PIPELINE_RECORD", "/mine")]), GraphicsBackend::Dxmt).as_deref(), Some("/mine"));
+        assert_eq!(
+            record(
+                &base(&[("MACNEUTRON_PRECACHE", "0")]),
+                GraphicsBackend::Dxmt
+            ),
+            None
+        );
+        assert_eq!(
+            record(
+                &base(&[("DXMT_PIPELINE_RECORD", "/mine")]),
+                GraphicsBackend::Dxmt
+            )
+            .as_deref(),
+            Some("/mine")
+        );
     }
 
     #[test]
@@ -295,52 +362,137 @@ mod tests {
                 .get("MACNEUTRON_DISPLAY_SCALE")
                 .cloned()
         };
-        assert_eq!(ratio(&base(&[("MACNEUTRON_UPSCALE", "ultra-quality")])).as_deref(), Some("0.7692"));
-        assert_eq!(ratio(&base(&[("MACNEUTRON_UPSCALE", "quality")])).as_deref(), Some("0.6667"));
-        assert_eq!(ratio(&base(&[("MACNEUTRON_UPSCALE", "balanced")])).as_deref(), Some("0.5882"));
-        assert_eq!(ratio(&base(&[("MACNEUTRON_UPSCALE", "performance")])).as_deref(), Some("0.5"));
-        assert_eq!(ratio(&base(&[("MACNEUTRON_UPSCALE", "ultra-performance")])).as_deref(), Some("0.3333"));
+        assert_eq!(
+            ratio(&base(&[("MACNEUTRON_UPSCALE", "ultra-quality")])).as_deref(),
+            Some("0.7692")
+        );
+        assert_eq!(
+            ratio(&base(&[("MACNEUTRON_UPSCALE", "quality")])).as_deref(),
+            Some("0.6667")
+        );
+        assert_eq!(
+            ratio(&base(&[("MACNEUTRON_UPSCALE", "balanced")])).as_deref(),
+            Some("0.5882")
+        );
+        assert_eq!(
+            ratio(&base(&[("MACNEUTRON_UPSCALE", "performance")])).as_deref(),
+            Some("0.5")
+        );
+        assert_eq!(
+            ratio(&base(&[("MACNEUTRON_UPSCALE", "ultra-performance")])).as_deref(),
+            Some("0.3333")
+        );
         assert_eq!(ratio(&BTreeMap::new()), None);
         assert_eq!(ratio(&base(&[("MACNEUTRON_UPSCALE", "nonsense")])), None);
-        assert_eq!(ratio(&base(&[("MACNEUTRON_UPSCALE", "quality"), ("MACNEUTRON_DISPLAY_SCALE", "0.9")])).as_deref(), Some("0.9"));
-        assert_eq!(ratio(&base(&[("MACNEUTRON_UPSCALE", "quality"), ("MACNEUTRON_NO_METALFX", "1")])), None);
+        assert_eq!(
+            ratio(&base(&[
+                ("MACNEUTRON_UPSCALE", "quality"),
+                ("MACNEUTRON_DISPLAY_SCALE", "0.9")
+            ]))
+            .as_deref(),
+            Some("0.9")
+        );
+        assert_eq!(
+            ratio(&base(&[
+                ("MACNEUTRON_UPSCALE", "quality"),
+                ("MACNEUTRON_NO_METALFX", "1")
+            ])),
+            None
+        );
 
         let sharpen = |b: &BTreeMap<String, String>| {
             LaunchEnvironment::build(b, &context(), GraphicsBackend::Dxmt, false)
                 .get("MACNEUTRON_SHARPEN")
                 .cloned()
         };
-        assert_eq!(sharpen(&base(&[("MACNEUTRON_UPSCALE", "quality")])).as_deref(), Some(LaunchEnvironment::UPSCALE_SHARPNESS));
-        assert_eq!(sharpen(&base(&[("MACNEUTRON_UPSCALE", "quality"), ("MACNEUTRON_SHARPEN", "0.9")])).as_deref(), Some("0.9"));
-        assert_eq!(sharpen(&base(&[("MACNEUTRON_UPSCALE", "quality"), ("MACNEUTRON_SHARPEN", "0")])).as_deref(), Some("0"));
+        assert_eq!(
+            sharpen(&base(&[("MACNEUTRON_UPSCALE", "quality")])).as_deref(),
+            Some(LaunchEnvironment::UPSCALE_SHARPNESS)
+        );
+        assert_eq!(
+            sharpen(&base(&[
+                ("MACNEUTRON_UPSCALE", "quality"),
+                ("MACNEUTRON_SHARPEN", "0.9")
+            ]))
+            .as_deref(),
+            Some("0.9")
+        );
+        assert_eq!(
+            sharpen(&base(&[
+                ("MACNEUTRON_UPSCALE", "quality"),
+                ("MACNEUTRON_SHARPEN", "0")
+            ]))
+            .as_deref(),
+            Some("0")
+        );
         assert_eq!(sharpen(&BTreeMap::new()), None);
-        assert_eq!(sharpen(&base(&[("MACNEUTRON_UPSCALE", "quality"), ("MACNEUTRON_NO_METALFX", "1")])), None);
+        assert_eq!(
+            sharpen(&base(&[
+                ("MACNEUTRON_UPSCALE", "quality"),
+                ("MACNEUTRON_NO_METALFX", "1")
+            ])),
+            None
+        );
     }
 
     #[test]
     fn dlss_turns_on_dxmts_nvidia_extension() {
         let nvext = |b: &BTreeMap<String, String>, backend| {
-            LaunchEnvironment::build(b, &context(), backend, false).get("DXMT_ENABLE_NVEXT").cloned()
+            LaunchEnvironment::build(b, &context(), backend, false)
+                .get("DXMT_ENABLE_NVEXT")
+                .cloned()
         };
         assert_eq!(nvext(&BTreeMap::new(), GraphicsBackend::Dxmt), None);
-        assert_eq!(nvext(&base(&[("MACNEUTRON_DLSS", "1")]), GraphicsBackend::Dxmt).as_deref(), Some("1"));
-        assert_eq!(nvext(&base(&[("MACNEUTRON_DLSS", "0")]), GraphicsBackend::Dxmt), None);
-        assert_eq!(nvext(&base(&[("MACNEUTRON_DLSS", "1")]), GraphicsBackend::WineD3D), None);
-        assert_eq!(nvext(&base(&[("MACNEUTRON_DLSS", "1"), ("DXMT_ENABLE_NVEXT", "0")]), GraphicsBackend::Dxmt).as_deref(), Some("0"));
+        assert_eq!(
+            nvext(&base(&[("MACNEUTRON_DLSS", "1")]), GraphicsBackend::Dxmt).as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            nvext(&base(&[("MACNEUTRON_DLSS", "0")]), GraphicsBackend::Dxmt),
+            None
+        );
+        assert_eq!(
+            nvext(&base(&[("MACNEUTRON_DLSS", "1")]), GraphicsBackend::WineD3D),
+            None
+        );
+        assert_eq!(
+            nvext(
+                &base(&[("MACNEUTRON_DLSS", "1"), ("DXMT_ENABLE_NVEXT", "0")]),
+                GraphicsBackend::Dxmt
+            )
+            .as_deref(),
+            Some("0")
+        );
     }
 
     #[test]
     fn steams_proton_flag_is_removed() {
-        let env = LaunchEnvironment::build(&base(&[("STEAM_COMPAT_PROTON", "1")]), &context(), GraphicsBackend::Dxmt, false);
+        let env = LaunchEnvironment::build(
+            &base(&[("STEAM_COMPAT_PROTON", "1")]),
+            &context(),
+            GraphicsBackend::Dxmt,
+            false,
+        );
         assert!(!env.contains_key("STEAM_COMPAT_PROTON"));
     }
 
     #[test]
     fn post_anti_aliasing_reaches_wine() {
         use crate::game_settings::GameSettings;
-        let settings = GameSettings { post_aa: Some("cmaa2".into()), ..Default::default() };
-        let env = LaunchEnvironment::build(&settings.environment(), &context(), GraphicsBackend::Dxmt, false);
-        assert_eq!(env.get("MACNEUTRON_POST_AA").map(String::as_str), Some("cmaa2"));
+        let settings = GameSettings {
+            post_aa: Some("cmaa2".into()),
+            ..Default::default()
+        };
+        let env = LaunchEnvironment::build(
+            &settings.environment(),
+            &context(),
+            GraphicsBackend::Dxmt,
+            false,
+        );
+        assert_eq!(
+            env.get("MACNEUTRON_POST_AA").map(String::as_str),
+            Some("cmaa2")
+        );
     }
 
     #[test]
@@ -354,23 +506,38 @@ mod tests {
                 .cloned()
         };
         assert_eq!(forced(GameSettings::default(), &[]).as_deref(), Some("16"));
-        let with = |a: &str| GameSettings { anisotropy: Some(a.into()), ..Default::default() };
+        let with = |a: &str| GameSettings {
+            anisotropy: Some(a.into()),
+            ..Default::default()
+        };
         assert_eq!(forced(with("8"), &[]).as_deref(), Some("8"));
         assert_eq!(forced(with("game"), &[]), None);
-        assert_eq!(forced(GameSettings::default(), &[("DXMT_MAX_ANISOTROPY", "0")]).as_deref(), Some("0"));
+        assert_eq!(
+            forced(GameSettings::default(), &[("DXMT_MAX_ANISOTROPY", "0")]).as_deref(),
+            Some("0")
+        );
     }
 
     #[test]
     fn fex_x87_reduced_precision_defaults_to_one_unless_overridden() {
-        let env = LaunchEnvironment::build(&BTreeMap::new(), &context(), GraphicsBackend::Dxmt, false);
-        assert_eq!(env.get("FEX_X87REDUCEDPRECISION").map(String::as_str), Some("1"));
+        let env =
+            LaunchEnvironment::build(&BTreeMap::new(), &context(), GraphicsBackend::Dxmt, false);
+        assert_eq!(
+            env.get("FEX_X87REDUCEDPRECISION").map(String::as_str),
+            Some("1")
+        );
         let overridden = LaunchEnvironment::build(
             &base(&[("FEX_X87REDUCEDPRECISION", "0")]),
             &context(),
             GraphicsBackend::Dxmt,
             false,
         );
-        assert_eq!(overridden.get("FEX_X87REDUCEDPRECISION").map(String::as_str), Some("0"));
+        assert_eq!(
+            overridden
+                .get("FEX_X87REDUCEDPRECISION")
+                .map(String::as_str),
+            Some("0")
+        );
     }
 
     #[test]
@@ -379,7 +546,8 @@ mod tests {
         let shortcut_id = ((0x1234_5678u64 << 32) | 0x0200_0000u64).to_string();
         let mut shortcut_base = base(&[("SteamAppId", "0"), ("SteamGameId", &shortcut_id)]);
         assert!(LaunchEnvironment::is_non_steam_shortcut(&shortcut_base));
-        let built = LaunchEnvironment::build(&shortcut_base, &context(), GraphicsBackend::Dxmt, false);
+        let built =
+            LaunchEnvironment::build(&shortcut_base, &context(), GraphicsBackend::Dxmt, false);
         assert!(!built.contains_key("SteamAppId"));
         assert_eq!(built.get("SteamGameId"), Some(&shortcut_id));
 
@@ -387,11 +555,18 @@ mod tests {
         shortcut_base.insert("SteamAppId".into(), "42".into());
         shortcut_base.insert("SteamGameId".into(), "42".into());
         assert!(!LaunchEnvironment::is_non_steam_shortcut(&shortcut_base));
-        let built_regular = LaunchEnvironment::build(&shortcut_base, &context(), GraphicsBackend::Dxmt, false);
-        assert_eq!(built_regular.get("SteamAppId").map(String::as_str), Some("42"));
+        let built_regular =
+            LaunchEnvironment::build(&shortcut_base, &context(), GraphicsBackend::Dxmt, false);
+        assert_eq!(
+            built_regular.get("SteamAppId").map(String::as_str),
+            Some("42")
+        );
 
         // Missing or invalid SteamGameId is false.
         assert!(!LaunchEnvironment::is_non_steam_shortcut(&BTreeMap::new()));
-        assert!(!LaunchEnvironment::is_non_steam_shortcut(&base(&[("SteamGameId", "not-a-number")])));
+        assert!(!LaunchEnvironment::is_non_steam_shortcut(&base(&[(
+            "SteamGameId",
+            "not-a-number"
+        )])));
     }
 }

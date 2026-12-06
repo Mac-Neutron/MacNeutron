@@ -6,7 +6,10 @@
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{define_class, msg_send, MainThreadOnly};
-use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSApplicationTerminateReply};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
+    NSApplicationTerminateReply,
+};
 use objc2_foundation::{MainThreadMarker, NSObject, NSObjectProtocol};
 
 define_class!(
@@ -33,7 +36,8 @@ pub fn run(launch: impl FnOnce() -> i32 + Send + 'static) -> ! {
     crate::block_termination_signals();
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
-    let delegate: Retained<Delegate> = unsafe { msg_send![super(Delegate::alloc(mtm).set_ivars(())), init] };
+    let delegate: Retained<Delegate> =
+        unsafe { msg_send![super(Delegate::alloc(mtm).set_ivars(())), init] };
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     std::thread::spawn(move || std::process::exit(launch()));
     app.run();
