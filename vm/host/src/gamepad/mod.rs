@@ -616,6 +616,32 @@ fn detach_gccontroller(c: &AnyObject) {
 
 // --- Selftest mode (MN_PAD_SELFTEST=1) ---
 
+fn format_selftest_hid_output(rtype: hid::HidReportType, data: &[u8]) -> String {
+    format!(
+        "mn-pad-selftest: hid-output {} {}",
+        rtype.as_str(),
+        protocol::encode_hex(data)
+    )
+}
+
+fn format_selftest_hid_get(req_id: u32, rtype: hid::HidReportType, rnum: u8) -> String {
+    format!(
+        "mn-pad-selftest: hid-get {} {} {}",
+        req_id,
+        rtype.as_str(),
+        rnum
+    )
+}
+
+fn format_selftest_hid_set(req_id: u32, rtype: hid::HidReportType, data: &[u8]) -> String {
+    format!(
+        "mn-pad-selftest: hid-set {} {} {}",
+        req_id,
+        rtype.as_str(),
+        protocol::encode_hex(data)
+    )
+}
+
 fn stop_selftest_timer_locked(s: &mut PadSlot) {
     if let Some(t) = s.st_timer.take() {
         t.cancel();
@@ -785,7 +811,7 @@ fn slot_handle_line(slot_idx: usize, raw_line: &str) {
             let hid_dev = {
                 let mut st = lock_pad();
                 if st.selftest && slot_idx == 0 {
-                    eprintln!("mn-pad-selftest: hid-output {:?}", rtype);
+                    eprintln!("{}", format_selftest_hid_output(rtype, &data));
                     st.slots[slot_idx].st_got_hid_output = true;
                     return;
                 }
@@ -806,7 +832,7 @@ fn slot_handle_line(slot_idx: usize, raw_line: &str) {
             let hid_dev = {
                 let mut st = lock_pad();
                 if st.selftest && slot_idx == 0 {
-                    eprintln!("mn-pad-selftest: hid-get {} {:?} {}", req_id, rtype, rnum);
+                    eprintln!("{}", format_selftest_hid_get(req_id, rtype, rnum));
                     st.slots[slot_idx].st_got_hid_get = true;
                     drop(st);
                     let reply_data = [rnum, 0xca, 0xfe, 0x12, 0x34];
@@ -833,7 +859,7 @@ fn slot_handle_line(slot_idx: usize, raw_line: &str) {
             let hid_dev = {
                 let mut st = lock_pad();
                 if st.selftest && slot_idx == 0 {
-                    eprintln!("mn-pad-selftest: hid-set {} {:?}", req_id, rtype);
+                    eprintln!("{}", format_selftest_hid_set(req_id, rtype, &data));
                     st.slots[slot_idx].st_got_hid_set = true;
                     drop(st);
                     on_hid_set_reply_cb(slot_idx, req_id, 0);
@@ -1488,5 +1514,25 @@ mod tests {
             libc::close(ov_from_g[1]);
         }
         std::env::remove_var("MN_PAD_SELFTEST");
+    }
+
+    #[test]
+    fn selftest_hid_log_lines_match_contract() {
+        assert_eq!(
+            format_selftest_hid_output(hid::HidReportType::Output, &[0x01, 0xaa, 0x55]),
+            "mn-pad-selftest: hid-output output 01aa55"
+        );
+        assert_eq!(
+            format_selftest_hid_get(1, hid::HidReportType::Feature, 1),
+            "mn-pad-selftest: hid-get 1 feature 1"
+        );
+        assert_eq!(
+            format_selftest_hid_set(
+                2,
+                hid::HidReportType::Feature,
+                &[0x01, 0x12, 0x34, 0x56, 0x78]
+            ),
+            "mn-pad-selftest: hid-set 2 feature 0112345678"
+        );
     }
 }

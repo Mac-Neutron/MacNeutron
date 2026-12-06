@@ -97,6 +97,12 @@ fn push_hex(out: &mut String, data: &[u8]) {
     }
 }
 
+pub fn encode_hex(data: &[u8]) -> String {
+    let mut out = String::with_capacity(data.len() * 2);
+    push_hex(&mut out, data);
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn encode_hid_create(
     bus: u16,

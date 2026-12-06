@@ -236,6 +236,16 @@ pub enum HidReportType {
     Feature = 2,
 }
 
+impl HidReportType {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Input => "input",
+            Self::Output => "output",
+            Self::Feature => "feature",
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct HidDevInfo {
     pub kind: HidKind,
