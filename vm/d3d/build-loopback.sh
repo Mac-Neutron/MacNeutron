@@ -46,7 +46,7 @@ for f in "$G/calls.c" "$G/ifaces.c" "$D3D/guest/unix.c" "$G/convert32.c"; do
   compile "clang $CF" "$f"
 done
 compile "clang $CF -DMN_D3D_NATIVE_DIR=\"$LIB\"" "$D3D/tests/loopback.c"
-for f in "$G/stubs.cpp" "$G/proxies.cpp" "$D3D/host/native.cpp" "$D3D/guest/proxy.cpp" "$D3D/guest/formats.cpp"; do compile "clang++ $CXF" "$f"; done
+for f in "$G/stubs.cpp" "$G/proxies.cpp" "$D3D/host/native.cpp" "$D3D/guest/proxy.cpp"; do compile "clang++ $CXF" "$f"; done
 # shellcheck disable=SC2086  # the objects, one word each
 clang++ -dynamiclib -install_name @rpath/libmnd3d-loopback.dylib -o "$OUT/libmnd3d-loopback.dylib" $objs "$LIBHOST" \
   -framework AppKit -framework Metal -framework QuartzCore -framework Foundation -lpthread

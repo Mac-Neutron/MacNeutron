@@ -17,9 +17,16 @@ CARGO ?= $(or $(shell command -v cargo),$(RUSTUP_PROXIES)/cargo)
 CARGO_TARGET := $(W)/cargo-target-metal
 LIBHOST := $(CARGO_TARGET)/release/libmn_metal_host.a
 HOST_SRCS := $(wildcard $(ROOT)/vm/metal/host/Cargo.toml $(ROOT)/vm/metal/host/src/*.rs $(ROOT)/vm/metal/host/src/wm/*.rs)
+CARGO_TARGET_D3D_GUEST := $(W)/cargo-target-d3d-guest
+LIBD3DGUEST := $(CARGO_TARGET_D3D_GUEST)/release/libmn_d3d_guest.a
+D3D_GUEST_SRCS := $(wildcard $(ROOT)/vm/d3d/guest/Cargo.toml $(ROOT)/vm/d3d/guest/src/*.rs)
 CARGO_TARGET_D3D := $(W)/cargo-target-d3d
 LIBD3DHOST := $(CARGO_TARGET_D3D)/release/libmn_d3d_host.a
-D3D_HOST_SRCS := $(wildcard $(ROOT)/vm/d3d/host/Cargo.toml $(ROOT)/vm/d3d/host/src/*.rs $(ROOT)/vm/d3d/host/src/dispatch/*.rs) $(HOST_SRCS)
+D3D_HOST_SRCS := $(wildcard $(ROOT)/vm/d3d/host/Cargo.toml $(ROOT)/vm/d3d/host/src/*.rs $(ROOT)/vm/d3d/host/src/dispatch/*.rs) $(HOST_SRCS) $(D3D_GUEST_SRCS)
+
+$(LIBD3DGUEST): $(D3D_GUEST_SRCS) $(ROOT)/Cargo.lock
+	mkdir -p $(CARGO_TARGET_D3D_GUEST)
+	$(CARGO) build --offline --locked --release --manifest-path $(ROOT)/Cargo.toml --target-dir $(CARGO_TARGET_D3D_GUEST) -p mn-d3d-guest
 
 $(LIBHOST): $(HOST_SRCS) $(ROOT)/Cargo.lock
 	mkdir -p $(CARGO_TARGET)
@@ -43,10 +50,11 @@ layout: $(GEN)/calls.c
 	@echo "layout: ok"
 .PHONY: layout
 
-# The bytes initial data and updates carry (M4 Task 4: guest/formats.cpp), natively.
-formats-test:
+# The bytes initial data and updates carry (M4 Task 4: mn-d3d-guest), natively.
+formats-test: $(LIBD3DGUEST)
+	mkdir -p $(GEN)
 	clang++ -std=c++17 -O1 -g -Wall -Werror -Wno-extern-c-compat -fsanitize=address,undefined -include $(NT)/native-prelude.h \
-	  -I$(NT)/include -I$(I)/d3d12 -I$(I)/windows -I$(I)/directx -I$(I) -o $(GEN)/formats-test tests/formats-test.cpp guest/formats.cpp
+	  -I$(NT)/include -I$(I)/d3d12 -I$(I)/windows -I$(I)/directx -I$(I) -o $(GEN)/formats-test tests/formats-test.cpp $(LIBD3DGUEST)
 	$(GEN)/formats-test
 .PHONY: formats-test
 
@@ -75,14 +83,12 @@ $(GEN)/native.o: host/native.cpp host/stubs.h guest/formats.h $(GEN)/calls.c
 	clang++ $(DXMT_CXXFLAGS) -O1 -g -Wall -Werror -Wno-extern-c-compat -fsanitize=address,undefined -c -o $@ host/native.cpp
 $(GEN)/stubs-asan.o: $(GEN)/calls.c host/stubs.h
 	clang++ $(DXMT_CXXFLAGS) -O1 -g -Wall -Werror -Wno-extern-c-compat -fsanitize=address,undefined -c -o $@ $(GEN)/stubs.cpp
-$(GEN)/formats-asan.o: guest/formats.cpp guest/formats.h
-	clang++ $(DXMT_CXXFLAGS) -O1 -g -Wall -Werror -Wno-extern-c-compat -fsanitize=address,undefined -c -o $@ guest/formats.cpp
 $(GEN)/dispatch-test: tests/dispatch-test.c host/dispatch.h mn_d3d.h $(GEN)/calls.c $(GEN)/native.o \
-  $(GEN)/stubs-asan.o $(GEN)/formats-asan.o $(LOOP_SRC) $(WM)/marshal.c $(WM)/marshal.h $(GEN)/objc_try_call.o $(LIBD3DHOST)
+  $(GEN)/stubs-asan.o $(LOOP_SRC) $(WM)/marshal.c $(WM)/marshal.h $(GEN)/objc_try_call.o $(LIBD3DHOST)
 	$(CC) $(CFLAGS) $(INC) -I. -c -o $(GEN)/dispatch-test.o tests/dispatch-test.c
 	$(CC) $(CFLAGS) $(INC) -I. -o $@ $(GEN)/dispatch-test.o \
 	  $(GEN)/calls.c $(GEN)/ifaces.c \
-	  $(GEN)/native.o $(GEN)/stubs-asan.o $(GEN)/formats-asan.o $(LOOP_SRC) $(GEN)/objc_try_call.o $(LIBD3DHOST) \
+	  $(GEN)/native.o $(GEN)/stubs-asan.o $(LOOP_SRC) $(GEN)/objc_try_call.o $(LIBD3DHOST) \
 	  -framework AppKit -framework Foundation -framework Metal -framework QuartzCore -lpthread -lc++
 
 dispatch-test: $(GEN)/dispatch-test

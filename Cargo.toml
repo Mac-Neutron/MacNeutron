@@ -8,6 +8,7 @@ members = [
     "vm/metal/winemac",
     "vm/metal/host",
     "vm/d3d/host",
+    "vm/d3d/guest",
     "crates/macneutron-core",
     "crates/macneutron-cli",
     "crates/macneutron-app",

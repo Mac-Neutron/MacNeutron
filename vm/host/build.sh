@@ -53,7 +53,7 @@ for f in "$G/calls.c" "$G/ifaces.c"; do
   clang $HOPT -std=gnu2x -Wall -c -I"$M" -I"$M/wm" -I"$G" -I"$I" -I"$DXMT/winemetal" -o "$o" "$(rel "$f")"
   objs="$objs $o"
 done
-for f in "$G/stubs.cpp" "$D3D/host/native.cpp" "$D3D/guest/formats.cpp"; do  # formats: the host checks data sizes too
+for f in "$G/stubs.cpp" "$D3D/host/native.cpp"; do  # formats: mn-d3d-guest via mn-d3d-host
   o="$W/obj/d3d-$(basename "$f").o"
   clang++ $HOPT -std=c++17 -Wall -Werror -Wno-extern-c-compat -DWIDL_EXPLICIT_AGGREGATE_RETURNS -include "$NT/native-prelude.h" -I"$NT/include" \
     -I"$I/d3d12" -I"$I/windows" -I"$I/directx" -I"$I" -I"$DXMT/util" -I"$DXMT/d3d12" -I"$DXMT/d3d11" -I"$G" -I"$D3D/host" -I"$D3D/guest" -c -o "$o" "$(rel "$f")"

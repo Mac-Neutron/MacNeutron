@@ -61,6 +61,7 @@ pub fn keep_ffi_exports() {
             core::ptr::from_ref(&dispatch::mn_not_impl).cast(),
         ];
         std::hint::black_box(exports);
+        mn_d3d_guest::keep_ffi_exports();
         mn_metal_host::keep_ffi_exports();
     }
 }

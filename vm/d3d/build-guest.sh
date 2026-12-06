@@ -27,26 +27,31 @@ i686-w64-mingw32-clang++ -std=c++17 -fsyntax-only "$G/layout32.cpp"
 cc -O1 -Wall -I"$D3D/guest" -I"$G" -o "$O/convert32-test" "$D3D/tests/convert32-test.c" "$G/convert32.c"
 "$O/convert32-test" > /dev/null || { "$O/convert32-test"; exit 1; }
 CXF="-std=c++17 -O2 -Wall -Werror -Wno-extern-c-compat -DWIDL_EXPLICIT_AGGREGATE_RETURNS -I$I/d3d12 -I$DXMT/d3d12 -I$DXMT/util -I$G -I$D3D
-  -I$D3D/guest"
-# DXMT's own Win32 window code (M3 Task 3: the window changes native DXMT asks for, made in the guest; guest/wsi, which
-# DXMTRS carried until its own window code became Rust), copied beside guest/dxmt-shim's stand-ins for its logger and
-# string helpers, which its quoted includes then find first.
-mkdir -p "$O/wsi"
-cp -R "$D3D/guest/wsi/." "$O/wsi/"
-cp -R "$D3D/guest/dxmt-shim/." "$O/wsi/"
-# <arch dir> <compiler prefix> <winemetal.dll's import library> <DllMain's symbol>
-for a in "x86_64-windows x86_64-w64-mingw32 $W/dxmt-guest-build DllMain" "i386-windows i686-w64-mingw32 $W/dxmt-guest-build32 DllMain@12"; do
+  -I$D3D/guest -I$D3D/guest/wsi"
+# <arch dir> <compiler prefix> <rust target> <rust cpu> <winemetal.dll's import library> <DllMain's symbol>
+for a in "x86_64-windows x86_64-w64-mingw32 x86_64-pc-windows-msvc x86-64-v2 $W/dxmt-guest-build DllMain" \
+         "i386-windows i686-w64-mingw32 i686-pc-windows-msvc pentium4 $W/dxmt-guest-build32 DllMain@12"; do
   set -- $a
-  dir=$1 cc=$2 WMLIB=$3/src/winemetal/winemetal.dll.a entry=$4 obj=$O/obj-$1
+  dir=$1 cc=$2 rust_target=$3 rust_cpu=$4 WMLIB=$5/src/winemetal/winemetal.dll.a entry=$6 obj=$O/obj-$1
   mkdir -p "$obj"
   # shellcheck disable=SC2086  # the flags, one word each
-  for f in "$G/proxies.cpp" "$D3D/guest/proxy.cpp" "$D3D/guest/formats.cpp" "$O/wsi/wsi_window_win32.cpp" "$O/wsi/wsi_monitor_win32.cpp"; do
-    "$cc-clang++" $CXF -I"$O/wsi" -c -o "$obj/$(basename "$f").o" "$f"
+  for f in "$G/proxies.cpp" "$D3D/guest/proxy.cpp"; do
+    "$cc-clang++" $CXF -c -o "$obj/$(basename "$f").o" "$f"
   done
   "$cc-clang" -O2 -Wall -Werror -I"$G" -c -o "$obj/ifaces.o" "$G/ifaces.c"
+  cargo "+$MTLD3D_RUST" rustc --offline --locked --release --manifest-path "$ROOT/Cargo.toml" \
+    --target "$rust_target" --target-dir "$W/cargo-target-d3d-guest-win" -p mn-d3d-guest \
+    --crate-type staticlib \
+    --config "target.'cfg(all())'.rustflags=[\"--remap-path-prefix=$HOME=~\"]" \
+    -- -C lto=fat -C target-feature=-crt-static -C "target-cpu=$rust_cpu"
+  GUESTLIB="$W/cargo-target-d3d-guest-win/$rust_target/release/mn_d3d_guest.lib"
+  WINE_NTDLL=
+  [ "$dir" != i386-windows ] || [ ! -f "$W/guest-wine-sdk/lib/wine/i386-windows/libntdll.a" ] || \
+    WINE_NTDLL="$W/guest-wine-sdk/lib/wine/i386-windows/libntdll.a"
   # Stripped: the static CRT's and libc++'s debug info names this Mac's llvm-mingw build folder (release.sh refuses it)
-  "$cc-clang++" -shared -static -s -o "$O/$dir/mnd3d.dll" "$obj"/*.o "$D3D/guest/mnd3d.def" "$WMLIB" \
-    -lgdi32 -luser32 -Wl,--no-insert-timestamp -Wl,--out-implib,"$obj/mnd3d.dll.a"
+  "$cc-clang++" -shared -static -s -o "$O/$dir/mnd3d.dll" "$obj"/*.o "$D3D/guest/mnd3d.def" "$GUESTLIB" "$WMLIB" \
+    ${WINE_NTDLL:+"$WINE_NTDLL"} -lgdi32 -luser32 -lntdll -lsynchronization \
+    -Wl,--no-insert-timestamp -Wl,--out-implib,"$obj/mnd3d.dll.a"
   echo 'int __stdcall DllMain(void *h, unsigned r, void *p) { (void)h, (void)r, (void)p; return 1; }' > "$O/forward.c"
   # Each export is code, a jump through the import of mnd3d's, not a forwarder: NVIDIA Streamline's sl.interposer.dll
   # reads dxgi.dll's export table itself and called a forwarder's string (3DMark's slinfo.exe died on it).

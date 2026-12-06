@@ -16,4 +16,5 @@ d3d-loopback = ["mn-metal-host/d3d-loopback"]
 
 [dependencies]
 libc.workspace = true
+mn-d3d-guest = { path = "../guest" }
 mn-metal-host = { path = "../../metal/host", default-features = false }

@@ -15,6 +15,26 @@
 #include "wsi_monitor.hpp"
 #include "wsi_platform_win32.hpp"
 
+extern "C" {
+void mn_wsi_get_window_size(void *window, uint32_t *width, uint32_t *height);
+void mn_wsi_resize_window(void *window, void *state, uint32_t width, uint32_t height);
+uint8_t mn_wsi_set_window_mode(void *monitor, void *window, const mn_wsi_mode *mode);
+void mn_wsi_save_window_state(void *window, void *state);
+uint8_t mn_wsi_enter_fullscreen_mode(void *monitor, void *window, const void *state, uint8_t mode_switch);
+uint8_t mn_wsi_leave_fullscreen_mode(void *window, const void *state, uint8_t restore_coordinates);
+uint8_t mn_wsi_restore_display_mode(void *monitor);
+void *mn_wsi_get_window_monitor(void *window);
+uint8_t mn_wsi_is_window(void *window);
+void mn_wsi_update_fullscreen_window(void *monitor, void *window, uint8_t force_topmost);
+uint8_t mn_wsi_is_foreground(void *window);
+uint8_t mn_wsi_is_minimized(void *window);
+uint8_t mn_wsi_is_process_foreground(void);
+void mn_wsi_minimize_window(void *window);
+}
+
+static_assert(sizeof(dxmt::wsi::DXMTWindowState) == 24,
+              "DXMTWindowState ABI size must match Rust DxmtWindowState");
+
 namespace dxmt::wsi {
 
 /**
@@ -24,7 +44,9 @@ namespace dxmt::wsi {
  * \param [out] pWidth The width (optional)
  * \param [out] pHeight The height (optional)
  */
-void getWindowSize(HWND hWindow, uint32_t *pWidth, uint32_t *pWeight);
+inline void getWindowSize(HWND hWindow, uint32_t *pWidth, uint32_t *pHeight) {
+  mn_wsi_get_window_size(hWindow, pWidth, pHeight);
+}
 
 /**
  * \brief Resize a window
@@ -34,8 +56,10 @@ void getWindowSize(HWND hWindow, uint32_t *pWidth, uint32_t *pWeight);
  * \param [in] width The new width
  * \param [in] height The new height
  */
-void resizeWindow(HWND hWindow, DXMTWindowState *pState, uint32_t width,
-                  uint32_t weight);
+inline void resizeWindow(HWND hWindow, DXMTWindowState *pState, uint32_t width,
+                         uint32_t height) {
+  mn_wsi_resize_window(hWindow, pState, width, height);
+}
 
 /**
  * \brief Sets the display mode for a window/monitor
@@ -45,7 +69,17 @@ void resizeWindow(HWND hWindow, DXMTWindowState *pState, uint32_t width,
  * \param [in] mode The mode
  * \returns \c true on success, \c false on failure
  */
-bool setWindowMode(HMONITOR hMonitor, HWND hWindow, const WsiMode &mode);
+inline bool setWindowMode(HMONITOR hMonitor, HWND hWindow, const WsiMode &mode) {
+  mn_wsi_mode c_mode = {
+      mode.width,
+      mode.height,
+      mode.refreshRate.numerator,
+      mode.refreshRate.denominator,
+      mode.bitsPerPixel,
+      mode.interlaced ? uint8_t{1} : uint8_t{0},
+  };
+  return mn_wsi_set_window_mode(hMonitor, hWindow, &c_mode) != 0;
+}
 
 /**
  * \brief Saves a window's rect and styles, to be restored when it leaves fullscreen
@@ -56,7 +90,9 @@ bool setWindowMode(HMONITOR hMonitor, HWND hWindow, const WsiMode &mode);
  * \param [in] hWindow The window
  * \param [out] pState The swapchain's window state
  */
-void saveWindowState(HWND hWindow, DXMTWindowState *pState);
+inline void saveWindowState(HWND hWindow, DXMTWindowState *pState) {
+  mn_wsi_save_window_state(hWindow, pState);
+}
 
 /**
  * \brief Enter fullscreen mode for a window & monitor
@@ -67,9 +103,11 @@ void saveWindowState(HWND hWindow, DXMTWindowState *pState);
  * \param [in] modeSwitch Whether mode switching is allowed
  * \returns \c true on success, \c false on failure
  */
-bool enterFullscreenMode(HMONITOR hMonitor, HWND hWindow,
-                         DXMTWindowState *pState,
-                         [[maybe_unused]] bool modeSwitch);
+inline bool enterFullscreenMode(HMONITOR hMonitor, HWND hWindow,
+                                DXMTWindowState *pState,
+                                [[maybe_unused]] bool modeSwitch) {
+  return mn_wsi_enter_fullscreen_mode(hMonitor, hWindow, pState, modeSwitch ? uint8_t{1} : uint8_t{0}) != 0;
+}
 
 /**
  * \brief Exit fullscreen mode for a window
@@ -78,15 +116,19 @@ bool enterFullscreenMode(HMONITOR hMonitor, HWND hWindow,
  * \param [in] pState The swapchain's window state
  * \returns \c true on success, \c false on failure
  */
-bool leaveFullscreenMode(HWND hWindow, DXMTWindowState *pState,
-                         bool restoreCoordinates);
+inline bool leaveFullscreenMode(HWND hWindow, DXMTWindowState *pState,
+                                bool restoreCoordinates) {
+  return mn_wsi_leave_fullscreen_mode(hWindow, pState, restoreCoordinates ? uint8_t{1} : uint8_t{0}) != 0;
+}
 
 /**
  * \brief Restores the display mode if necessary
  *
  * \returns \c true on success, \c false on failure
  */
-bool restoreDisplayMode(HMONITOR hMonitor);
+inline bool restoreDisplayMode(HMONITOR hMonitor) {
+  return mn_wsi_restore_display_mode(hMonitor) != 0;
+}
 
 /**
  * \brief The monitor a window is on
@@ -94,7 +136,9 @@ bool restoreDisplayMode(HMONITOR hMonitor);
  * \param [in] hWindow The window
  * \returns The monitor the window is on
  */
-HMONITOR getWindowMonitor(HWND hWindow);
+inline HMONITOR getWindowMonitor(HWND hWindow) {
+  return reinterpret_cast<HMONITOR>(mn_wsi_get_window_monitor(hWindow));
+}
 
 /**
  * \brief Is a HWND a window?
@@ -102,7 +146,9 @@ HMONITOR getWindowMonitor(HWND hWindow);
  * \param [in] hWindow The window
  * \returns Is it a window?
  */
-bool isWindow(HWND hWindow);
+inline bool isWindow(HWND hWindow) {
+  return mn_wsi_is_window(hWindow) != 0;
+}
 
 /**
  * \brief Update a fullscreen window's position/size
@@ -112,11 +158,17 @@ bool isWindow(HWND hWindow);
  * \param [in] forceTopmost Whether to force the window to become topmost again
  * (D3D9 behaviour)
  */
-void updateFullscreenWindow(HMONITOR hMonitor, HWND hWindow, bool forceTopmost);
+inline void updateFullscreenWindow(HMONITOR hMonitor, HWND hWindow, bool forceTopmost) {
+  mn_wsi_update_fullscreen_window(hMonitor, hWindow, forceTopmost ? uint8_t{1} : uint8_t{0});
+}
 
-bool isForeground(HWND hWindow);
+inline bool isForeground(HWND hWindow) {
+  return mn_wsi_is_foreground(hWindow) != 0;
+}
 
-bool isMinimized(HWND hWindow);
+inline bool isMinimized(HWND hWindow) {
+  return mn_wsi_is_minimized(hWindow) != 0;
+}
 
 /**
  * \brief Is a window of this process in front?
@@ -125,13 +177,17 @@ bool isMinimized(HWND hWindow);
  * process's window, or none (another Mac app active), doesn't.
  * \returns Whether the foreground window belongs to this process
  */
-bool isProcessForeground();
+inline bool isProcessForeground() {
+  return mn_wsi_is_process_foreground() != 0;
+}
 
 /**
  * \brief Minimizes a window without waiting for its thread
  *
  * \param [in] hWindow The window
  */
-void minimizeWindow(HWND hWindow);
+inline void minimizeWindow(HWND hWindow) {
+  mn_wsi_minimize_window(hWindow);
+}
 
 } // namespace dxmt::wsi
