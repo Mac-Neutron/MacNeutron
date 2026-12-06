@@ -12,7 +12,7 @@
 #   layout32-check.sh [i686 Linux flags...]
 set -eu
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-LM=$(dirname "$(sh "$ROOT/dxmt/toolchain.sh")")
+LM=${MN_LLVM_MINGW:-$(dirname "$(sh "$ROOT/dxmt/toolchain.sh")")}
 DXMT=${BUILD_DIR:-$ROOT/build}/wine-arm64-src/dxmt/src
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT

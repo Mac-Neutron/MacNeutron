@@ -1,0 +1,25 @@
+[package]
+name = "mn-metal-guest"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+name = "mn_metal_guest"
+crate-type = ["rlib", "staticlib"]
+
+[features]
+default = []
+ring = []
+transport = ["ring"]
+sm50-args32 = []
+wm-core = []
+winemetal = ["wm-core"]
+wow64 = ["winemetal", "sm50-args32"]
+d3d-unix = ["wm-core"]
+d3d-loopback = []
+stub-ntdll = []
+
+[dependencies]
+libc.workspace = true

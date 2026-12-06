@@ -38,11 +38,9 @@ compile() {  # compile <compiler and flags> <source>
   $1 -c -o "$o" "$2"
   objs="$objs $o"
 }
-for f in wm/calls.c wm/cmdlist.c wm/marshal.c wm/slots.c wm/guest/ghandles.c wm/guest/galloc.c ring.c; do
-  compile "clang $CF" "$M/$f"
-done
+compile "clang $CF" "$M/wm/calls.c"
 compile "clang $CF" "$M/wm/host/objc_try_call.m"
-for f in "$G/calls.c" "$G/ifaces.c" "$D3D/guest/unix.c" "$G/convert32.c"; do
+for f in "$G/calls.c" "$G/ifaces.c" "$G/convert32.c"; do
   compile "clang $CF" "$f"
 done
 compile "clang $CF -DMN_D3D_NATIVE_DIR=\"$LIB\"" "$D3D/tests/loopback.c"

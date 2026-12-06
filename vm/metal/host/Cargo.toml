@@ -13,9 +13,12 @@ crate-type = ["rlib", "staticlib"]
 default = ["executor"]
 executor = []
 d3d-loopback = []
+wm-guest-core = ["dep:mn-metal-guest", "mn-metal-guest/wm-core"]
+wm-guest-winemetal = ["dep:mn-metal-guest", "mn-metal-guest/winemetal"]
 
 [dependencies]
 libc.workspace = true
 objc2.workspace = true
 dispatch2.workspace = true
 block2 = "0.6.2"
+mn-metal-guest = { path = "../guest", optional = true }

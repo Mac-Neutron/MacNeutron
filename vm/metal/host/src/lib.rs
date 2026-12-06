@@ -74,6 +74,8 @@ fn keep_wm_ffi_exports() {
     ];
     let sm50_rel = wm::slots::mn_wm_sm50_release as *const ();
     std::hint::black_box((wm_exports, present_exports, c2_exports, sm50_rel));
+    #[cfg(any(feature = "wm-guest-core", feature = "wm-guest-winemetal"))]
+    mn_metal_guest::keep_ffi_exports();
 }
 
 /// Ensures the linker retains all C ABI symbols exported by `mn-metal-host` when linked as an rlib.

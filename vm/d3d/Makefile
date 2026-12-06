@@ -14,9 +14,10 @@ ifneq ($(RUSTUP_PROXIES),)
 export PATH := $(PATH):$(RUSTUP_PROXIES)
 endif
 CARGO ?= $(or $(shell command -v cargo),$(RUSTUP_PROXIES)/cargo)
-CARGO_TARGET := $(W)/cargo-target-metal
-LIBHOST := $(CARGO_TARGET)/release/libmn_metal_host.a
+CARGO_TARGET_FULL := $(W)/cargo-target-metal-wm-full
+LIBHOST_FULL := $(CARGO_TARGET_FULL)/release/libmn_metal_host.a
 HOST_SRCS := $(wildcard $(ROOT)/vm/metal/host/Cargo.toml $(ROOT)/vm/metal/host/src/*.rs $(ROOT)/vm/metal/host/src/wm/*.rs)
+GUEST_SRCS := $(wildcard $(ROOT)/vm/metal/guest/Cargo.toml $(ROOT)/vm/metal/guest/src/*.rs)
 CARGO_TARGET_D3D_GUEST := $(W)/cargo-target-d3d-guest
 LIBD3DGUEST := $(CARGO_TARGET_D3D_GUEST)/release/libmn_d3d_guest.a
 D3D_GUEST_SRCS := $(wildcard $(ROOT)/vm/d3d/guest/Cargo.toml $(ROOT)/vm/d3d/guest/src/*.rs)
@@ -28,13 +29,13 @@ $(LIBD3DGUEST): $(D3D_GUEST_SRCS) $(ROOT)/Cargo.lock
 	mkdir -p $(CARGO_TARGET_D3D_GUEST)
 	$(CARGO) build --offline --locked --release --manifest-path $(ROOT)/Cargo.toml --target-dir $(CARGO_TARGET_D3D_GUEST) -p mn-d3d-guest
 
-$(LIBHOST): $(HOST_SRCS) $(ROOT)/Cargo.lock
-	mkdir -p $(CARGO_TARGET)
-	$(CARGO) build --offline --locked --release --manifest-path $(ROOT)/Cargo.toml --target-dir $(CARGO_TARGET) -p mn-metal-host --no-default-features
+$(LIBHOST_FULL): $(HOST_SRCS) $(GUEST_SRCS) $(ROOT)/Cargo.lock
+	mkdir -p $(CARGO_TARGET_FULL)
+	$(CARGO) build --offline --locked --release --manifest-path $(ROOT)/Cargo.toml --target-dir $(CARGO_TARGET_FULL) -p mn-metal-host --no-default-features --features wm-guest-winemetal
 
-$(LIBD3DHOST): $(D3D_HOST_SRCS) $(ROOT)/Cargo.lock
+$(LIBD3DHOST): $(D3D_HOST_SRCS) $(GUEST_SRCS) $(ROOT)/Cargo.lock
 	mkdir -p $(CARGO_TARGET_D3D)
-	$(CARGO) build --offline --locked --release --manifest-path $(ROOT)/Cargo.toml --target-dir $(CARGO_TARGET_D3D) -p mn-d3d-host --no-default-features
+	$(CARGO) build --offline --locked --release --manifest-path $(ROOT)/Cargo.toml --target-dir $(CARGO_TARGET_D3D) -p mn-d3d-host --no-default-features --features wm-guest-winemetal
 
 $(GEN)/objc_try_call.o: $(WM)/host/objc_try_call.m $(WM)/host/dispatch.h
 	mkdir -p $(GEN)
@@ -67,10 +68,9 @@ stubs: $(GEN)/stubs.o
 	@echo "stubs: ok"
 .PHONY: stubs
 
-LOOP_SRC := $(addprefix $(WM)/, calls.c cmdlist.c marshal.c slots.c guest/ghandles.c guest/galloc.c guest/winemetal.c \
-  tests/loopback.c tests/sequence.c tests/galloc-cases.c)
-$(GEN)/roundtrip: tests/roundtrip.c $(GEN)/calls.c $(LOOP_SRC) $(WM)/calls.h $(WM)/marshal.c $(WM)/marshal.h $(GEN)/objc_try_call.o $(LIBHOST)
-	$(CC) $(CFLAGS) $(INC) -o $@ tests/roundtrip.c $(GEN)/calls.c $(GEN)/roundtrip-cases.c $(LOOP_SRC) $(GEN)/objc_try_call.o $(LIBHOST) \
+LOOP_SRC := $(addprefix $(WM)/, calls.c tests/loopback.c tests/sequence.c tests/galloc-cases.c)
+$(GEN)/roundtrip: tests/roundtrip.c $(GEN)/calls.c $(LOOP_SRC) $(WM)/calls.h $(WM)/marshal.h $(GEN)/objc_try_call.o $(LIBHOST_FULL)
+	$(CC) $(CFLAGS) $(INC) -o $@ tests/roundtrip.c $(GEN)/calls.c $(GEN)/roundtrip-cases.c $(LOOP_SRC) $(GEN)/objc_try_call.o $(LIBHOST_FULL) \
 	  -framework AppKit -framework Foundation -framework Metal -framework QuartzCore -lpthread
 
 roundtrip: $(GEN)/roundtrip
@@ -84,7 +84,7 @@ $(GEN)/native.o: host/native.cpp host/stubs.h guest/formats.h $(GEN)/calls.c
 $(GEN)/stubs-asan.o: $(GEN)/calls.c host/stubs.h
 	clang++ $(DXMT_CXXFLAGS) -O1 -g -Wall -Werror -Wno-extern-c-compat -fsanitize=address,undefined -c -o $@ $(GEN)/stubs.cpp
 $(GEN)/dispatch-test: tests/dispatch-test.c host/dispatch.h mn_d3d.h $(GEN)/calls.c $(GEN)/native.o \
-  $(GEN)/stubs-asan.o $(LOOP_SRC) $(WM)/marshal.c $(WM)/marshal.h $(GEN)/objc_try_call.o $(LIBD3DHOST)
+  $(GEN)/stubs-asan.o $(LOOP_SRC) $(WM)/marshal.h $(GEN)/objc_try_call.o $(LIBD3DHOST)
 	$(CC) $(CFLAGS) $(INC) -I. -c -o $(GEN)/dispatch-test.o tests/dispatch-test.c
 	$(CC) $(CFLAGS) $(INC) -I. -o $@ $(GEN)/dispatch-test.o \
 	  $(GEN)/calls.c $(GEN)/ifaces.c \

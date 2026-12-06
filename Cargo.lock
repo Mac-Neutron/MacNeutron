@@ -206,7 +206,15 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "mn-d3d-guest",
+ "mn-metal-guest",
  "mn-metal-host",
+]
+
+[[package]]
+name = "mn-metal-guest"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]
@@ -216,6 +224,7 @@ dependencies = [
  "block2",
  "dispatch2",
  "libc",
+ "mn-metal-guest",
  "objc2",
 ]
 

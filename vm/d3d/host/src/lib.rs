@@ -63,5 +63,7 @@ pub fn keep_ffi_exports() {
         std::hint::black_box(exports);
         mn_d3d_guest::keep_ffi_exports();
         mn_metal_host::keep_ffi_exports();
+        #[cfg(feature = "d3d-loopback")]
+        mn_metal_guest::keep_ffi_exports();
     }
 }

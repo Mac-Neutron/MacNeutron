@@ -12,9 +12,18 @@ crate-type = ["rlib", "staticlib"]
 [features]
 default = ["executor"]
 executor = ["mn-metal-host/executor"]
-d3d-loopback = ["mn-metal-host/d3d-loopback"]
+wm-guest-winemetal = ["mn-metal-host/wm-guest-winemetal"]
+d3d-loopback = [
+    "mn-metal-host/d3d-loopback",
+    "dep:mn-metal-guest",
+    "mn-metal-guest/ring",
+    "mn-metal-guest/wm-core",
+    "mn-metal-guest/d3d-unix",
+    "mn-metal-guest/d3d-loopback",
+]
 
 [dependencies]
 libc.workspace = true
 mn-d3d-guest = { path = "../guest" }
 mn-metal-host = { path = "../../metal/host", default-features = false }
+mn-metal-guest = { path = "../../metal/guest", optional = true }
