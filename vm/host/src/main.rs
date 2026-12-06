@@ -713,6 +713,10 @@ fn main() {
     if std::env::var("MN_VM_SUPERVISED").as_deref() != Ok("1") {
         supervise(&argv_raw, &share, ram_mib);
     }
+    // Supervised VM child must hold the `LatencyCritical` activity assertion before spawning
+    // background threads (`audio::listen`, `mn_executor_start`, `gamepad::init`,
+    // `start_memory_diagnostics`, `krun-vmm`) or initializing `NSApplication`.
+    appkit::begin_activity();
     raise_file_limit();
     metal_cache::prepare_metal_shader_cache();
     check_hypervisor();

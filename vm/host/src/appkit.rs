@@ -251,6 +251,11 @@ pub fn begin_activity() {
 /// Runs the Cocoa main event loop with accessory activation policy and wake/focus observers.
 pub fn run_appkit_main_loop() {
     autoreleasepool(|_| {
+        // On macOS 27 `.app` bundles, initializing `NSApplication` before
+        // `NSActivityLatencyCritical` enables ~100 ms process-wide timer coalescing that later
+        // `beginActivityWithOptions` calls do not clear.
+        begin_activity();
+
         let Some(app_cls) = AnyClass::get(c"NSApplication") else {
             return;
         };
@@ -262,8 +267,6 @@ pub fn run_appkit_main_loop() {
         let _: bool = unsafe {
             msg_send![&app, setActivationPolicy: NSApplicationActivationPolicy::Accessory]
         };
-
-        begin_activity();
 
         let needs_wake = lock_unpoisoned(&OBSERVERS).wake.is_none();
         if needs_wake {
@@ -442,6 +445,20 @@ mod tests {
         begin_activity();
         begin_activity();
         assert!(ACTIVITY_TOKEN.get().is_some());
+    }
+
+    #[test]
+    fn begin_activity_preserves_short_sleep_latency() {
+        begin_activity();
+        let start = std::time::Instant::now();
+        for _ in 0..4 {
+            std::thread::sleep(std::time::Duration::from_millis(4));
+        }
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_millis(100),
+            "expected 4x 4ms sleeps under LatencyCritical to take <100ms, took {elapsed:?}"
+        );
     }
 
     #[test]
