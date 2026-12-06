@@ -163,7 +163,7 @@ void mn_wm_present_count(struct mn_wm_ctx *c);
 void mn_wm_present_probe(struct mn_wm_ctx *c, void *cmdbuf, void *drawable);
 void mn_wm_present_probe_of(uint32_t ctx_id, void *cmdbuf, void *drawable);
 void mn_wm_on_shown(void *drawable, void (*fn)(void *ctx), void *ctx); /* present.m: once the display shows it */
-uint32_t mn_desired_max_drawables(void); /* present.m: MN_MAX_DRAWABLES (2 or 3; default 2) */
+uint32_t mn_desired_max_drawables(void); /* present.m: MN_MAX_DRAWABLES (2 or 3; default 3) */
 
 /* events.m: slots 104, 108-110 and 146; and the table's release of a listener. */
 NTSTATUS_T mn_wm_listener_special(struct mn_wm_state *k);
@@ -177,6 +177,8 @@ void mn_wm_will_release(void *obj);
 extern int mn_wm_is_real;
 void *mn_wm_autorelease_push(void); /* a host autorelease pool around one forwarded call (invoke.m) */
 void mn_wm_autorelease_pop(void *pool);
+void *mn_wm_batch_pool_push(void);  /* batch autorelease pool across ring drains (marshal.c) */
+void mn_wm_batch_pool_pop(void *pool);
 NTSTATUS_T mn_wm_invoke(unsigned slot, void *params);
 void mn_wm_release_object(enum mn_hkind kind, void *obj);
 void mn_wm_end_encoder(void *obj);

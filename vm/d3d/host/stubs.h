@@ -20,10 +20,10 @@ typedef unsigned int NTSTATUS_T;
 // A params member holding a pointer, converted to whatever pointer type the native method's parameter is.
 struct any_ptr {
     uint64_t v;
-    template <class T> operator T *() const { return (T *)(uintptr_t)v; }
+    template <class T> operator T *() const noexcept { return (T *)(uintptr_t)v; }
 };
 // A struct passed by value, from its guest bytes (the same layout: layout.cpp).
-template <class T> static inline std::remove_const_t<T> val(const uint8_t *bytes) {
+template <class T> static inline std::remove_const_t<T> val(const uint8_t *bytes) noexcept {
     std::remove_const_t<T> v;
     std::memcpy(&v, bytes, sizeof v);
     return v;
@@ -55,6 +55,11 @@ uint64_t mn_d3d_fence_new(uint32_t ctx_id, void *obj, uint64_t initial); // UINT
 void mn_d3d_fence_raise(void *obj, uint64_t v);
 void mn_d3d_fence_set(void *obj, uint64_t v); // the slot to v, lower or higher (a CPU signal's)
 void *mn_d3d_event_relay(uint32_t ctx_id, uint64_t guest_event);
+void *mn_d3d_event_relay_fence(uint32_t ctx_id, void *fence, uint64_t value, uint64_t guest_event);
+void *mn_d3d_event_relay_multi(uint32_t ctx_id, void *const *fences, const uint64_t *values, uint32_t count, int any,
+                               uint64_t guest_event);
 void *mn_d3d_fence_relay(void *obj, uint64_t value);
 void mn_d3d_relay_done(void *h);
+uint64_t mn_d3d_fence_completed(void *obj);
+void mn_d3d_install_fast_stubs(NTSTATUS_T (**stubs)(void *));
 }

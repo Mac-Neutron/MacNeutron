@@ -94,6 +94,10 @@ extern "C" NTSTATUS_T mn_d3d_create_fence_stub(void *params) {
 }
 
 // A CPU signal completes at once: the slot too.
+extern "C" uint64_t mn_d3d_fence_completed(void *obj) {
+    return obj ? ((ID3D12Fence *)obj)->GetCompletedValue() : 0;
+}
+
 extern "C" NTSTATUS_T mn_d3d_fence_signal_stub(void *params) {
     auto *a = (mn_d3d_p_ID3D12Fence_Signal *)params;
     auto *fence = (ID3D12Fence *)(uintptr_t)a->self;
@@ -135,7 +139,8 @@ extern "C" NTSTATUS_T mn_d3d_enqueue_resident_stub(void *params) {
 // The guest's event, set by the guest when a relay posts it (a NULL event waits in the guest: never here).
 extern "C" NTSTATUS_T mn_d3d_set_event_stub(void *params) {
     auto *a = (mn_d3d_p_ID3D12Fence_SetEventOnCompletion *)params;
-    void *relay = a->event ? mn_d3d_event_relay(mn_d3d_current_ctx(), a->event) : nullptr;
+    void *relay = a->event ? mn_d3d_event_relay_fence(mn_d3d_current_ctx(), (void *)(uintptr_t)a->self, a->value, a->event)
+                           : nullptr;
     HRESULT r = relay ? ((ID3D12Fence *)(uintptr_t)a->self)->SetEventOnCompletion(a->value, relay) : E_INVALIDARG;
     if (relay) mn_d3d_relay_done(relay);
     RESULT(a, r);
@@ -144,7 +149,10 @@ extern "C" NTSTATUS_T mn_d3d_set_event_stub(void *params) {
 
 extern "C" NTSTATUS_T mn_d3d_set_event_multi_stub(void *params) {
     auto *a = (mn_d3d_p_ID3D12Device1_SetEventOnMultipleFenceCompletion *)params;
-    void *relay = a->event ? mn_d3d_event_relay(mn_d3d_current_ctx(), a->event) : nullptr;
+    void *relay = a->event ? mn_d3d_event_relay_multi(mn_d3d_current_ctx(), (void *const *)(uintptr_t)a->fences,
+                                                      (const uint64_t *)(uintptr_t)a->values, a->fence_count,
+                                                      (a->flags & D3D12_MULTIPLE_FENCE_WAIT_FLAG_ANY) != 0, a->event)
+                           : nullptr;
     HRESULT r = relay ? ((ID3D12Device1 *)(uintptr_t)a->self)
                             ->SetEventOnMultipleFenceCompletion((ID3D12Fence *const *)(uintptr_t)a->fences,
                                                                 (const UINT64 *)(uintptr_t)a->values, a->fence_count,
@@ -181,7 +189,8 @@ extern "C" NTSTATUS_T mn_d3d_context_signal_stub(void *params) {
 
 extern "C" NTSTATUS_T mn_d3d_set_event11_stub(void *params) {
     auto *a = (mn_d3d_p_ID3D11Fence_SetEventOnCompletion *)params;
-    void *relay = a->event ? mn_d3d_event_relay(mn_d3d_current_ctx(), a->event) : nullptr;
+    void *relay = a->event ? mn_d3d_event_relay_fence(mn_d3d_current_ctx(), (void *)(uintptr_t)a->self, a->value, a->event)
+                           : nullptr;
     HRESULT r = relay ? ((ID3D11Fence *)(uintptr_t)a->self)->SetEventOnCompletion(a->value, relay) : E_INVALIDARG;
     if (relay) mn_d3d_relay_done(relay);
     RESULT(a, r);
@@ -532,4 +541,110 @@ extern "C" NTSTATUS_T mn_d3d_get_pieces_stub(void *params) {
         return mn_d3d_not_in_dxmt(MN_D3D_ID_IMTLD3D11ContextExt2_GetPieces, &a->ret);
     }
     return 0;
+}
+
+// ---- Hot D3D12 noexcept direct COM vtable trampolines (skip try/catch unwind & mn_not_impl TLS check) ----
+
+#define MN_FAST_VOID_STUB(id, iface, call_expr)                                                                        \
+    static NTSTATUS_T mn_d3d_fast_##id(void *params) noexcept {                                                        \
+        auto *a = (struct mn_d3d_p_##id *)params;                                                                      \
+        ((::iface *)(uintptr_t)a->self)->call_expr;                                                                    \
+        return 0;                                                                                                      \
+    }
+
+#define MN_FAST_HR_STUB(id, iface, call_expr)                                                                          \
+    static NTSTATUS_T mn_d3d_fast_##id(void *params) noexcept {                                                        \
+        auto *a = (struct mn_d3d_p_##id *)params;                                                                      \
+        HRESULT r = ((::iface *)(uintptr_t)a->self)->call_expr;                                                        \
+        static_assert(sizeof r <= 8);                                                                                  \
+        std::memcpy(&a->ret, &r, sizeof r);                                                                            \
+        mn_d3d_result(r);                                                                                              \
+        return 0;                                                                                                      \
+    }
+
+MN_FAST_HR_STUB(33, ID3D12GraphicsCommandList, Close())
+MN_FAST_HR_STUB(34, ID3D12GraphicsCommandList, Reset(any_ptr{a->allocator}, any_ptr{a->initial_state}))
+MN_FAST_VOID_STUB(36, ID3D12GraphicsCommandList,
+                  DrawInstanced(a->vertex_count_per_instance, a->instance_count, a->start_vertex_location,
+                                a->start_instance_location))
+MN_FAST_VOID_STUB(37, ID3D12GraphicsCommandList,
+                  DrawIndexedInstanced(a->index_count_per_instance, a->instance_count, a->start_vertex_location,
+                                       a->base_vertex_location, a->start_instance_location))
+MN_FAST_VOID_STUB(38, ID3D12GraphicsCommandList, Dispatch(a->x, a->u, a->z))
+MN_FAST_VOID_STUB(44, ID3D12GraphicsCommandList,
+                  IASetPrimitiveTopology((D3D12_PRIMITIVE_TOPOLOGY)a->primitive_topology))
+MN_FAST_VOID_STUB(45, ID3D12GraphicsCommandList, RSSetViewports(a->viewport_count, any_ptr{a->viewports}))
+MN_FAST_VOID_STUB(46, ID3D12GraphicsCommandList, RSSetScissorRects(a->rect_count, any_ptr{a->rects}))
+MN_FAST_VOID_STUB(47, ID3D12GraphicsCommandList, OMSetBlendFactor(any_ptr{a->blend_factor}))
+MN_FAST_VOID_STUB(48, ID3D12GraphicsCommandList, OMSetStencilRef(a->stencil_ref))
+MN_FAST_VOID_STUB(49, ID3D12GraphicsCommandList, SetPipelineState(any_ptr{a->pipeline_state}))
+MN_FAST_VOID_STUB(50, ID3D12GraphicsCommandList, ResourceBarrier(a->barrier_count, any_ptr{a->barriers}))
+MN_FAST_VOID_STUB(53, ID3D12GraphicsCommandList, SetComputeRootSignature(any_ptr{a->root_signature}))
+MN_FAST_VOID_STUB(54, ID3D12GraphicsCommandList, SetGraphicsRootSignature(any_ptr{a->root_signature}))
+MN_FAST_VOID_STUB(55, ID3D12GraphicsCommandList,
+                  SetComputeRootDescriptorTable(a->root_parameter_index,
+                                                val<D3D12_GPU_DESCRIPTOR_HANDLE>(a->base_descriptor)))
+MN_FAST_VOID_STUB(56, ID3D12GraphicsCommandList,
+                  SetGraphicsRootDescriptorTable(a->root_parameter_index,
+                                                 val<D3D12_GPU_DESCRIPTOR_HANDLE>(a->base_descriptor)))
+MN_FAST_VOID_STUB(57, ID3D12GraphicsCommandList,
+                  SetComputeRoot32BitConstant(a->root_parameter_index, a->data, a->dst_offset))
+MN_FAST_VOID_STUB(58, ID3D12GraphicsCommandList,
+                  SetGraphicsRoot32BitConstant(a->root_parameter_index, a->data, a->dst_offset))
+MN_FAST_VOID_STUB(61, ID3D12GraphicsCommandList,
+                  SetComputeRootConstantBufferView(a->root_parameter_index, a->address))
+MN_FAST_VOID_STUB(62, ID3D12GraphicsCommandList,
+                  SetGraphicsRootConstantBufferView(a->root_parameter_index, a->address))
+MN_FAST_VOID_STUB(63, ID3D12GraphicsCommandList,
+                  SetComputeRootShaderResourceView(a->root_parameter_index, a->address))
+MN_FAST_VOID_STUB(64, ID3D12GraphicsCommandList,
+                  SetGraphicsRootShaderResourceView(a->root_parameter_index, a->address))
+MN_FAST_VOID_STUB(65, ID3D12GraphicsCommandList,
+                  SetComputeRootUnorderedAccessView(a->root_parameter_index, a->address))
+MN_FAST_VOID_STUB(66, ID3D12GraphicsCommandList,
+                  SetGraphicsRootUnorderedAccessView(a->root_parameter_index, a->address))
+MN_FAST_VOID_STUB(67, ID3D12GraphicsCommandList, IASetIndexBuffer(any_ptr{a->view}))
+MN_FAST_VOID_STUB(68, ID3D12GraphicsCommandList, IASetVertexBuffers(a->start_slot, a->view_count, any_ptr{a->views}))
+MN_FAST_VOID_STUB(70, ID3D12GraphicsCommandList,
+                  OMSetRenderTargets(a->render_target_descriptor_count, any_ptr{a->render_target_descriptors},
+                                     a->single_descriptor_handle, any_ptr{a->depth_stencil_descriptor}))
+MN_FAST_VOID_STUB(75, ID3D12GraphicsCommandList, DiscardResource(any_ptr{a->resource}, any_ptr{a->region}))
+MN_FAST_VOID_STUB(76, ID3D12GraphicsCommandList,
+                  BeginQuery(any_ptr{a->heap}, (D3D12_QUERY_TYPE)a->type, a->index))
+MN_FAST_VOID_STUB(77, ID3D12GraphicsCommandList,
+                  EndQuery(any_ptr{a->heap}, (D3D12_QUERY_TYPE)a->type, a->index))
+MN_FAST_VOID_STUB(78, ID3D12GraphicsCommandList,
+                  ResolveQueryData(any_ptr{a->heap}, (D3D12_QUERY_TYPE)a->type, a->start_index, a->query_count,
+                                   any_ptr{a->dst_buffer}, a->aligned_dst_buffer_offset))
+MN_FAST_VOID_STUB(83, ID3D12GraphicsCommandList,
+                  ExecuteIndirect(any_ptr{a->command_signature}, a->max_command_count, any_ptr{a->arg_buffer},
+                                  a->arg_buffer_offset, any_ptr{a->count_buffer}, a->count_buffer_offset))
+MN_FAST_HR_STUB(111, ID3D12CommandAllocator, Reset())
+MN_FAST_VOID_STUB(128, ID3D12Device,
+                  CopyDescriptors(a->dst_descriptor_range_count, any_ptr{a->dst_descriptor_range_offsets},
+                                  any_ptr{a->dst_descriptor_range_sizes}, a->src_descriptor_range_count,
+                                  any_ptr{a->src_descriptor_range_offsets}, any_ptr{a->src_descriptor_range_sizes},
+                                  (D3D12_DESCRIPTOR_HEAP_TYPE)a->descriptor_heap_type))
+MN_FAST_VOID_STUB(129, ID3D12Device,
+                  CopyDescriptorsSimple(a->descriptor_count,
+                                        val<const D3D12_CPU_DESCRIPTOR_HANDLE>(a->dst_descriptor_range_offset),
+                                        val<const D3D12_CPU_DESCRIPTOR_HANDLE>(a->src_descriptor_range_offset),
+                                        (D3D12_DESCRIPTOR_HEAP_TYPE)a->descriptor_heap_type))
+
+extern "C" void mn_d3d_install_fast_stubs(NTSTATUS_T (**stubs)(void *)) {
+    static const struct {
+        unsigned id;
+        NTSTATUS_T (*fn)(void *);
+    } fast[] = {
+        {33, mn_d3d_fast_33},   {34, mn_d3d_fast_34},   {36, mn_d3d_fast_36},   {37, mn_d3d_fast_37},
+        {38, mn_d3d_fast_38},   {44, mn_d3d_fast_44},   {45, mn_d3d_fast_45},   {46, mn_d3d_fast_46},
+        {47, mn_d3d_fast_47},   {48, mn_d3d_fast_48},   {49, mn_d3d_fast_49},   {50, mn_d3d_fast_50},
+        {53, mn_d3d_fast_53},   {54, mn_d3d_fast_54},   {55, mn_d3d_fast_55},   {56, mn_d3d_fast_56},
+        {57, mn_d3d_fast_57},   {58, mn_d3d_fast_58},   {61, mn_d3d_fast_61},   {62, mn_d3d_fast_62},
+        {63, mn_d3d_fast_63},   {64, mn_d3d_fast_64},   {65, mn_d3d_fast_65},   {66, mn_d3d_fast_66},
+        {67, mn_d3d_fast_67},   {68, mn_d3d_fast_68},   {70, mn_d3d_fast_70},   {75, mn_d3d_fast_75},
+        {76, mn_d3d_fast_76},   {77, mn_d3d_fast_77},   {78, mn_d3d_fast_78},   {83, mn_d3d_fast_83},
+        {111, mn_d3d_fast_111}, {128, mn_d3d_fast_128}, {129, mn_d3d_fast_129},
+    };
+    for (const auto &e : fast) stubs[e.id] = e.fn;
 }

@@ -7,7 +7,7 @@
 
 #define MASK (MN_RING_BYTES - 1)
 
-static uint32_t rec_size(uint32_t len) { return (uint32_t)sizeof(struct mn_rec) + ((len + 7u) & ~7u); }
+static uint32_t rec_size(uint32_t len) { return mn_ring_rec_size(len); }
 
 void mn_ring_view_init(struct mn_ring_view *v, void *blob) {
     *v = (struct mn_ring_view){ 0 };

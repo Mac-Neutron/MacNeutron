@@ -186,12 +186,18 @@ IDXGIOutput5::DuplicateOutput1 refuse
 ID3D12Object::GetPrivateData data_size inout one
 ID3D12Object::GetPrivateData data out size=*data_size
 ID3D12Object::SetPrivateData data in size=data_size
+ID3D12Object::GetPrivateData wrap
+ID3D12Object::SetPrivateData wrap
+ID3D12Object::SetPrivateDataInterface wrap
 # SetName: SetPrivateData(WKPDID_D3DDebugObjectNameW) of the name, as D3D12's is, made in the guest (guest/proxy.cpp) so
 # GetPrivateData hands back the guest's 2-byte WCHARs, not native DXMT's 4.
 ID3D12Object::SetName special
 IDXGIObject::GetPrivateData data_size inout one
 IDXGIObject::GetPrivateData data out size=*data_size
 IDXGIObject::SetPrivateData data in size=data_size
+IDXGIObject::GetPrivateData wrap
+IDXGIObject::SetPrivateData wrap
+IDXGIObject::SetPrivateDataInterface wrap
 # Map: the arena's (blob, offset) the host's pointer is at (host/native.cpp); the guest answers its own address of it.
 ID3D12Resource::Map data out bytes=16
 ID3D12Resource::Map own
@@ -228,6 +234,7 @@ ID3D12DescriptorHeap::GetCPUDescriptorHandleForHeapStart wrap
 # a queue's timestamp frequency, a resource's description, an adapter's video memory for 100 ms.
 ID3D12Device::GetDeviceRemovedReason wrap
 ID3D12CommandQueue::GetTimestampFrequency wrap
+ID3D12CommandQueue::GetDesc wrap
 ID3D12Resource::GetDesc wrap
 IDXGIAdapter3::QueryVideoMemoryInfo wrap
 IDXGIAdapter3::SetVideoMemoryReservation wrap
@@ -298,6 +305,8 @@ ID3D12GraphicsCommandList::ClearDepthStencilView rects in count=rect_count
 ID3D12GraphicsCommandList::ClearRenderTargetView rects in count=rect_count
 ID3D12GraphicsCommandList::ClearUnorderedAccessViewUint rects in count=rect_count
 ID3D12GraphicsCommandList::ClearUnorderedAccessViewFloat rects in count=rect_count
+ID3D12GraphicsCommandList::ClearUnorderedAccessViewUint wrap
+ID3D12GraphicsCommandList::ClearUnorderedAccessViewFloat wrap
 ID3D12GraphicsCommandList::SetMarker data in size=size
 ID3D12GraphicsCommandList::BeginEvent data in size=size
 ID3D12CommandQueue::SetMarker data in size=size
@@ -339,6 +348,10 @@ IDXGISwapChain::ResizeTarget wrap
 IDXGISwapChain::SetFullscreenState wrap
 IDXGISwapChain::Present wrap
 IDXGISwapChain1::Present1 wrap
+IDXGISwapChain::GetBuffer wrap
+IDXGISwapChain3::GetCurrentBackBufferIndex wrap
+IDXGISwapChain::GetLastPresentCount wrap
+IDXGISwapChain::GetFullscreenState wrap
 IDXGISwapChain::GetContainingOutput wrap
 IDXGIAdapter::EnumOutputs wrap
 # A display's modes: the count in and out, the list as long as the count given (M3 Task 10: Unreal asks for the count,
@@ -653,6 +666,9 @@ ID3D11DeviceContext::CSSetShader ppClassInstances in count=NumClassInstances
 ID3D10DeviceChild::GetPrivateData pDataSize inout one
 ID3D10DeviceChild::GetPrivateData pData out size=*pDataSize
 ID3D10DeviceChild::SetPrivateData pData in size=DataSize
+ID3D10DeviceChild::GetPrivateData wrap
+ID3D10DeviceChild::SetPrivateData wrap
+ID3D10DeviceChild::SetPrivateDataInterface wrap
 ID3D10Device::VSSetConstantBuffers ppConstantBuffers in count=NumBuffers
 ID3D10Device::PSSetShaderResources ppShaderResourceViews in count=NumViews
 ID3D10Device::PSSetSamplers ppSamplers in count=NumSamplers
@@ -681,6 +697,9 @@ ID3D10Device::SOGetTargets ppSOTargets out count=NumBuffers
 ID3D10Device::GetPrivateData pDataSize inout one
 ID3D10Device::GetPrivateData pData out size=*pDataSize
 ID3D10Device::SetPrivateData pData in size=DataSize
+ID3D10Device::GetPrivateData wrap
+ID3D10Device::SetPrivateData wrap
+ID3D10Device::SetPrivateDataInterface wrap
 ID3D10Device::CreateInputLayout ppInputLayout out one
 ID3D10Device::CreateVertexShader pShaderBytecode in size=BytecodeLength
 ID3D10Device::CreateGeometryShader pShaderBytecode in size=BytecodeLength
@@ -690,6 +709,9 @@ ID3D10Device::CreatePixelShader pShaderBytecode in size=BytecodeLength
 ID3D11DeviceChild::GetPrivateData pDataSize inout one
 ID3D11DeviceChild::GetPrivateData pData out size=*pDataSize
 ID3D11DeviceChild::SetPrivateData pData in size=DataSize
+ID3D11DeviceChild::GetPrivateData wrap
+ID3D11DeviceChild::SetPrivateData wrap
+ID3D11DeviceChild::SetPrivateDataInterface wrap
 ID3D11DeviceContext::VSSetConstantBuffers ppConstantBuffers in count=NumBuffers
 ID3D11DeviceContext::PSSetShaderResources ppShaderResourceViews in count=NumViews
 ID3D11DeviceContext::PSSetSamplers ppSamplers in count=NumSamplers
@@ -752,6 +774,9 @@ ID3D11Device::CreateComputeShader pShaderBytecode in size=BytecodeLength
 ID3D11Device::GetPrivateData pDataSize inout one
 ID3D11Device::GetPrivateData pData out size=*pDataSize
 ID3D11Device::SetPrivateData pData in size=DataSize
+ID3D11Device::GetPrivateData wrap
+ID3D11Device::SetPrivateData wrap
+ID3D11Device::SetPrivateDataInterface wrap
 ID3D11DeviceContext1::VSSetConstantBuffers1 ppConstantBuffers in count=NumBuffers
 ID3D11DeviceContext1::HSSetConstantBuffers1 ppConstantBuffers in count=NumBuffers
 ID3D11DeviceContext1::DSSetConstantBuffers1 ppConstantBuffers in count=NumBuffers

@@ -303,7 +303,18 @@ static void max_drawables(void) {
     char *prev = prev_raw ? strdup(prev_raw) : NULL;
     unsetenv("MN_MAX_DRAWABLES");
 
-    struct unixcall_create_metal_view_from_hwnd c2 = {0x3333, (obj_handle_t)device, 0, 0};
+    struct unixcall_create_metal_view_from_hwnd def = {0x3333, (obj_handle_t)device, 0, 0};
+    CHECK(W(72, &def) == 0 && def.ret_view && def.ret_layer);
+    if (def.ret_view && def.ret_layer) {
+        __block NSUInteger cnt = 0;
+        on_main(^{ cnt = ((CAMetalLayer *)def.ret_layer).maximumDrawableCount; });
+        CHECK(cnt == 3);
+        struct unixcall_generic_obj_noret r = {def.ret_view};
+        CHECK(W(73, &r) == 0);
+    }
+
+    setenv("MN_MAX_DRAWABLES", "2", 1);
+    struct unixcall_create_metal_view_from_hwnd c2 = {0x3334, (obj_handle_t)device, 0, 0};
     CHECK(W(72, &c2) == 0 && c2.ret_view && c2.ret_layer);
     if (c2.ret_view && c2.ret_layer) {
         __block NSUInteger cnt = 0;
@@ -321,6 +332,17 @@ static void max_drawables(void) {
         on_main(^{ cnt = ((CAMetalLayer *)c3.ret_layer).maximumDrawableCount; });
         CHECK(cnt == 3);
         struct unixcall_generic_obj_noret r = {c3.ret_view};
+        CHECK(W(73, &r) == 0);
+    }
+
+    setenv("MN_MAX_DRAWABLES", "99", 1);
+    struct unixcall_create_metal_view_from_hwnd cbad = {0x5555, (obj_handle_t)device, 0, 0};
+    CHECK(W(72, &cbad) == 0 && cbad.ret_view && cbad.ret_layer);
+    if (cbad.ret_view && cbad.ret_layer) {
+        __block NSUInteger cnt = 0;
+        on_main(^{ cnt = ((CAMetalLayer *)cbad.ret_layer).maximumDrawableCount; });
+        CHECK(cnt == 3);
+        struct unixcall_generic_obj_noret r = {cbad.ret_view};
         CHECK(W(73, &r) == 0);
     }
 

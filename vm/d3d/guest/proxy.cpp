@@ -3,6 +3,7 @@
 // is another proxy of the same object, one at another pointer (a companion) a new handle from the host (op 4).
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <mutex>
 #include <unordered_map>
@@ -26,6 +27,13 @@ struct mn_stash {
     bool has_current = false, pending_on = false, mapped = false; // mapped: a NO_OVERWRITE map of ours, open
     UINT refill = 8;
     uint64_t refilled = ~0ull; // the frame of the last refill: two in one frame double the next
+};
+
+struct mn_pdata_entry {
+    GUID guid;
+    bool is_iface = false;
+    std::vector<uint8_t> data;
+    IUnknown *iface = nullptr;
 };
 
 struct mn_obj {
@@ -68,6 +76,14 @@ struct mn_obj {
     std::atomic<int8_t> covered{0}; // its calls under DXMT's device mutex (excluded()): 1 yes, -1 no, 0 not asked
     mn_proxy *ext2 = nullptr;      // and its IMTLD3D11ContextExt2 (a companion it holds), if asked
     std::vector<uint64_t> lists;   // a deferred context's dynamic resources discarded since its last list, or a list's
+    std::vector<mn_pdata_entry> private_data; // unified root-object private data, under m
+    D3D12_COMMAND_QUEUE_DESC queue_desc12 = {};
+    bool queue_desc12_known = false;
+    UINT sc_buffer_count = 0;
+    UINT sc_present_count = 0;
+    bool sc_fullscreen_known = false;
+    bool sc_fullscreen = false;
+    std::vector<IUnknown *> sc_buffers;
 };
 static void end_pacing(pacing *p);
 
@@ -239,8 +255,7 @@ HRESULT STDMETHODCALLTYPE mn_px_QueryInterface(mn_proxy *This, REFIID riid, void
 
 ULONG STDMETHODCALLTYPE mn_px_AddRef(mn_proxy *This) { return (ULONG)++This->obj->refs; }
 
-ULONG STDMETHODCALLTYPE mn_px_Release(mn_proxy *This) {
-    mn_obj *o = This->obj;
+static ULONG release_obj(mn_obj *o) {
     // The common release keeps a positive count and never needs the table lock. COM forbids a new
     // reference from zero, so the recheck under the lock only has to cover the last release.
     long n = o->refs.fetch_sub(1, std::memory_order_acq_rel) - 1;
@@ -250,6 +265,14 @@ ULONG STDMETHODCALLTYPE mn_px_Release(mn_proxy *This) {
         if (o->refs.load(std::memory_order_acquire) != 0) return (ULONG)o->refs.load(std::memory_order_relaxed);
         objs.erase(o->handle);
     }
+    std::vector<IUnknown *> release_list;
+    for (auto &e : o->private_data)
+        if (e.is_iface && e.iface) release_list.push_back(e.iface);
+    o->private_data.clear();
+    for (IUnknown *b : o->sc_buffers)
+        if (b) release_list.push_back(b);
+    o->sc_buffers.clear();
+    for (IUnknown *u : release_list) u->Release();
     uint64_t h = o->handle;
     mn_d3d_call(MN_D3D_OP_RELEASE, &h);
     if (o->pace) end_pacing(o->pace);
@@ -258,6 +281,24 @@ ULONG STDMETHODCALLTYPE mn_px_Release(mn_proxy *This) {
     for (mn_proxy *p : o->proxies) delete p;
     delete o;
     return 0;
+}
+
+ULONG STDMETHODCALLTYPE mn_px_Release(mn_proxy *This) { return release_obj(This->obj); }
+
+static mn_obj *hold_root(mn_proxy *This) {
+    mn_obj *o = This->obj;
+    if (!o->root) {
+        o->refs.fetch_add(1, std::memory_order_relaxed);
+        return o;
+    }
+    std::lock_guard<std::mutex> l(objs_lock);
+    auto it = objs.find(o->root);
+    if (it != objs.end() && it->second->refs.load(std::memory_order_acquire) > 0) {
+        it->second->refs.fetch_add(1, std::memory_order_relaxed);
+        return it->second;
+    }
+    o->refs.fetch_add(1, std::memory_order_relaxed);
+    return o;
 }
 
 // ---- specials ----
@@ -300,6 +341,103 @@ static const GUID debug_name = {0x4cca5fd8, 0x921f, 0x42c8, {0x85, 0x66, 0x70, 0
 static HRESULT STDMETHODCALLTYPE set_name(mn_proxy *This, LPCWSTR name) {
     UINT size = name ? (UINT)(sizeof(WCHAR) * (wcslen(name) + 1)) : 0;
     return ((ID3D12Object *)This)->SetPrivateData(debug_name, size, name);
+}
+
+// Unified root-mn_obj PrivateData across all 6 interfaces (matching dxmt/src/util/src/private_data.rs:56-124).
+static HRESULT STDMETHODCALLTYPE get_private_data(mn_proxy *This, const GUID *guid, UINT *size, void *data) {
+    if (!guid || !size) return E_INVALIDARG;
+    mn_obj *root = hold_root(This);
+    HRESULT hr = DXGI_ERROR_NOT_FOUND;
+    UINT needed = 0;
+    {
+        std::lock_guard<std::mutex> l(root->m);
+        for (const auto &e : root->private_data) {
+            if (std::memcmp(&e.guid, guid, sizeof(GUID)) != 0) continue;
+            needed = e.is_iface ? (UINT)sizeof(void *) : (UINT)e.data.size();
+            if (!data) {
+                hr = S_OK;
+            } else if (*size < needed) {
+                hr = DXGI_ERROR_MORE_DATA;
+            } else {
+                if (e.is_iface) {
+                    if (e.iface) e.iface->AddRef();
+                    std::memcpy(data, &e.iface, sizeof(void *));
+                } else if (needed) {
+                    std::memcpy(data, e.data.data(), needed);
+                }
+                hr = S_OK;
+            }
+            break;
+        }
+    }
+    release_obj(root);
+    *size = needed;
+    return hr;
+}
+
+static HRESULT STDMETHODCALLTYPE set_private_data(mn_proxy *This, const GUID *guid, UINT size, const void *data) {
+    if (!guid) return E_INVALIDARG;
+    mn_obj *root = hold_root(This);
+    IUnknown *old = nullptr;
+    if (!data) {
+        bool erased = false;
+        {
+            std::lock_guard<std::mutex> l(root->m);
+            for (auto it = root->private_data.begin(); it != root->private_data.end(); ++it) {
+                if (std::memcmp(&it->guid, guid, sizeof(GUID)) != 0) continue;
+                if (it->is_iface) old = it->iface;
+                root->private_data.erase(it);
+                erased = true;
+                break;
+            }
+        }
+        if (old) old->Release();
+        release_obj(root);
+        return erased ? S_OK : S_FALSE;
+    }
+    std::vector<uint8_t> bytes((const uint8_t *)data, (const uint8_t *)data + size);
+    {
+        std::lock_guard<std::mutex> l(root->m);
+        bool updated = false;
+        for (auto &e : root->private_data) {
+            if (std::memcmp(&e.guid, guid, sizeof(GUID)) != 0) continue;
+            if (e.is_iface) old = e.iface;
+            e.is_iface = false;
+            e.iface = nullptr;
+            e.data = std::move(bytes);
+            updated = true;
+            break;
+        }
+        if (!updated) root->private_data.push_back({*guid, false, std::move(bytes), nullptr});
+    }
+    if (old) old->Release();
+    release_obj(root);
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE set_private_data_interface(mn_proxy *This, const GUID *guid, const IUnknown *unknown) {
+    if (!guid) return E_INVALIDARG;
+    mn_obj *root = hold_root(This);
+    IUnknown *unk = const_cast<IUnknown *>(unknown);
+    if (unk) unk->AddRef();
+    IUnknown *old = nullptr;
+    {
+        std::lock_guard<std::mutex> l(root->m);
+        bool updated = false;
+        for (auto &e : root->private_data) {
+            if (std::memcmp(&e.guid, guid, sizeof(GUID)) != 0) continue;
+            if (e.is_iface) old = e.iface;
+            e.is_iface = true;
+            e.data.clear();
+            e.iface = unk;
+            updated = true;
+            break;
+        }
+        if (!updated) root->private_data.push_back({*guid, true, {}, unk});
+    }
+    if (old) old->Release();
+    release_obj(root);
+    return S_OK;
 }
 
 // ---- fences (rules.txt's own, Task 8) ----
@@ -505,6 +643,8 @@ struct pacing {
     UINT latency = kInFlight;            // a waitable swapchain's: DXMT's own, as GetMaximumFrameLatency answers
     HANDLE waitable = nullptr;           // the frame latency object (its first count: latency)
     HANDLE thread = nullptr, wake = nullptr;
+    std::atomic<bool> waitable_used{false};
+    std::atomic<uint64_t> waitable_base{0};
     std::atomic<bool> stop{false};
     std::mutex m;
     std::atomic<uint64_t> *drawables = nullptr; // the context's presented and shown, raised by the host
@@ -547,7 +687,16 @@ static uint64_t completed(pacing *p) { return p->fence ? p->fence->GetCompletedV
 
 static DWORD WINAPI pacer(void *arg) {
     auto *p = (pacing *)arg;
+    bool active = false;
     for (uint64_t released = 0; !p->stop;) {
+        if (!p->waitable_used.load(std::memory_order_acquire)) {
+            WaitForSingleObject(p->wake, INFINITE); // waitable activation, or the end
+            continue;
+        }
+        if (!active) {
+            released = p->waitable_base.load(std::memory_order_acquire);
+            active = true;
+        }
         if (released + 1 > p->presented) {
             WaitForSingleObject(p->wake, INFINITE); // a present, or the end
             continue;
@@ -651,26 +800,46 @@ static void timed_present() {
             v[0] / 300e3, v[1] / 300e3, v[2] / 300e3, v[3] / 300e3, v[4] / 300e3);
 }
 
+static uint64_t max_drawables() {
+    static const uint64_t cap = [] {
+        const char *v = std::getenv("MN_MAX_DRAWABLES");
+        return v && !std::strcmp(v, "2") ? 2u : 3u;
+    }();
+    return cap;
+}
+
 static void pace_before(pacing *p, UINT flags) {
     if (!(flags & DXGI_PRESENT_TEST)) presents++;
     if (!p || (flags & DXGI_PRESENT_TEST)) return;
     uint64_t n = p->presented, t = tracing() ? now_us() : 0;
-    UINT latency = p->device && p->device->latency ? p->device->latency.load() : p->latency;
-    if (!p->waitable) wait_frame(p, n + 1 > latency ? n + 1 - latency : 0);
+    if (!p->waitable || !p->waitable_used.load(std::memory_order_acquire)) {
+        UINT cap = p->device && p->device->latency ? p->device->latency.load() : kInFlight;
+        wait_frame(p, n + 1 > cap ? n + 1 - cap : 0);
+    }
     if (t) spend(1, t), t = now_us();
     HANDLE shown = p->drawables ? shown_event() : nullptr;
-    for (int i = 0; shown && i < 10 && p->drawables[0].load() > p->drawables[1].load() + 1; i++)
+    const uint64_t max_unshown = max_drawables() - 1;
+    for (int i = 0; shown && i < 10; i++) {
+        uint64_t d0 = p->drawables[0].load(std::memory_order_acquire);
+        uint64_t d1 = p->drawables[1].load(std::memory_order_acquire);
+        if (d0 <= d1 + max_unshown) break;
         WaitForSingleObject(shown, 10);
+    }
     if (t) spend(2, t);
 }
 
 // After it: the frame's fence value, on the swapchain's queue after the present.
 static void pace_after(pacing *p, HRESULT hr, UINT flags) {
     if (!p || FAILED(hr) || (flags & DXGI_PRESENT_TEST)) return;
-    std::lock_guard<std::mutex> l(p->m);
-    signal(p, p->presented + 1);
-    p->presented++;
-    if (p->wake) SetEvent(p->wake);
+    if (p->waitable) {
+        std::lock_guard<std::mutex> l(p->m);
+        signal(p, p->presented + 1);
+        p->presented++;
+        if (p->waitable_used.load(std::memory_order_relaxed) && p->wake) SetEvent(p->wake);
+    } else {
+        signal(p, p->presented + 1);
+        p->presented++;
+    }
 }
 
 // ---- the window and displays (wraps, M3 Task 2): native DXMT's window system answers from what the guest pushes ----
@@ -741,12 +910,18 @@ static bool push_window(HWND hwnd, mn_obj *o = nullptr, bool changed = false) {
     mn_d3d_call(MN_D3D_OP_WINDOW, &w);
     return w.flags & 1;
 }
+static void invalidate_fullscreen(mn_obj *o) {
+    std::lock_guard<std::mutex> l(o->m);
+    o->sc_fullscreen_known = false;
+}
+
 // The window changes native DXMT made during the call just forwarded (op 9), made here with DXMT's own Win32 window
 // code as guest DXMT makes them, in order; then the window and displays as they are now.
 static void replay(mn_obj *o) {
     mn_d3d_action v[32];
     mn_d3d_actions_args a = {(uintptr_t)v, sizeof v, 0};
     if (mn_d3d_call(MN_D3D_OP_ACTIONS, &a) || !a.len) return;
+    invalidate_fullscreen(o);
     namespace wsi = dxmt::wsi;
     // The window calls send WM_SIZE and the like to the game's window procedure at once, which may call back into this
     // swapchain (ResizeBuffers on WM_SIZE): made without its lock, as guest DXMT drops its own around them.
@@ -779,14 +954,19 @@ static void replay(mn_obj *o) {
     push_window(o->window, o);
 }
 #else
+static void invalidate_fullscreen(mn_obj *o) {
+    std::lock_guard<std::mutex> l(o->m);
+    o->sc_fullscreen_known = false;
+}
 static void push_displays() {}
 static bool push_window(HWND, mn_obj * = nullptr, bool = false) { return false; } // the loopback's have no windows
-static void replay(mn_obj *) {}
+static void replay(mn_obj *o) { invalidate_fullscreen(o); }
 #endif
 
 // Each wrap's generated proxy (mn_d3d_special keeps it).
 static const void *px_create_swapchain, *px_create_for_hwnd, *px_resize, *px_resize1, *px_resize_target,
-    *px_fullscreen, *px_present, *px_present1, *px_containing_output, *px_enum_outputs;
+    *px_fullscreen, *px_present, *px_present1, *px_containing_output, *px_enum_outputs, *px_get_buffer,
+    *px_current_back_buffer_index, *px_last_present_count, *px_get_fullscreen;
 #define PX(fn, p) ((decltype(&fn))(p))
 
 static void bind_window(void **out, HWND hwnd) {
@@ -796,6 +976,16 @@ static void bind_window(void **out, HWND hwnd) {
     o->window = hwnd;
 }
 
+static void clear_swapchain_buffers(mn_obj *o) {
+    std::vector<IUnknown *> old;
+    {
+        std::lock_guard<std::mutex> l(o->m);
+        old.swap(o->sc_buffers);
+    }
+    for (IUnknown *b : old)
+        if (b) b->Release();
+}
+
 static HRESULT STDMETHODCALLTYPE create_swapchain(mn_proxy *This, IUnknown *device, DXGI_SWAP_CHAIN_DESC *desc,
                                                   IDXGISwapChain **out) {
     device = (IUnknown *)mn_in(device); // Streamline's queue: its pacing on ours
@@ -803,9 +993,15 @@ static HRESULT STDMETHODCALLTYPE create_swapchain(mn_proxy *This, IUnknown *devi
     push_window(hwnd);
     HRESULT hr = PX(create_swapchain, px_create_swapchain)(This, device, desc, out);
     if (SUCCEEDED(hr)) bind_window((void **)out, hwnd);
-    if (SUCCEEDED(hr) && out && *out)
-        ((mn_proxy *)*out)->obj->pace = start_pacing(device, *out, desc ? desc->Flags : 0);
-    if (SUCCEEDED(hr) && out && *out) replay(((mn_proxy *)*out)->obj); // created full screen
+    if (SUCCEEDED(hr) && out && *out) {
+        mn_obj *so = ((mn_proxy *)*out)->obj;
+        {
+            std::lock_guard<std::mutex> l(so->m);
+            so->sc_buffer_count = desc ? desc->BufferCount : 0;
+        }
+        so->pace = start_pacing(device, *out, desc ? desc->Flags : 0);
+        replay(so); // created full screen
+    }
     return hr;
 }
 
@@ -817,16 +1013,23 @@ static HRESULT STDMETHODCALLTYPE create_for_hwnd(mn_proxy *This, IUnknown *devic
     push_window(hwnd);
     HRESULT hr = PX(create_for_hwnd, px_create_for_hwnd)(This, device, hwnd, desc, fullscreen, restrict_to, out);
     if (SUCCEEDED(hr)) bind_window((void **)out, hwnd);
-    if (SUCCEEDED(hr) && out && *out)
-        ((mn_proxy *)*out)->obj->pace = start_pacing(device, *out, desc ? desc->Flags : 0);
-    if (SUCCEEDED(hr) && out && *out) replay(((mn_proxy *)*out)->obj);
+    if (SUCCEEDED(hr) && out && *out) {
+        mn_obj *so = ((mn_proxy *)*out)->obj;
+        {
+            std::lock_guard<std::mutex> l(so->m);
+            so->sc_buffer_count = desc ? desc->BufferCount : 0;
+        }
+        so->pace = start_pacing(device, *out, desc ? desc->Flags : 0);
+        replay(so);
+    }
     return hr;
 }
 
 // Resizing the buffers resets the source size (DXGI's).
-static void resized(mn_obj *o) {
+static void resized(mn_obj *o, UINT count) {
     std::lock_guard<std::mutex> l(o->m);
     o->source_width = o->source_height = 0;
+    if (count) o->sc_buffer_count = count;
 }
 
 // The buffers are free only once the frames that use them are done: waited for here, not on the host.
@@ -837,33 +1040,39 @@ static void drain(pacing *p) {
 static HRESULT STDMETHODCALLTYPE resize(mn_proxy *This, UINT count, UINT width, UINT height, DXGI_FORMAT format,
                                         UINT flags) {
     drain(This->obj->pace);
+    clear_swapchain_buffers(This->obj);
     push_window(This->obj->window, This->obj);
     HRESULT hr = PX(resize, px_resize)(This, count, width, height, format, flags);
-    if (SUCCEEDED(hr)) resized(This->obj);
+    if (SUCCEEDED(hr)) resized(This->obj, count);
     return hr;
 }
 
 static HRESULT STDMETHODCALLTYPE resize1(mn_proxy *This, UINT count, UINT width, UINT height, DXGI_FORMAT format,
                                          UINT flags, const UINT *node_mask, IUnknown *const *queues) {
     drain(This->obj->pace);
+    clear_swapchain_buffers(This->obj);
     push_window(This->obj->window, This->obj);
     HRESULT hr = PX(resize1, px_resize1)(This, count, width, height, format, flags, node_mask, queues);
-    if (SUCCEEDED(hr)) resized(This->obj);
+    if (SUCCEEDED(hr)) resized(This->obj, count);
     return hr;
 }
 
 static HRESULT STDMETHODCALLTYPE resize_target(mn_proxy *This, const DXGI_MODE_DESC *mode) {
+    invalidate_fullscreen(This->obj);
     push_displays();
     push_window(This->obj->window, This->obj);
     HRESULT hr = PX(resize_target, px_resize_target)(This, mode);
+    invalidate_fullscreen(This->obj);
     replay(This->obj);
     return hr;
 }
 
 static HRESULT STDMETHODCALLTYPE fullscreen(mn_proxy *This, BOOL on, IDXGIOutput *target) {
+    invalidate_fullscreen(This->obj);
     push_displays();
     push_window(This->obj->window, This->obj);
     HRESULT hr = PX(fullscreen, px_fullscreen)(This, on, target);
+    invalidate_fullscreen(This->obj);
     replay(This->obj);
     return hr;
 }
@@ -884,9 +1093,15 @@ extern "C" HRESULT WINAPI D3D11CreateDeviceAndSwapChain(IDXGIAdapter *adapter, D
     HRESULT hr = mn_px_D3D11CreateDeviceAndSwapChain(adapter, type, swrast, flags, levels, nlevels, sdk, desc, swapchain,
                                                      device, level, context);
     if (SUCCEEDED(hr) && swapchain) bind_window((void **)swapchain, hwnd);
-    if (SUCCEEDED(hr) && swapchain && *swapchain && device && *device)
-        ((mn_proxy *)*swapchain)->obj->pace = start_pacing(*device, *swapchain, desc ? desc->Flags : 0);
-    if (SUCCEEDED(hr) && swapchain && *swapchain) replay(((mn_proxy *)*swapchain)->obj); // created full screen
+    if (SUCCEEDED(hr) && swapchain && *swapchain) {
+        mn_obj *so = ((mn_proxy *)*swapchain)->obj;
+        {
+            std::lock_guard<std::mutex> l(so->m);
+            so->sc_buffer_count = desc ? desc->BufferCount : 0;
+        }
+        if (device && *device) so->pace = start_pacing(*device, *swapchain, desc ? desc->Flags : 0);
+        replay(so); // created full screen
+    }
     return hr;
 }
 
@@ -921,8 +1136,17 @@ static bool excluded(mn_proxy *p) {
 static HANDLE STDMETHODCALLTYPE latency_object(mn_proxy *This) {
     pacing *p = This->obj->pace;
     HANDLE h = nullptr;
-    if (p && p->waitable)
+    if (p && p->waitable) {
+        {
+            std::lock_guard<std::mutex> l(p->m);
+            if (!p->waitable_used.load(std::memory_order_relaxed)) {
+                p->waitable_base.store(p->presented.load(std::memory_order_relaxed), std::memory_order_release);
+                p->waitable_used.store(true, std::memory_order_release);
+                if (p->wake) SetEvent(p->wake);
+            }
+        }
         DuplicateHandle(GetCurrentProcess(), p->waitable, GetCurrentProcess(), &h, 0, FALSE, DUPLICATE_SAME_ACCESS);
+    }
     return h;
 }
 
@@ -999,6 +1223,109 @@ static HRESULT STDMETHODCALLTYPE get_source_size(mn_proxy *This, UINT *width, UI
     return S_OK;
 }
 
+static void swapchain_presented(mn_obj *o, HRESULT hr, UINT flags) {
+    if (FAILED(hr) || (flags & DXGI_PRESENT_TEST)) return;
+    bool is_d3d12 = o->pace && o->pace->queue != nullptr;
+    if (!is_d3d12 && hr == (HRESULT)0x087A0001L /* DXGI_STATUS_OCCLUDED */) return;
+    std::lock_guard<std::mutex> l(o->m);
+    o->sc_present_count++;
+}
+
+static UINT ensure_buffer_count(mn_proxy *This) {
+    mn_obj *o = This->obj;
+    {
+        std::lock_guard<std::mutex> l(o->m);
+        if (o->sc_buffer_count) return o->sc_buffer_count;
+    }
+    DXGI_SWAP_CHAIN_DESC d = {};
+    if (SUCCEEDED(((IDXGISwapChain *)This)->GetDesc(&d)) && d.BufferCount) {
+        std::lock_guard<std::mutex> l(o->m);
+        if (!o->sc_buffer_count) o->sc_buffer_count = d.BufferCount;
+        return o->sc_buffer_count;
+    }
+    return 0;
+}
+
+static HRESULT STDMETHODCALLTYPE get_buffer(mn_proxy *This, UINT index, REFIID riid, void **out) {
+    mn_obj *o = This->obj;
+    if (!out) {
+        bool is_d3d12 = o->pace && o->pace->queue != nullptr;
+        if (is_d3d12) {
+            UINT n = ensure_buffer_count(This);
+            if (!n || index >= n) return PX(get_buffer, px_get_buffer)(This, index, riid, out);
+            return E_POINTER;
+        }
+        return index == 0 ? E_POINTER : PX(get_buffer, px_get_buffer)(This, index, riid, out);
+    }
+    *out = nullptr;
+    IUnknown *cached = nullptr;
+    {
+        std::lock_guard<std::mutex> l(o->m);
+        if (index < o->sc_buffers.size() && o->sc_buffers[index]) {
+            cached = o->sc_buffers[index];
+            cached->AddRef();
+        }
+    }
+    if (cached) {
+        HRESULT hr = mn_px_QueryInterface((mn_proxy *)cached, riid, out);
+        cached->Release();
+        return hr;
+    }
+    HRESULT hr = PX(get_buffer, px_get_buffer)(This, index, riid, out);
+    if (SUCCEEDED(hr) && *out && index < DXGI_MAX_SWAP_CHAIN_BUFFERS) {
+        std::lock_guard<std::mutex> l(o->m);
+        if (o->sc_buffers.size() <= index) o->sc_buffers.resize(index + 1, nullptr);
+        if (!o->sc_buffers[index]) {
+            ((IUnknown *)*out)->AddRef();
+            o->sc_buffers[index] = (IUnknown *)*out;
+        }
+    }
+    return hr;
+}
+
+static UINT STDMETHODCALLTYPE current_back_buffer_index(mn_proxy *This) {
+    mn_obj *o = This->obj;
+    if (!(o->pace && o->pace->queue != nullptr)) return 0;
+    UINT n = ensure_buffer_count(This);
+    if (!n) return PX(current_back_buffer_index, px_current_back_buffer_index)(This);
+    std::lock_guard<std::mutex> l(o->m);
+    return o->sc_present_count % n;
+}
+
+static HRESULT STDMETHODCALLTYPE last_present_count(mn_proxy *This, UINT *count) {
+    if (!count) return E_POINTER;
+    std::lock_guard<std::mutex> l(This->obj->m);
+    *count = This->obj->sc_present_count;
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE get_fullscreen_state(mn_proxy *This, BOOL *fullscreen, IDXGIOutput **target) {
+    mn_obj *o = This->obj;
+    {
+        std::lock_guard<std::mutex> l(o->m);
+        if (o->sc_fullscreen_known && !o->sc_fullscreen) {
+            if (fullscreen) *fullscreen = FALSE;
+            if (target) *target = nullptr;
+            return S_OK;
+        }
+    }
+    BOOL fs = FALSE;
+    IDXGIOutput *out = nullptr;
+    HRESULT hr = PX(get_fullscreen_state, px_get_fullscreen)(This, &fs, target ? &out : nullptr);
+    if (SUCCEEDED(hr)) {
+        if (fullscreen) *fullscreen = fs;
+        if (target) *target = out;
+        std::lock_guard<std::mutex> l(o->m);
+        if (!fs) {
+            o->sc_fullscreen_known = true;
+            o->sc_fullscreen = false;
+        } else {
+            o->sc_fullscreen_known = false;
+        }
+    }
+    return hr;
+}
+
 // A minimised window's present is skipped by DXMT, which then sleeps a 60 Hz frame (natively, with the guest's window
 // system hooked, it doesn't): the sleep is here, never on the host's vCPU thread.
 static HRESULT STDMETHODCALLTYPE present(mn_proxy *This, UINT sync, UINT flags) {
@@ -1009,6 +1336,7 @@ static HRESULT STDMETHODCALLTYPE present(mn_proxy *This, UINT sync, UINT flags) 
     if (t) t = now_us();
     HRESULT hr = PX(present, px_present)(This, sync, flags);
     if (t) spend(3, t), t = now_us();
+    swapchain_presented(This->obj, hr, flags);
     pace_after(This->obj->pace, hr, flags);
     if (t) spend(4, t), timed_present();
     if (minimised && !(flags & DXGI_PRESENT_TEST)) Sleep(16);
@@ -1023,6 +1351,7 @@ static HRESULT STDMETHODCALLTYPE present1(mn_proxy *This, UINT sync, UINT flags,
     if (t) t = now_us();
     HRESULT hr = PX(present1, px_present1)(This, sync, flags, p);
     if (t) spend(3, t), t = now_us();
+    swapchain_presented(This->obj, hr, flags);
     pace_after(This->obj->pace, hr, flags);
     if (t) spend(4, t), timed_present();
     if (minimised && !(flags & DXGI_PRESENT_TEST)) Sleep(16);
@@ -1647,6 +1976,19 @@ static D3D12_RESOURCE_DESC *STDMETHODCALLTYPE resource_desc(mn_proxy *This, D3D1
     return ret;
 }
 
+static const void *px_queue_desc;
+static D3D12_COMMAND_QUEUE_DESC *STDMETHODCALLTYPE queue_desc(mn_proxy *This, D3D12_COMMAND_QUEUE_DESC *ret) {
+    mn_obj *o = This->obj;
+    {
+        std::lock_guard<std::mutex> l(o->m);
+        if (o->queue_desc12_known) return *ret = o->queue_desc12, ret;
+    }
+    PX(queue_desc, px_queue_desc)(This, ret);
+    std::lock_guard<std::mutex> l(o->m);
+    o->queue_desc12 = *ret, o->queue_desc12_known = true;
+    return ret;
+}
+
 static const void *px_video_memory;
 static HRESULT STDMETHODCALLTYPE video_memory(mn_proxy *This, UINT node, DXGI_MEMORY_SEGMENT_GROUP group,
                                               DXGI_QUERY_VIDEO_MEMORY_INFO *out) {
@@ -1676,13 +2018,42 @@ static HRESULT STDMETHODCALLTYPE reservation(mn_proxy *This, UINT node, DXGI_MEM
 
 // ---- descriptor writes (the frame rate, 2026-10-18) ----
 // DXMT reads a shader-visible heap's slots only on the GPU (tables keep handles; ExecuteCommandLists, a submit, runs
-// every ring first), so a write into one needs no submit: a call (MN_D3D_DESCRIPTORS=sync, the default: it measured
-// as fast as queued in SMITE 2's lobby, 78.3 fps against 77.3, and two threads' writes to one slot can't swap) or
-// queued (async). A CPU-only heap's (and RTV and DSV heaps', always submits: rules.txt) are read when a recording runs (clears,
-// render passes, copies' sources), so writes into them stay submits, as does a copy from a shader-visible heap. Each
-// heap's CPU handles, from its start and description (asked once, at GetCPUDescriptorHandleForHeapStart), classify a
-// write's destination; one in no heap we know is a submit.
-struct heap_span { uint64_t start, end; uint32_t inc; bool visible; };
+// every ring first), so a write into one needs no submit. A CPU-only CBV/SRV/UAV/Sampler heap written and copied on
+// the same thread also runs asynchronously on that thread's ring; cross-thread writes/copies drain via MN_D3D_ARG_HANDOFF
+// and CAS-reset dirty using a (seq << 16) | tid tag + inflight count so subsequent single-thread writes/copies resume async.
+struct heap_span {
+    uint64_t start = 0, end = 0;
+    bool visible = false;
+    mutable std::atomic<uint32_t> inflight{0}; // active async Create*View calls not yet queued
+    mutable std::atomic<uint64_t> dirty{0};    // 0 = clean, else (seq << 16) | writer_tid
+};
+static uint16_t desc_thread_id() {
+    static std::atomic<uint32_t> next_id{1};
+    static thread_local uint16_t id = []() -> uint16_t {
+        uint32_t n = next_id.fetch_add(1, std::memory_order_relaxed);
+        return n <= 0xFFFFu ? (uint16_t)n : 0u;
+    }();
+    return id;
+}
+static std::atomic<uint64_t> desc_write_seq{1};
+
+struct span_snap {
+    const heap_span *s = nullptr;
+    uint64_t dirty = 0;
+    uint32_t inflight = 0;
+};
+static span_snap snapshot_span(const heap_span *s) {
+    if (!s || s->visible) return {};
+    uint64_t d = s->dirty.load(std::memory_order_seq_cst);
+    uint32_t inf = s->inflight.load(std::memory_order_seq_cst);
+    return {s, d, inf};
+}
+static void finish_handoff_snap(span_snap sn) {
+    if (sn.s && sn.dirty && sn.inflight == 0) {
+        uint64_t expected = sn.dirty;
+        sn.s->dirty.compare_exchange_strong(expected, 0, std::memory_order_seq_cst);
+    }
+}
 static heap_span spans[4096]; // ponytail: append-only; past 4096 heaps a new one's writes are submits
 static std::atomic<uint32_t> nspans{0};
 static std::mutex spans_lock;
@@ -1697,17 +2068,42 @@ static uint32_t fast_flags() {
 }
 // The span of count descriptors from h, newest heap first: nullptr if they aren't all in one we know.
 static const heap_span *span_of(uint64_t h, uint64_t count, uint32_t type) {
-    uint32_t inc = type < 4 ? incs[type].load(std::memory_order_relaxed) : 0;
+    uint32_t inc = type < 4 ? incs[type].load(std::memory_order_acquire) : 0;
     if (!inc || !count) return nullptr;
     for (uint32_t i = nspans.load(std::memory_order_acquire); i--;)
         if (h >= spans[i].start && h < spans[i].end)
             return h + (count - 1) * inc < spans[i].end ? &spans[i] : nullptr;
     return nullptr;
 }
-// A write into count descriptors from h: its flags.
-static uint32_t write_flags(uint64_t h, uint64_t count, uint32_t type) {
-    const heap_span *s = span_of(h, count, type);
-    return s && s->visible ? fast_flags() : MN_D3D_ARG_HANDOFF;
+static bool try_claim_cpu_span(const heap_span *s, uint16_t me) {
+    s->inflight.fetch_add(1, std::memory_order_seq_cst);
+    uint64_t cur = s->dirty.load(std::memory_order_seq_cst);
+    while ((cur & 0xFFFFu) == 0 || (cur & 0xFFFFu) == me) {
+        uint64_t next = (desc_write_seq.fetch_add(1, std::memory_order_relaxed) << 16) | me;
+        if (s->dirty.compare_exchange_weak(cur, next, std::memory_order_seq_cst)) return true;
+    }
+    s->inflight.fetch_sub(1, std::memory_order_seq_cst);
+    return false;
+}
+static void call_descriptor_write(uint32_t call_id, uint64_t ptr, D3D12_DESCRIPTOR_HEAP_TYPE type, void *params) {
+    const heap_span *s = span_of(ptr, 1, type);
+    if (s && s->visible) {
+        mn_d3d_call_with(call_id, fast_flags(), params);
+        return;
+    }
+    if (s && !s->visible &&
+        (type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV || type == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER)) {
+        uint32_t f = fast_flags();
+        uint16_t me = desc_thread_id();
+        if (f != MN_D3D_ARG_HANDOFF && me != 0 && try_claim_cpu_span(s, me)) {
+            mn_d3d_call_with(call_id, f, params);
+            s->inflight.fetch_sub(1, std::memory_order_seq_cst);
+            return;
+        }
+    }
+    span_snap sn = snapshot_span(s);
+    mn_d3d_call_with(call_id, MN_D3D_ARG_HANDOFF, params);
+    finish_handoff_snap(sn);
 }
 
 static const void *px_heap_start;
@@ -1725,15 +2121,19 @@ static D3D12_CPU_DESCRIPTOR_HANDLE *STDMETHODCALLTYPE heap_start(mn_proxy *This,
     ID3D12Device *dev = nullptr;
     uint32_t inc = 0;
     if (d.Type < 4 && SUCCEEDED(((ID3D12DescriptorHeap *)This)->GetDevice(__uuidof(ID3D12Device), (void **)&dev))) {
-        if (!(inc = incs[d.Type].load())) incs[d.Type] = inc = dev->GetDescriptorHandleIncrementSize(d.Type);
+        if (!(inc = incs[d.Type].load(std::memory_order_acquire))) {
+            inc = dev->GetDescriptorHandleIncrementSize(d.Type);
+            incs[d.Type].store(inc, std::memory_order_release);
+        }
         dev->Release();
     }
     if (ret->ptr && inc) {
         std::lock_guard<std::mutex> l(spans_lock);
-        uint32_t n = nspans.load();
+        uint32_t n = nspans.load(std::memory_order_relaxed);
         if (n < 4096) {
-            spans[n] = {ret->ptr, ret->ptr + (uint64_t)d.NumDescriptors * inc, inc,
-                        !!(d.Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE)};
+            spans[n].start = ret->ptr;
+            spans[n].end = ret->ptr + (uint64_t)d.NumDescriptors * inc;
+            spans[n].visible = !!(d.Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE);
             nspans.store(n + 1, std::memory_order_release);
         }
     }
@@ -1749,7 +2149,7 @@ static D3D12_CPU_DESCRIPTOR_HANDLE *STDMETHODCALLTYPE heap_start(mn_proxy *This,
         FILL;                                                                                                          \
         const uint64_t ptr = descriptor.ptr; /* a 32-bit process's SIZE_T, widened: the field is 8 bytes */            \
         std::memcpy(p.descriptor, &ptr, sizeof p.descriptor);                                                          \
-        mn_d3d_call_with(MN_D3D_ID_##NAME, write_flags(descriptor.ptr, 1, TYPE), &p);                                  \
+        call_descriptor_write(MN_D3D_ID_##NAME, descriptor.ptr, TYPE, &p);                                             \
     }
 MN_VIEW(create_cbv, ID3D12Device_CreateConstantBufferView, MN_COMMA const D3D12_CONSTANT_BUFFER_VIEW_DESC *desc,
         p.desc = (uintptr_t)desc, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
@@ -1763,19 +2163,39 @@ MN_VIEW(create_uav, ID3D12Device_CreateUnorderedAccessView,
 MN_VIEW(create_sampler, ID3D12Device_CreateSampler, MN_COMMA const D3D12_SAMPLER_DESC *desc, p.desc = (uintptr_t)desc,
         D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER)
 
-// A copy: every destination range in shader-visible heaps and every source in CPU-only ones (a source in a
-// shader-visible heap may be a queued write's) goes the fast way.
 static void STDMETHODCALLTYPE copy_descriptors(mn_proxy *This, UINT ndst, const D3D12_CPU_DESCRIPTOR_HANDLE *dst,
                                                const UINT *dst_sizes, UINT nsrc, const D3D12_CPU_DESCRIPTOR_HANDLE *src,
                                                const UINT *src_sizes, D3D12_DESCRIPTOR_HEAP_TYPE type) {
     uint32_t flags = fast_flags();
+    uint16_t me = desc_thread_id();
+    span_snap snaps[8];
+    UINT nsnaps = 0;
     for (UINT i = 0; i < ndst && flags != MN_D3D_ARG_HANDOFF; i++) {
-        const heap_span *s = dst && dst_sizes ? span_of(dst[i].ptr, dst_sizes[i], type) : nullptr;
+        UINT cnt = dst_sizes ? dst_sizes[i] : 1;
+        if (!cnt) continue;
+        const heap_span *s = dst ? span_of(dst[i].ptr, cnt, type) : nullptr;
         if (!s || !s->visible) flags = MN_D3D_ARG_HANDOFF;
     }
-    for (UINT i = 0; i < nsrc && flags != MN_D3D_ARG_HANDOFF; i++) {
-        const heap_span *s = src ? span_of(src[i].ptr, src_sizes ? src_sizes[i] : 1, type) : nullptr;
-        if (!s || s->visible) flags = MN_D3D_ARG_HANDOFF;
+    for (UINT i = 0; i < nsrc; i++) {
+        UINT cnt = src_sizes ? src_sizes[i] : 1;
+        if (!cnt) continue;
+        const heap_span *s = src ? span_of(src[i].ptr, cnt, type) : nullptr;
+        if (!s || s->visible) {
+            flags = MN_D3D_ARG_HANDOFF;
+        } else {
+            uint64_t d = s->dirty.load(std::memory_order_seq_cst);
+            uint16_t dt = (uint16_t)(d & 0xFFFFu);
+            if (dt != 0 && (me == 0 || dt != me)) {
+                flags = MN_D3D_ARG_HANDOFF;
+                bool seen = false;
+                for (UINT k = 0; k < nsnaps; k++)
+                    if (snaps[k].s == s) {
+                        seen = true;
+                        break;
+                    }
+                if (!seen && nsnaps < 8) snaps[nsnaps++] = snapshot_span(s);
+            }
+        }
     }
     mn_d3d_p_ID3D12Device_CopyDescriptors p = {};
     p.self = (uintptr_t)This;
@@ -1785,18 +2205,31 @@ static void STDMETHODCALLTYPE copy_descriptors(mn_proxy *This, UINT ndst, const 
     p.src_descriptor_range_sizes = (uintptr_t)src_sizes;
     p.descriptor_heap_type = (uint32_t)type;
     mn_d3d_call_with(MN_D3D_ID_ID3D12Device_CopyDescriptors, flags, &p);
+    if (flags == MN_D3D_ARG_HANDOFF) {
+        for (UINT k = 0; k < nsnaps; k++) finish_handoff_snap(snaps[k]);
+    }
 }
 static void STDMETHODCALLTYPE copy_descriptors_simple(mn_proxy *This, UINT count, D3D12_CPU_DESCRIPTOR_HANDLE dst,
                                                       D3D12_CPU_DESCRIPTOR_HANDLE src, D3D12_DESCRIPTOR_HEAP_TYPE type) {
+    if (!count) return;
     const heap_span *d = span_of(dst.ptr, count, type), *s = span_of(src.ptr, count, type);
+    uint32_t flags = (d && d->visible && s && !s->visible) ? fast_flags() : MN_D3D_ARG_HANDOFF;
+    uint16_t me = desc_thread_id();
+    span_snap sn;
+    if (s && !s->visible) {
+        uint64_t dv = s->dirty.load(std::memory_order_seq_cst);
+        uint16_t dt = (uint16_t)(dv & 0xFFFFu);
+        if (dt != 0 && (me == 0 || dt != me)) flags = MN_D3D_ARG_HANDOFF;
+        if (flags == MN_D3D_ARG_HANDOFF) sn = snapshot_span(s);
+    }
     mn_d3d_p_ID3D12Device_CopyDescriptorsSimple p = {};
     p.self = (uintptr_t)This, p.descriptor_count = count;
-    const uint64_t dst_ptr = dst.ptr, src_ptr = src.ptr;  // a 32-bit process's SIZE_T, widened: the fields are 8 bytes
+    const uint64_t dst_ptr = dst.ptr, src_ptr = src.ptr; // a 32-bit process's SIZE_T, widened: the fields are 8 bytes
     std::memcpy(p.dst_descriptor_range_offset, &dst_ptr, sizeof p.dst_descriptor_range_offset);
     std::memcpy(p.src_descriptor_range_offset, &src_ptr, sizeof p.src_descriptor_range_offset);
     p.descriptor_heap_type = (uint32_t)type;
-    mn_d3d_call_with(MN_D3D_ID_ID3D12Device_CopyDescriptorsSimple,
-                     d && d->visible && s && !s->visible ? fast_flags() : MN_D3D_ARG_HANDOFF, &p);
+    mn_d3d_call_with(MN_D3D_ID_ID3D12Device_CopyDescriptorsSimple, flags, &p);
+    if (flags == MN_D3D_ARG_HANDOFF) finish_handoff_snap(sn);
 }
 
 // A D3D10 resource's map (D3D10's maps are its resources'): after every thread's published records, as a context's map
@@ -1845,6 +2278,46 @@ static void STDMETHODCALLTYPE om_uav(mn_proxy *This, UINT nrtv, ID3D11RenderTarg
     PX(om_uav, px_om_uav)(This, nrtv, rtvs, dsv, start, nuav, uavs, counts);
 }
 
+static thread_local uint32_t extra_record_flags = 0;
+
+static const void *px_clear_uav_uint, *px_clear_uav_float;
+template <class Fn, class Val>
+static void clear_uav_call(const void *px, Fn, mn_proxy *This, D3D12_GPU_DESCRIPTOR_HANDLE gpu_handle,
+                           D3D12_CPU_DESCRIPTOR_HANDLE cpu_handle, ID3D12Resource *resource, Val values,
+                           UINT rect_count, const D3D12_RECT *rects) {
+    const heap_span *s = span_of(cpu_handle.ptr, 1, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    if (s && !s->visible) {
+        uint32_t f = fast_flags();
+        uint16_t me = desc_thread_id();
+        if (f != MN_D3D_ARG_HANDOFF && me != 0 && try_claim_cpu_span(s, me)) {
+            uint32_t prev = extra_record_flags;
+            extra_record_flags = f;
+            ((Fn)px)(This, gpu_handle, cpu_handle, resource, values, rect_count, rects);
+            extra_record_flags = prev;
+            s->inflight.fetch_sub(1, std::memory_order_seq_cst);
+            return;
+        }
+    }
+    span_snap sn = snapshot_span(s);
+    uint32_t prev = extra_record_flags;
+    extra_record_flags = MN_D3D_ARG_HANDOFF;
+    ((Fn)px)(This, gpu_handle, cpu_handle, resource, values, rect_count, rects);
+    extra_record_flags = prev;
+    finish_handoff_snap(sn);
+}
+static void STDMETHODCALLTYPE clear_uav_uint(mn_proxy *This, D3D12_GPU_DESCRIPTOR_HANDLE gpu_handle,
+                                             D3D12_CPU_DESCRIPTOR_HANDLE cpu_handle, ID3D12Resource *resource,
+                                             const UINT values[4], UINT rect_count, const D3D12_RECT *rects) {
+    clear_uav_call(px_clear_uav_uint, decltype(&clear_uav_uint)(nullptr), This, gpu_handle, cpu_handle, resource,
+                   values, rect_count, rects);
+}
+static void STDMETHODCALLTYPE clear_uav_float(mn_proxy *This, D3D12_GPU_DESCRIPTOR_HANDLE gpu_handle,
+                                              D3D12_CPU_DESCRIPTOR_HANDLE cpu_handle, ID3D12Resource *resource,
+                                              const FLOAT values[4], UINT rect_count, const D3D12_RECT *rects) {
+    clear_uav_call(px_clear_uav_float, decltype(&clear_uav_float)(nullptr), This, gpu_handle, cpu_handle, resource,
+                   values, rect_count, rects);
+}
+
 // Enhanced barriers (a special the guest answers whole): the legacy barriers they mean, as DXMT's own Barrier makes them, through the forwarded
 // ResourceBarrier (their groups' arrays sit in a union counted outside it, which the generator can't carry).
 static void STDMETHODCALLTYPE barrier(mn_proxy *This, UINT32 count, const D3D12_BARRIER_GROUP *groups) {
@@ -1879,6 +2352,11 @@ const void *mn_d3d_special(const char *name, const void *fallback) {
         {"IDXGISwapChain::SetFullscreenState", (const void *)fullscreen, &px_fullscreen},
         {"IDXGISwapChain::Present", (const void *)present, &px_present},
         {"IDXGISwapChain1::Present1", (const void *)present1, &px_present1},
+        {"IDXGISwapChain::GetBuffer", (const void *)get_buffer, &px_get_buffer},
+        {"IDXGISwapChain3::GetCurrentBackBufferIndex", (const void *)current_back_buffer_index,
+         &px_current_back_buffer_index},
+        {"IDXGISwapChain::GetLastPresentCount", (const void *)last_present_count, &px_last_present_count},
+        {"IDXGISwapChain::GetFullscreenState", (const void *)get_fullscreen_state, &px_get_fullscreen},
         {"IDXGISwapChain::GetContainingOutput", (const void *)containing_output, &px_containing_output},
         {"IDXGIAdapter::EnumOutputs", (const void *)enum_outputs, &px_enum_outputs},
         {"IDXGISwapChain2::GetFrameLatencyWaitableObject", (const void *)latency_object},
@@ -1890,6 +2368,7 @@ const void *mn_d3d_special(const char *name, const void *fallback) {
         {"ID3D12DescriptorHeap::GetCPUDescriptorHandleForHeapStart", (const void *)heap_start, &px_heap_start},
         {"ID3D12Device::GetDeviceRemovedReason", (const void *)removed_reason, &px_removed_reason},
         {"ID3D12CommandQueue::GetTimestampFrequency", (const void *)frequency, &px_frequency},
+        {"ID3D12CommandQueue::GetDesc", (const void *)queue_desc, &px_queue_desc},
         {"ID3D12Resource::GetDesc", (const void *)resource_desc, &px_resource_desc},
         {"IDXGIAdapter3::QueryVideoMemoryInfo", (const void *)video_memory, &px_video_memory},
         {"IDXGIAdapter3::SetVideoMemoryReservation", (const void *)reservation, &px_reservation},
@@ -1899,6 +2378,27 @@ const void *mn_d3d_special(const char *name, const void *fallback) {
         {"ID3D12Device::CreateSampler", (const void *)create_sampler},
         {"ID3D12Device::CopyDescriptors", (const void *)copy_descriptors},
         {"ID3D12Device::CopyDescriptorsSimple", (const void *)copy_descriptors_simple},
+        {"ID3D12GraphicsCommandList::ClearUnorderedAccessViewUint", (const void *)clear_uav_uint, &px_clear_uav_uint},
+        {"ID3D12GraphicsCommandList::ClearUnorderedAccessViewFloat", (const void *)clear_uav_float,
+         &px_clear_uav_float},
+        {"ID3D12Object::GetPrivateData", (const void *)get_private_data},
+        {"ID3D12Object::SetPrivateData", (const void *)set_private_data},
+        {"ID3D12Object::SetPrivateDataInterface", (const void *)set_private_data_interface},
+        {"IDXGIObject::GetPrivateData", (const void *)get_private_data},
+        {"IDXGIObject::SetPrivateData", (const void *)set_private_data},
+        {"IDXGIObject::SetPrivateDataInterface", (const void *)set_private_data_interface},
+        {"ID3D11Device::GetPrivateData", (const void *)get_private_data},
+        {"ID3D11Device::SetPrivateData", (const void *)set_private_data},
+        {"ID3D11Device::SetPrivateDataInterface", (const void *)set_private_data_interface},
+        {"ID3D11DeviceChild::GetPrivateData", (const void *)get_private_data},
+        {"ID3D11DeviceChild::SetPrivateData", (const void *)set_private_data},
+        {"ID3D11DeviceChild::SetPrivateDataInterface", (const void *)set_private_data_interface},
+        {"ID3D10Device::GetPrivateData", (const void *)get_private_data},
+        {"ID3D10Device::SetPrivateData", (const void *)set_private_data},
+        {"ID3D10Device::SetPrivateDataInterface", (const void *)set_private_data_interface},
+        {"ID3D10DeviceChild::GetPrivateData", (const void *)get_private_data},
+        {"ID3D10DeviceChild::SetPrivateData", (const void *)set_private_data},
+        {"ID3D10DeviceChild::SetPrivateDataInterface", (const void *)set_private_data_interface},
         {"ID3D11Multithread::Enter", (const void *)mt_enter},
         {"ID3D11Multithread::Leave", (const void *)mt_leave},
         {"IDXGISwapChain2::SetMaximumFrameLatency", (const void *)set_latency, &px_set_latency},
@@ -2048,5 +2548,5 @@ int32_t mn_d3d_record(mn_proxy *This, uint32_t id, void *params) {
         if (it != objs.end()) rec = it->second;
     }
     bool handoff = rec->recorder.exchange(&me, std::memory_order_relaxed) != &me;
-    return call(id, handoff ? MN_D3D_ARG_HANDOFF : 0, params);
+    return call(id, (handoff ? MN_D3D_ARG_HANDOFF : 0u) | extra_record_flags, params);
 }

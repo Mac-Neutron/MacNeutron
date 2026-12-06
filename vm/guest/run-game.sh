@@ -144,7 +144,12 @@ FONTS
 fi
 # MACNEUTRON_VM_D3D=forward (the launcher's): the game's Direct3D through mnd3d.dll to the host's native DXMT.
 export MN_D3D_DESCRIPTORS=${MN_D3D_DESCRIPTORS:-async}
-[ -f /opt/mn-wine/lib/wine/mn-d3d/prefix.sh ] && . /opt/mn-wine/lib/wine/mn-d3d/prefix.sh
+if [ -f /mnt/share/bin/mn-d3d/prefix.sh ] && [ -f /mnt/share/bin/mn-d3d/x86_64-windows/mnd3d.dll ]; then
+  MN_D3D_ROOT=/mnt/share/bin/mn-d3d
+  . /mnt/share/bin/mn-d3d/prefix.sh
+elif [ -f /opt/mn-wine/lib/wine/mn-d3d/prefix.sh ]; then
+  . /opt/mn-wine/lib/wine/mn-d3d/prefix.sh
+fi
 # Proton's Windows-named fonts (vm/fonts) and Wine's own TrueType fonts in the prefix's Windows\Fonts, as Proton
 # links them (its create_fonts_symlinks), a font of the game's own left alone: what the registry names above (and a
 # program loading fonts by file from there) finds.

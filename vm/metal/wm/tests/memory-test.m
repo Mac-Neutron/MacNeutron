@@ -581,7 +581,7 @@ static void attach_poll_retire(void) {
     struct unixcall_wmt_attach_metal_view att = {0x7777, device, {&desc}, {&poll}, 0, 0};
     CHECK(W(159, &att) == 0 && att.ret_view && att.ret_layer);
     if (!att.ret_view || !att.ret_layer) return;
-    CHECK([(CAMetalLayer *)host_obj(att.ret_layer) maximumDrawableCount] == 2);
+    CHECK([(CAMetalLayer *)host_obj(att.ret_layer) maximumDrawableCount] == 3);
     CHECK(poll.backing_scale >= 1 && poll.edr_potential >= 1.0f);
 
     for (unsigned i = 0; i < 34; i++) {

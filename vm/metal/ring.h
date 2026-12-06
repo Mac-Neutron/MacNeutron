@@ -17,6 +17,7 @@ struct mn_ring_view {
     int broken;
 };
 void mn_ring_view_init(struct mn_ring_view *v, void *blob);
+static inline uint32_t mn_ring_rec_size(uint32_t len) { return (uint32_t)sizeof(struct mn_rec) + ((len + 7u) & ~7u); }
 
 /* Producer: a record for len payload bytes at *head, which moves past it; NULL while the ring lacks the space or
  * len > MN_REC_MAX. The caller fills op, seq and the payload, then publishes. */

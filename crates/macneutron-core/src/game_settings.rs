@@ -46,6 +46,9 @@ pub struct GameSettings {
     /// game renders, when it runs DLSS on MetalFX and generating doesn't hold it back. nil/false: off.
     #[serde(rename = "frameGen")]
     pub frame_gen: Option<bool>,
+    /// Native 16-bit shader ops (DXMT_D3D12_NATIVE_16BIT=1): exposes D3D12 SM 6.2 FP16/Int16 shader support on Apple Silicon GPUs (M1–M5). nil/false: off.
+    #[serde(rename = "native16Bit", skip_serializing_if = "Option::is_none")]
+    pub native_16bit: Option<bool>,
     /// Disable Wine's hidraw controller backend (MACNEUTRON_DISABLE_HIDRAW=1). nil/false: off.
     #[serde(rename = "disableHidraw", skip_serializing_if = "Option::is_none")]
     pub disable_hidraw: Option<bool>,
@@ -72,6 +75,7 @@ impl GameSettings {
             && self.metal_hud.is_none()
             && self.dlss.is_none()
             && self.frame_gen.is_none()
+            && self.native_16bit.is_none()
             && self.disable_hidraw.is_none()
             && self.retina.is_none()
             && self.launch_options.is_none()
@@ -124,6 +128,9 @@ impl GameSettings {
         if self.frame_gen == Some(true) {
             env.insert("MACNEUTRON_FRAMEGEN".to_string(), "1".to_string());
         }
+        if self.native_16bit == Some(true) {
+            env.insert("DXMT_D3D12_NATIVE_16BIT".to_string(), "1".to_string());
+        }
         if self.disable_hidraw == Some(true) {
             env.insert("MACNEUTRON_DISABLE_HIDRAW".to_string(), "1".to_string());
         }
@@ -149,7 +156,9 @@ pub struct GameSettingsStore {
 
 impl Default for GameSettingsStore {
     fn default() -> Self {
-        GameSettingsStore { directory: MacNeutronPaths::games() }
+        GameSettingsStore {
+            directory: MacNeutronPaths::games(),
+        }
     }
 }
 
@@ -182,10 +191,16 @@ impl GameSettingsStore {
     /// Every readable settings file, keyed by app ID.
     pub fn all(&self) -> BTreeMap<String, GameSettings> {
         let mut result = BTreeMap::new();
-        let Ok(entries) = std::fs::read_dir(&self.directory) else { return result };
+        let Ok(entries) = std::fs::read_dir(&self.directory) else {
+            return result;
+        };
         for entry in entries.flatten() {
-            let Ok(name) = entry.file_name().into_string() else { continue };
-            let Some(app_id) = name.strip_suffix(".json") else { continue };
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            let Some(app_id) = name.strip_suffix(".json") else {
+                continue;
+            };
             if let Ok(settings) = self.load(app_id) {
                 result.insert(app_id.to_string(), settings);
             }
@@ -245,55 +260,81 @@ mod tests {
         });
         assert!(s.environment().is_empty());
 
-        assert_eq!(settings(|s| s.post_aa = Some("cmaa2".into())).environment()["MACNEUTRON_POST_AA"], "cmaa2");
-        assert!(!settings(|s| s.post_aa = Some("off".into())).environment().contains_key("MACNEUTRON_POST_AA"));
-        assert!(!settings(|s| s.post_aa = Some("smaa".into())).environment().contains_key("MACNEUTRON_POST_AA"));
+        assert_eq!(
+            settings(|s| s.post_aa = Some("cmaa2".into())).environment()["MACNEUTRON_POST_AA"],
+            "cmaa2"
+        );
+        assert!(!settings(|s| s.post_aa = Some("off".into()))
+            .environment()
+            .contains_key("MACNEUTRON_POST_AA"));
+        assert!(!settings(|s| s.post_aa = Some("smaa".into()))
+            .environment()
+            .contains_key("MACNEUTRON_POST_AA"));
     }
 
     #[test]
     fn metal_hud_dlss_and_framegen() {
-        assert_eq!(settings(|s| s.metal_hud = Some(true)).environment()["MTL_HUD_ENABLED"], "1");
-        assert!(!settings(|s| s.metal_hud = Some(false)).environment().contains_key("MTL_HUD_ENABLED"));
-        assert!(!GameSettings::default().environment().contains_key("MTL_HUD_ENABLED"));
-        assert_eq!(settings(|s| s.dlss = Some(true)).environment()["MACNEUTRON_DLSS"], "1");
-        assert!(!settings(|s| s.dlss = Some(false)).environment().contains_key("MACNEUTRON_DLSS"));
-        assert_eq!(settings(|s| s.frame_gen = Some(true)).environment()["MACNEUTRON_FRAMEGEN"], "1");
-        assert!(!settings(|s| s.frame_gen = Some(false)).environment().contains_key("MACNEUTRON_FRAMEGEN"));
+        assert_eq!(
+            settings(|s| s.metal_hud = Some(true)).environment()["MTL_HUD_ENABLED"],
+            "1"
+        );
+        assert!(!settings(|s| s.metal_hud = Some(false))
+            .environment()
+            .contains_key("MTL_HUD_ENABLED"));
+        assert!(!GameSettings::default()
+            .environment()
+            .contains_key("MTL_HUD_ENABLED"));
+        assert_eq!(
+            settings(|s| s.dlss = Some(true)).environment()["MACNEUTRON_DLSS"],
+            "1"
+        );
+        assert!(!settings(|s| s.dlss = Some(false))
+            .environment()
+            .contains_key("MACNEUTRON_DLSS"));
+        assert_eq!(
+            settings(|s| s.frame_gen = Some(true)).environment()["MACNEUTRON_FRAMEGEN"],
+            "1"
+        );
+        assert!(!settings(|s| s.frame_gen = Some(false))
+            .environment()
+            .contains_key("MACNEUTRON_FRAMEGEN"));
     }
 
     #[test]
-    fn disable_hidraw_and_retina() {
-        let defaults = GameSettings::default();
-        assert!(defaults.is_empty());
-        assert!(!defaults.environment().contains_key("MACNEUTRON_DISABLE_HIDRAW"));
-        assert!(!defaults.environment().contains_key("MACNEUTRON_RETINA"));
+    fn boolean_opt_in_flags_round_trip_and_emit_vars() {
+        type Setter = fn(&mut GameSettings, bool);
+        let cases: [(&str, &str, Setter); 3] = [
+            ("disableHidraw", "MACNEUTRON_DISABLE_HIDRAW", |s, v| {
+                s.disable_hidraw = Some(v)
+            }),
+            ("retina", "MACNEUTRON_RETINA", |s, v| s.retina = Some(v)),
+            ("native16Bit", "DXMT_D3D12_NATIVE_16BIT", |s, v| {
+                s.native_16bit = Some(v)
+            }),
+        ];
+        for (json_key, env_key, set) in cases {
+            let defaults = GameSettings::default();
+            assert!(defaults.is_empty());
+            assert!(!defaults.environment().contains_key(env_key), "{env_key}");
+            let default_json = serde_json::to_string(&defaults).unwrap();
+            assert!(!default_json.contains(json_key), "{default_json}");
 
-        let s = settings(|s| {
-            s.disable_hidraw = Some(true);
-            s.retina = Some(true);
-        });
-        assert!(!s.is_empty());
-        let env = s.environment();
-        assert_eq!(env["MACNEUTRON_DISABLE_HIDRAW"], "1");
-        assert_eq!(env["MACNEUTRON_RETINA"], "1");
+            let on = settings(|s| set(s, true));
+            assert!(!on.is_empty(), "{json_key}");
+            assert_eq!(
+                on.environment().get(env_key).map(String::as_str),
+                Some("1"),
+                "{env_key}"
+            );
+            let json = serde_json::to_string(&on).unwrap();
+            assert!(json.contains(&format!(r#""{json_key}":true"#)), "{json}");
+            let round_trip: GameSettings = serde_json::from_str(&json).unwrap();
+            assert_eq!(round_trip, on);
 
-        let json = serde_json::to_string(&s).unwrap();
-        assert!(json.contains(r#""disableHidraw":true"#), "{json}");
-        assert!(json.contains(r#""retina":true"#), "{json}");
-        let round_trip: GameSettings = serde_json::from_str(&json).unwrap();
-        assert_eq!(round_trip, s);
-
-        let default_json = serde_json::to_string(&defaults).unwrap();
-        assert!(!default_json.contains("disableHidraw"), "{default_json}");
-        assert!(!default_json.contains("retina"), "{default_json}");
-
-        let off = settings(|s| {
-            s.disable_hidraw = Some(false);
-            s.retina = Some(false);
-        });
-        assert!(!off.is_empty());
-        assert!(!off.environment().contains_key("MACNEUTRON_DISABLE_HIDRAW"));
-        assert!(!off.environment().contains_key("MACNEUTRON_RETINA"));
+            let off = settings(|s| set(s, false));
+            assert!(!off.is_empty(), "{json_key}");
+            assert!(!off.environment().contains_key(env_key), "{env_key}");
+        }
     }
 
     #[test]
@@ -305,8 +346,14 @@ mod tests {
                 .cloned()
         };
         assert_eq!(preset(None), None);
-        assert_eq!(preset(Some("ultra-quality")).as_deref(), Some("ultra-quality"));
-        assert_eq!(preset(Some("ultra-performance")).as_deref(), Some("ultra-performance"));
+        assert_eq!(
+            preset(Some("ultra-quality")).as_deref(),
+            Some("ultra-quality")
+        );
+        assert_eq!(
+            preset(Some("ultra-performance")).as_deref(),
+            Some("ultra-performance")
+        );
         assert_eq!(preset(Some("off")), None);
         assert_eq!(preset(Some("dlss")), None);
     }
@@ -346,7 +393,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let store = GameSettingsStore::new(dir.clone());
         assert_eq!(store.load("7").unwrap(), GameSettings::default());
-        let s = GameSettings { graphics: Some("wined3d".into()), run_as: Some(RunAs::Windows), ..Default::default() };
+        let s = GameSettings {
+            graphics: Some("wined3d".into()),
+            run_as: Some(RunAs::Windows),
+            ..Default::default()
+        };
         store.save(&s, "7").unwrap();
         assert_eq!(store.load("7").unwrap(), s);
         assert_eq!(store.run_as_overrides().get(&7), Some(&RunAs::Windows));
@@ -360,9 +411,15 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let store = GameSettingsStore::new(dir.clone());
         std::fs::write(dir.join("9.json"), r#"{"avx":false,"graphics":"d3dmetal"}"#).unwrap();
-        assert_eq!(store.load("9").unwrap().graphics.as_deref(), Some("d3dmetal"));
+        assert_eq!(
+            store.load("9").unwrap().graphics.as_deref(),
+            Some("d3dmetal")
+        );
         std::fs::write(dir.join("10.json"), r#"{"metalFX":false,"postAA":"cmaa2"}"#).unwrap();
-        assert_eq!(store.load("10").unwrap().environment()["DXMT_MAX_ANISOTROPY"], "16");
+        assert_eq!(
+            store.load("10").unwrap().environment()["DXMT_MAX_ANISOTROPY"],
+            "16"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

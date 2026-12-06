@@ -17,6 +17,10 @@ struct mn_executor_hooks {
     void (*progress)(uint32_t ctx_id, void *ring_state); /* on a consumer, every 64 records and before it parks */
     void (*context_end)(uint32_t ctx_id);                 /* after the context's rings have stopped */
     void (*ring_end)(uint32_t ctx_id, void *ring_state);  /* a ring stopped: its state goes next */
+    void *(*pool_push)(void);                             /* optional: batch autorelease pool push/pop */
+    void (*pool_pop)(void *pool);
+    int (*is_queue_op)(uint32_t op);                      /* optional: 1 if an MN_REC_SUBMIT op is a queue op */
+    int (*needs_drain_others)(uint32_t op);               /* optional: 1 if an MN_REC_SUBMIT op needs submit_lock + drain_others */
 };
 
 /* Registers with libkrun's dxmt context; call before the VM starts. hooks may be NULL. */

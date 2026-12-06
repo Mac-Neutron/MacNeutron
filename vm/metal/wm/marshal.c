@@ -31,8 +31,6 @@ static int is_ptr(uint8_t kind) {
            kind == WMF_WSTR_IN;
 }
 
-static int is_string(uint8_t kind) { return kind == WMF_STR_IN || kind == WMF_WSTR_IN; }
-
 /* A guest wide string's bytes, its terminating unit included. */
 static uint64_t wstr_len(const uint8_t *p) {
     uint64_t n = 0;
@@ -81,9 +79,6 @@ static const struct mn_wm_nested *variant_of(const struct mn_wm_tables *t, const
         if (u->values[i] == d) return u->nested[i] ? &t->nested[u->nested[i] - 1] : NULL;
     return NULL;
 }
-
-/* The specials each side has code for so far (Tasks 6-8 add the rest). */
-static inline int ready(uint8_t sp) { return sp != MN_SP_RETAIN && sp != MN_SP_RELEASE; } /* every special has its code */
 
 /* ---- guest ---- */
 #ifndef MN_WM_HOST /* macneutron-vm has no guest table */
@@ -508,6 +503,11 @@ NTSTATUS_T mn_wm_copy_back(const struct mn_wm_out *out, const uint8_t *r, uint32
 /* ---- host ---- */
 #ifndef MN_WM_GUEST /* the guest's winemetal.so has no host table and no winemetal to call */
 
+static int is_string(uint8_t kind) { return kind == WMF_STR_IN || kind == WMF_WSTR_IN; }
+
+/* The specials each side has code for so far (Tasks 6-8 add the rest). */
+static inline int ready(uint8_t sp) { return sp != MN_SP_RETAIN && sp != MN_SP_RELEASE; } /* every special has its code */
+
 /* The marshaller's memory per ring (ring_state word 1): chunks, so that pointers into it stay valid for a call, and
  * the scratch blobs the call uses, held until the next call (a blob the guest frees meanwhile stays mapped). */
 struct chunk { struct chunk *next; size_t cap, used; _Alignas(16) uint8_t data[]; };
@@ -606,9 +606,10 @@ static NTSTATUS_T take_data(struct mn_wm_state *k, const struct mn_wm_field *f, 
     } else {
         return MN_STATUS_INVALID_PARAMETER;
     }
-    uint8_t *dst = scratch && !copy ? scratch : arena_alloc(k->arena, h.len ? h.len : 1);
+    const int inline_ro = !copy && kind == WMF_IN && src != NULL && h.len > 0 && ((uintptr_t)src & 7) == 0;
+    uint8_t *dst = scratch && !copy ? scratch : inline_ro ? (uint8_t *)src : arena_alloc(k->arena, h.len ? h.len : 1);
     if (!dst) return MN_STATUS_UNSUCCESSFUL;
-    if (dst != scratch) {
+    if (dst != scratch && !inline_ro) {
         if (src && kind != WMF_OUT) memcpy(dst, src, h.len);
         else memset(dst, 0, h.len);
     }
@@ -828,12 +829,27 @@ static int32_t wm_call(struct mn_wm_ctx *c, void *ring, unsigned slot, const voi
     return host_call(c, ring, slot, call, NULL, rec, len, reply, cap, reply_len);
 }
 
-/* Each call in a host autorelease pool of its own, drained on the thread that ran it (see invoke.m). */
+static _Thread_local int mn_wm_pool_depth;
+
+int mn_wm_in_batch_pool(void) { return mn_wm_pool_depth > 0; }
+
+void *mn_wm_batch_pool_push(void) {
+    mn_wm_pool_depth++;
+    return mn_wm_autorelease_push();
+}
+
+void mn_wm_batch_pool_pop(void *pool) {
+    mn_wm_autorelease_pop(pool);
+    mn_wm_pool_depth--;
+}
+
+/* Each call in a host autorelease pool of its own when not already inside a batched drain pool (see invoke.m). */
 int32_t mn_wm_host_call(struct mn_wm_ctx *c, void *ring, unsigned slot, const void *rec, uint32_t len, void *reply,
                         uint32_t cap, uint32_t *reply_len) {
-    void *pool = mn_wm_autorelease_push();
+    int need_pool = mn_wm_pool_depth == 0;
+    void *pool = need_pool ? mn_wm_autorelease_push() : NULL;
     int32_t r = wm_call(c, ring, slot, rec, len, reply, cap, reply_len);
-    mn_wm_autorelease_pop(pool);
+    if (need_pool) mn_wm_autorelease_pop(pool);
     return r;
 }
 
@@ -844,9 +860,10 @@ int32_t mn_wm_host_call_table(struct mn_wm_ctx *c, void *ring, const struct mn_w
     *reply_len = 0;
     if (call->mode == MN_WM_REFUSED || call->mode == MN_WM_LOCAL) return failed(c, sync, call->refuse_status);
     if (len < (uint32_t)PAD8(call->params_size)) return failed(c, sync, MN_STATUS_INVALID_PARAMETER);
-    void *pool = mn_wm_autorelease_push();
+    int need_pool = mn_wm_pool_depth == 0;
+    void *pool = need_pool ? mn_wm_autorelease_push() : NULL;
     int32_t r = host_call(c, ring, NO_SLOT, call, invoke, rec, len, reply, cap, reply_len);
-    mn_wm_autorelease_pop(pool);
+    if (need_pool) mn_wm_autorelease_pop(pool);
     return r;
 }
 
@@ -865,8 +882,23 @@ static int32_t host_call(struct mn_wm_ctx *c, void *ring, unsigned slot, const s
         if (!sync) bind_nil(c, ring, call, rec);
         return failed(c, sync, MN_STATUS_UNSUCCESSFUL);
     }
-    *k = (struct mn_wm_state){.c = c, .ring = ring, .slot = slot, .call = call, .sync = sync, .rec = rec, .len = len,
-                              .pos = psz, .p = p, .arena = a};
+    k->c = c;
+    k->ring = ring;
+    k->slot = slot;
+    k->call = call;
+    k->sync = sync;
+    k->rec = rec;
+    k->len = len;
+    k->pos = psz;
+    k->p = p;
+    k->status = 0;
+    k->nholds = 0;
+    k->prefix_hold = NULL;
+    k->data = NULL;
+    k->data_len = 0;
+    k->nregions = 0;
+    k->out_bytes = 0;
+    k->arena = a;
     memcpy(p, rec, call->params_size);
     mn_handle outs[MN_WM_MAX_OUTS];
     unsigned nouts = 0;

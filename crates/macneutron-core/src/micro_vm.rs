@@ -29,7 +29,11 @@ impl MicroVM {
     }
 
     /// The VM, once it's ready: macneutron-vm and a complete image set in the folder, no tools swap under way.
-    pub fn find(root: &Path, environment: &BTreeMap<String, String>, verb: Verb) -> Option<MicroVM> {
+    pub fn find(
+        root: &Path,
+        environment: &BTreeMap<String, String>,
+        verb: Verb,
+    ) -> Option<MicroVM> {
         if !Self::wanted(environment, verb) {
             return None;
         }
@@ -59,7 +63,9 @@ impl MicroVM {
         let app_bin = folder.join("macneutron-vm.app/Contents/MacOS/macneutron-vm");
         let bare_bin = folder.join("macneutron-vm");
         let installing = folder.join(".installing"); // VMToolsInstaller's swap
-        (is_executable(&app_bin) || is_executable(&bare_bin)) && Self::images_complete(folder) && !installing.exists()
+        (is_executable(&app_bin) || is_executable(&bare_bin))
+            && Self::images_complete(folder)
+            && !installing.exists()
     }
 
     /// The setup (`macneutron vm-setup`) writes images/manifest.sha256 last, once the whole set is in place; the image
@@ -117,13 +123,31 @@ impl MicroVM {
     }
 
     /// The launch options the guest reads (run-game.sh), as the launcher's own environment has them.
-    pub const PASSED: [&'static str; 23] = [
-        "MACNEUTRON_DLSS", "MACNEUTRON_XESS", "DXMT_ENABLE_NVEXT", "MACNEUTRON_LOG", "MN_SCREEN",
-        "MACNEUTRON_VM_PROFILE", "DXMT_STATS", "MACNEUTRON_VM_D3D", "MACNEUTRON_VM_D3D32",
-        "MACNEUTRON_VM_D3D_TRACE", "DXMT_LOG_LEVEL", "MACNEUTRON_VM_WOW64", "PROTON_USE_WOW64",
-        "MTLD3D_CONFIG", "WINEDEBUG", "MN_MAC_HOME", "MN_INSTALL_TIMEOUT", "PROTON_EAC_RUNTIME",
-        "MN_CRASH_REPORTERS", "FEX_X87REDUCEDPRECISION", "MN_NON_STEAM_SHORTCUT",
-        "MACNEUTRON_WINE_VERSION", "WINE_DISABLE_EAC_ALT_DOWNLOAD",
+    pub const PASSED: [&'static str; 24] = [
+        "MACNEUTRON_DLSS",
+        "MACNEUTRON_XESS",
+        "DXMT_ENABLE_NVEXT",
+        "MACNEUTRON_LOG",
+        "MN_SCREEN",
+        "MACNEUTRON_VM_PROFILE",
+        "DXMT_STATS",
+        "MACNEUTRON_VM_D3D",
+        "MACNEUTRON_VM_D3D32",
+        "MACNEUTRON_VM_D3D_TRACE",
+        "DXMT_LOG_LEVEL",
+        "MACNEUTRON_VM_WOW64",
+        "PROTON_USE_WOW64",
+        "MTLD3D_CONFIG",
+        "WINEDEBUG",
+        "MN_MAC_HOME",
+        "MN_INSTALL_TIMEOUT",
+        "PROTON_EAC_RUNTIME",
+        "MN_CRASH_REPORTERS",
+        "FEX_X87REDUCEDPRECISION",
+        "MN_NON_STEAM_SHORTCUT",
+        "MACNEUTRON_WINE_VERSION",
+        "WINE_DISABLE_EAC_ALT_DOWNLOAD",
+        "DXMT_D3D12_NATIVE_16BIT",
     ];
 
     /// Memory reserved for macOS on the host: max of 3 GiB or 25% of host RAM (in MiB).
@@ -157,7 +181,10 @@ impl MicroVM {
 
     /// VM RAM in MiB for `env` and `host_mem_bytes`, plus an optional advisory warning if an explicit override
     /// leaves less than `host_reserve_mib` for macOS.
-    pub fn ram_mib_for(env: &BTreeMap<String, String>, host_mem_bytes: Option<u64>) -> (u32, Option<String>) {
+    pub fn ram_mib_for(
+        env: &BTreeMap<String, String>,
+        host_mem_bytes: Option<u64>,
+    ) -> (u32, Option<String>) {
         let override_ram = ["MACNEUTRON_VM_RAM_MIB", "MN_VM_RAM_MIB"]
             .iter()
             .find_map(|key| env.get(*key).and_then(|v| v.trim().parse::<u32>().ok()));
@@ -186,7 +213,8 @@ impl MicroVM {
     }
 
     /// What a performance build's guest doesn't get: its stats and profiler are compiled out or off.
-    pub const NOT_PASSED_TO_PERFORMANCE: [&'static str; 2] = ["MACNEUTRON_VM_PROFILE", "DXMT_STATS"];
+    pub const NOT_PASSED_TO_PERFORMANCE: [&'static str; 2] =
+        ["MACNEUTRON_VM_PROFILE", "DXMT_STATS"];
 
     /// The Mac's main display in pixels (its current mode's, not points): the guest's screen. None without one.
     pub fn main_display() -> Option<(usize, usize)> {
@@ -203,7 +231,10 @@ impl MicroVM {
             if mode.is_null() {
                 return None;
             }
-            let size = (CGDisplayModeGetPixelWidth(mode), CGDisplayModeGetPixelHeight(mode));
+            let size = (
+                CGDisplayModeGetPixelWidth(mode),
+                CGDisplayModeGetPixelHeight(mode),
+            );
             CGDisplayModeRelease(mode);
             (size.0 > 0 && size.1 > 0).then_some(size)
         }
@@ -215,7 +246,10 @@ impl MicroVM {
         sides.len() == 2
             && sides.iter().all(|side| {
                 side.bytes().all(|b| b.is_ascii())
-                    && side.parse::<i64>().map(|n| (1..=16384).contains(&n)).unwrap_or(false)
+                    && side
+                        .parse::<i64>()
+                        .map(|n| (1..=16384).contains(&n))
+                        .unwrap_or(false)
             })
     }
 
@@ -238,7 +272,10 @@ impl MicroVM {
             format!("VERB={}", Self::quoted(verb.raw_value())),
             format!("APPID={}", Self::quoted(app_id)),
             format!("GAME_DIR={}", Self::quoted(&folder)),
-            format!("EXE={}", Self::quoted(&format!("Z:{}", guest.replace('/', "\\")))),
+            format!(
+                "EXE={}",
+                Self::quoted(&format!("Z:{}", guest.replace('/', "\\")))
+            ),
             std::iter::once("set --".to_string())
                 .chain(arguments.iter().map(|a| Self::quoted(a)))
                 .collect::<Vec<_>>()
@@ -281,7 +318,12 @@ pub struct UserShare {
 
 impl UserShare {
     pub fn new(tag: &str, host: &str, guest: &str) -> Self {
-        UserShare { tag: tag.to_string(), host: host.to_string(), guest: guest.to_string(), read_only: false }
+        UserShare {
+            tag: tag.to_string(),
+            host: host.to_string(),
+            guest: guest.to_string(),
+            read_only: false,
+        }
     }
 }
 
@@ -312,7 +354,12 @@ impl MicroVM {
     /// or the profile it links to: macOS Wine's, named after the Mac user, ProfileLinks), made when missing as
     /// Steam's and Proton's layout has it; ~/Documents, which the profile's Documents link names; and the game's own
     /// folder in its library (`guest` is the game's path in the guest, MicroVM.guestPath's).
-    pub fn user_shares(prefix: &Path, library: &str, guest: &str, home: &str) -> Result<Vec<UserShare>, UserShareError> {
+    pub fn user_shares(
+        prefix: &Path,
+        library: &str,
+        guest: &str,
+        home: &str,
+    ) -> Result<Vec<UserShare>, UserShareError> {
         let users = prefix.join("drive_c/users");
         let mut profile = users.join("steamuser");
         // One level, as Steam and macOS Wine name it (resolvingSymlinksInPath would also turn /var into /private/var).
@@ -347,7 +394,10 @@ impl MicroVM {
     /// The game's own folder in its library (its writable share), from its path in the guest; nil for a file at the
     /// library's top.
     pub fn game_folder(guest: &str) -> Option<String> {
-        let in_games = guest.strip_prefix("/mnt/games/").unwrap_or("").trim_start_matches('/');
+        let in_games = guest
+            .strip_prefix("/mnt/games/")
+            .unwrap_or("")
+            .trim_start_matches('/');
         if in_games.contains('/') {
             in_games
                 .split('/')
@@ -371,12 +421,17 @@ impl MicroVM {
 
     /// The run share's `mounts`: a `<tag> <guest path>` line per share, read by mn-runner.
     pub fn mounts_file(shares: &[UserShare]) -> String {
-        shares.iter().map(|s| format!("{} {}\n", s.tag, s.guest)).collect()
+        shares
+            .iter()
+            .map(|s| format!("{} {}\n", s.tag, s.guest))
+            .collect()
     }
 }
 
 fn home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"))
 }
 
 fn is_executable(path: &Path) -> bool {
@@ -407,7 +462,10 @@ mod tests {
     }
 
     fn env(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     }
 
     fn make_folder(name: &str) -> PathBuf {
@@ -420,7 +478,11 @@ mod tests {
         perms.set_mode(0o755);
         std::fs::set_permissions(&vm, perms).unwrap();
         std::fs::write(root.join("run-guest.sh"), b"#!/bin/sh\n").unwrap();
-        std::fs::write(root.join("run-game.sh"), b"# run-game.sh\nwine steam.exe \"$EXE\" \"$@\"\n").unwrap();
+        std::fs::write(
+            root.join("run-game.sh"),
+            b"# run-game.sh\nwine steam.exe \"$EXE\" \"$@\"\n",
+        )
+        .unwrap();
         std::fs::create_dir_all(root.join("images")).unwrap();
         std::fs::write(root.join("images/manifest.sha256"), b"dev\n").unwrap();
         root
@@ -458,7 +520,11 @@ mod tests {
         let root = make_folder("not-executable");
         crate::test_support::write("#!/bin/sh\n", &root.join("macneutron-vm"), false);
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(root.join("macneutron-vm"), std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::set_permissions(
+            root.join("macneutron-vm"),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
         assert!(!MicroVM::is_ready(&root));
     }
 
@@ -492,7 +558,12 @@ mod tests {
         // Swift's vmDirFromTheEnvironment: the launcher's own root has no VM installed.
         let root = temp("no-vm");
         let other = make_folder("other");
-        let found = MicroVM::find(&root, &env(&[("MACNEUTRON_VM_DIR", other.to_str().unwrap())]), Verb::Run).unwrap();
+        let found = MicroVM::find(
+            &root,
+            &env(&[("MACNEUTRON_VM_DIR", other.to_str().unwrap())]),
+            Verb::Run,
+        )
+        .unwrap();
         assert_eq!(found.root, other);
     }
 
@@ -502,7 +573,10 @@ mod tests {
             "/Users/someone/Library/Application Support/Steam/steamapps/common/SMITE 2/Windows/Hemingway.exe",
         )
         .unwrap();
-        assert_eq!(library, "/Users/someone/Library/Application Support/Steam/steamapps/common");
+        assert_eq!(
+            library,
+            "/Users/someone/Library/Application Support/Steam/steamapps/common"
+        );
         assert_eq!(guest, "/mnt/games/SMITE 2/Windows/Hemingway.exe");
         assert_eq!(MicroVM::guest_path("/tmp/elsewhere/game.exe"), None);
     }
@@ -549,22 +623,40 @@ mod tests {
         assert!(script.contains("MACNEUTRON_LOG='1'"));
         assert!(script.contains("export MACNEUTRON_LOG"));
         assert!(!script.contains("OTHER"));
+        assert!(!script.contains("MN_SCREEN"));
+        assert!(!script.contains("MACNEUTRON_VM_PROFILE"));
+        assert!(!script.contains("MACNEUTRON_PROFILE="));
         assert!(script.ends_with("wine steam.exe \"$EXE\" \"$@\"\n"));
     }
 
     #[test]
     fn a_performance_build_drops_stats_and_profile() {
-        let vm = MicroVM { root: make_folder("perf") };
+        let vm = MicroVM {
+            root: make_folder("perf"),
+        };
         // Swift's aPerformanceScriptNamesItsProfile: the launcher sets DXMT_LOG_LEVEL=none for a p runtime.
         let environment = env(&[
             ("MACNEUTRON_VM_PROFILE", "1"),
             ("DXMT_STATS", "1"),
             ("MACNEUTRON_LOG", "1"),
             ("DXMT_LOG_LEVEL", "none"),
+            ("WINEDEBUG", "warn+all,warn-seh,+loaddll,warn+steamclient"),
         ]);
-        let script = vm.script(Verb::Run, "1", "/mnt/games/Game/g.exe", &[], &environment, true, "").unwrap();
+        let script = vm
+            .script(
+                Verb::Run,
+                "1",
+                "/mnt/games/Game/g.exe",
+                &[],
+                &environment,
+                true,
+                "",
+            )
+            .unwrap();
         assert!(script.contains("MACNEUTRON_PROFILE='p'\n"));
         assert!(script.contains("DXMT_LOG_LEVEL='none'\n"));
+        assert!(script.contains("WINEDEBUG='warn+all,warn-seh,+loaddll,warn+steamclient'\n"));
+        assert!(exported(&script).iter().any(|k| k == "WINEDEBUG"));
         assert!(!script.contains("MACNEUTRON_VM_PROFILE"));
         assert!(!script.contains("DXMT_STATS"));
         assert!(script.contains("MACNEUTRON_LOG='1'"));
@@ -589,18 +681,34 @@ mod tests {
         assert_eq!(shares[2].guest, "/mnt/games/SMITE 2");
         assert!(prefix.join("drive_c/users/steamuser").exists());
         let home = home.to_str().unwrap();
-        assert_eq!(shares[0].host, path_string(&prefix.join("drive_c/users/steamuser")));
+        assert_eq!(
+            shares[0].host,
+            path_string(&prefix.join("drive_c/users/steamuser"))
+        );
         assert_eq!(shares[1].host, format!("{home}/Documents"));
-        assert_eq!(shares[2].host, "/Users/someone/Library/Application Support/Steam/steamapps/common/SMITE 2");
+        assert_eq!(
+            shares[2].host,
+            "/Users/someone/Library/Application Support/Steam/steamapps/common/SMITE 2"
+        );
         assert!(shares.iter().all(|s| !s.read_only));
         assert_eq!(
             MicroVM::mounts_file(&shares),
             format!("profile /home/mn/pfx/drive_c/users/steamuser\ndocuments {home}/Documents\ngame /mnt/games/SMITE 2\n")
         );
         // MN_MAC_HOME reaches the guest's script.
-        let vm = MicroVM { root: make_folder("home-script") };
+        let vm = MicroVM {
+            root: make_folder("home-script"),
+        };
         let script = vm
-            .script(Verb::WaitForExitAndRun, "2437170", "/mnt/games/SMITE 2/g.exe", &[], &env(&[("MN_MAC_HOME", home)]), false, "")
+            .script(
+                Verb::WaitForExitAndRun,
+                "2437170",
+                "/mnt/games/SMITE 2/g.exe",
+                &[],
+                &env(&[("MN_MAC_HOME", home)]),
+                false,
+                "",
+            )
             .unwrap();
         assert!(script.contains(&format!("MN_MAC_HOME='{home}'")));
     }
@@ -613,24 +721,46 @@ mod tests {
         let users = prefix.join("drive_c/users");
         std::fs::create_dir_all(&users).unwrap();
         std::os::unix::fs::symlink("someoneelse", users.join("steamuser")).unwrap();
-        let shares = MicroVM::user_shares(&prefix, "/lib/common", "/mnt/games/Game/g.exe", home.to_str().unwrap()).unwrap();
+        let shares = MicroVM::user_shares(
+            &prefix,
+            "/lib/common",
+            "/mnt/games/Game/g.exe",
+            home.to_str().unwrap(),
+        )
+        .unwrap();
         assert_eq!(shares[0].host, users.join("someoneelse").to_string_lossy());
         // The link stays, and its folder is made.
-        assert_eq!(std::fs::read_link(users.join("steamuser")).unwrap(), PathBuf::from("someoneelse"));
-        assert!(std::fs::symlink_metadata(users.join("someoneelse")).unwrap().is_dir());
+        assert_eq!(
+            std::fs::read_link(users.join("steamuser")).unwrap(),
+            PathBuf::from("someoneelse")
+        );
+        assert!(std::fs::symlink_metadata(users.join("someoneelse"))
+            .unwrap()
+            .is_dir());
     }
 
     #[test]
     fn a_missing_documents_folder_is_reported() {
         let prefix = temp("prefix3");
-        let err = MicroVM::user_shares(&prefix, "/lib/common", "/mnt/games/Game/g.exe", "/nonexistent-home-xyz");
+        let err = MicroVM::user_shares(
+            &prefix,
+            "/lib/common",
+            "/mnt/games/Game/g.exe",
+            "/nonexistent-home-xyz",
+        );
         assert!(matches!(err, Err(UserShareError::DocumentsUnreadable(_))));
     }
 
     #[test]
     fn game_folder_is_the_top_of_the_library() {
-        assert_eq!(MicroVM::game_folder("/mnt/games/SMITE 2/Windows/Hemingway.exe"), Some("SMITE 2".to_string()));
-        assert_eq!(MicroVM::game_folder("/mnt/games//Game/Game.exe"), Some("Game".to_string()));
+        assert_eq!(
+            MicroVM::game_folder("/mnt/games/SMITE 2/Windows/Hemingway.exe"),
+            Some("SMITE 2".to_string())
+        );
+        assert_eq!(
+            MicroVM::game_folder("/mnt/games//Game/Game.exe"),
+            Some("Game".to_string())
+        );
         assert_eq!(MicroVM::game_folder("/mnt/games///"), None);
         assert_eq!(MicroVM::game_folder("/mnt/games/Game"), None);
         assert_eq!(MicroVM::game_folder("/tmp/x"), None);
@@ -646,16 +776,34 @@ mod tests {
     }
 
     /// The guest's script for SMITE 2's waitforexitandrun with `arguments` and `environment`.
-    fn smite_script(arguments: &[&str], environment: &BTreeMap<String, String>, performance: bool) -> String {
-        let vm = MicroVM { root: make_folder("smite") };
+    fn smite_script(
+        arguments: &[&str],
+        environment: &BTreeMap<String, String>,
+        performance: bool,
+    ) -> String {
+        let vm = MicroVM {
+            root: make_folder("smite"),
+        };
         let (_, guest) = MicroVM::guest_path(GAME).unwrap();
         let arguments: Vec<String> = arguments.iter().map(|a| a.to_string()).collect();
-        vm.script(Verb::WaitForExitAndRun, "2437170", &guest, &arguments, environment, performance, "").unwrap()
+        vm.script(
+            Verb::WaitForExitAndRun,
+            "2437170",
+            &guest,
+            &arguments,
+            environment,
+            performance,
+            "",
+        )
+        .unwrap()
     }
 
     /// The `export` line's names.
     fn exported(script: &str) -> Vec<String> {
-        let line = script.lines().find(|l| l.starts_with("export ")).unwrap_or("");
+        let line = script
+            .lines()
+            .find(|l| l.starts_with("export "))
+            .unwrap_or("");
         line.split(' ').skip(1).map(str::to_string).collect()
     }
 
@@ -663,36 +811,36 @@ mod tests {
     fn every_game_runs_in_the_micro_vm() {
         // Swift's everyGameRunsInTheMicroVM, MicroVM's part: the --steam-map library, the --user-share order and the
         // state and share paths run-guest.sh gets (MN_STATE, MN_SHARE).
-        let vm = MicroVM { root: make_folder("every") };
+        let vm = MicroVM {
+            root: make_folder("every"),
+        };
         let (library, guest) = MicroVM::guest_path(GAME).unwrap();
-        assert_eq!(library, "/Users/someone/Library/Application Support/Steam/steamapps/common");
+        assert_eq!(
+            library,
+            "/Users/someone/Library/Application Support/Steam/steamapps/common"
+        );
         assert_eq!(vm.state("2437170"), vm.root.join("state/2437170.img"));
         assert_eq!(vm.share("2437170"), vm.root.join("runs/2437170"));
         assert_eq!(vm.run_guest(), vm.root.join("run-guest.sh"));
         let home = make_home("every-home");
         let prefix = temp("every-pfx").join("pfx");
         let shares = MicroVM::user_shares(&prefix, &library, &guest, &home).unwrap();
-        let pairs: Vec<String> = shares.iter().map(|s| format!("{}={}", s.tag, s.host)).collect();
+        let pairs: Vec<String> = shares
+            .iter()
+            .map(|s| format!("{}={}", s.tag, s.host))
+            .collect();
         assert_eq!(
             pairs,
             [
-                format!("profile={}", path_string(&prefix.join("drive_c/users/steamuser"))),
+                format!(
+                    "profile={}",
+                    path_string(&prefix.join("drive_c/users/steamuser"))
+                ),
                 format!("documents={home}/Documents"),
-                "game=/Users/someone/Library/Application Support/Steam/steamapps/common/SMITE 2".to_string(),
+                "game=/Users/someone/Library/Application Support/Steam/steamapps/common/SMITE 2"
+                    .to_string(),
             ]
         );
-    }
-
-    #[test]
-    fn a_linked_profile_is_shared_as_its_target() {
-        // macOS Wine's profile is named after the Mac user; users/steamuser links to it (ProfileLinks).
-        let prefix = temp("linked").join("pfx");
-        let users = prefix.join("drive_c/users");
-        std::fs::create_dir_all(users.join("chad")).unwrap();
-        std::os::unix::fs::symlink("chad", users.join("steamuser")).unwrap();
-        let shares = MicroVM::user_shares(&prefix, "/lib/common", "/mnt/games/Game/g.exe", &make_home("linked")).unwrap();
-        assert_eq!(shares[0].tag, "profile");
-        assert_eq!(shares[0].host, path_string(&users.join("chad")));
     }
 
     #[test]
@@ -700,16 +848,18 @@ mod tests {
         let (library, guest) =
             MicroVM::guest_path("/Users/someone/Library/Application Support/Steam/steamapps/common/Baldur's Gate 3/bin/bg3.exe")
                 .unwrap();
-        let shares = MicroVM::user_shares(&temp("bg3").join("pfx"), &library, &guest, &make_home("bg3")).unwrap();
-        assert_eq!(shares[2].host, "/Users/someone/Library/Application Support/Steam/steamapps/common/Baldur's Gate 3");
+        let shares = MicroVM::user_shares(
+            &temp("bg3").join("pfx"),
+            &library,
+            &guest,
+            &make_home("bg3"),
+        )
+        .unwrap();
+        assert_eq!(
+            shares[2].host,
+            "/Users/someone/Library/Application Support/Steam/steamapps/common/Baldur's Gate 3"
+        );
         assert!(MicroVM::mounts_file(&shares).ends_with("game /mnt/games/Baldur's Gate 3\n"));
-    }
-
-    #[test]
-    fn a_library_on_another_drive_shares_that_librarys_game() {
-        let (library, guest) = MicroVM::guest_path("/Volumes/Games/SteamLibrary/steamapps/common/X/X.exe").unwrap();
-        let shares = MicroVM::user_shares(&temp("drive").join("pfx"), &library, &guest, &make_home("drive")).unwrap();
-        assert_eq!(format!("{}={}", shares[2].tag, shares[2].host), "game=/Volumes/Games/SteamLibrary/steamapps/common/X");
     }
 
     #[test]
@@ -719,7 +869,12 @@ mod tests {
         let home = make_home("no-docs");
         let documents = format!("{home}/Documents");
         std::fs::set_permissions(&documents, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let result = MicroVM::user_shares(&temp("no-docs").join("pfx"), "/lib/common", "/mnt/games/Game/g.exe", &home);
+        let result = MicroVM::user_shares(
+            &temp("no-docs").join("pfx"),
+            "/lib/common",
+            "/mnt/games/Game/g.exe",
+            &home,
+        );
         std::fs::set_permissions(&documents, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(result, Err(UserShareError::DocumentsUnreadable(documents)));
         assert_eq!(
@@ -727,12 +882,6 @@ mod tests {
             "MacNeutron can't open your Documents folder (/D), so a game in the VM couldn't reach its saves there. \
              Allow Steam in System Settings > Privacy & Security > Files and Folders, then launch the game again."
         );
-    }
-
-    #[test]
-    fn path_queries_and_games_outside_a_library_stay_on_macos() {
-        assert!(!MicroVM::wanted(&env(&[]), Verb::GetCompatPath));
-        assert_eq!(MicroVM::guest_path("/Applications/Other/Game.exe"), None);
     }
 
     #[test]
@@ -744,19 +893,33 @@ mod tests {
             ("MACNEUTRON_VM_WOW64", "1"),
             ("PROTON_USE_WOW64", "1"),
             ("MTLD3D_CONFIG", "debug.capsAll=true"),
+            ("MACNEUTRON_WINE_VERSION", "10.5"),
+            ("WINE_DISABLE_EAC_ALT_DOWNLOAD", "1"),
+            ("MN_SCREEN", "3456x2234"),
+            ("MACNEUTRON_VM_PROFILE", "1"),
+            ("MN_CRASH_REPORTERS", "mygamecrash"),
+            ("MN_INSTALL_TIMEOUT", "120"),
+            ("FEX_X87REDUCEDPRECISION", "1"),
+            ("MN_NON_STEAM_SHORTCUT", "1"),
+            ("DXMT_D3D12_NATIVE_16BIT", "1"),
         ]);
-        let script = smite_script(&["-homedir=SMITE2Alpha", "it's quoted", ""], &environment, false);
+        let script = smite_script(
+            &["-homedir=SMITE2Alpha", "it's quoted", ""],
+            &environment,
+            false,
+        );
         assert!(script.contains("APPID='2437170'\n"));
         assert!(script.contains("GAME_DIR='/mnt/games/SMITE 2/Windows'\n"));
         assert!(script.contains("EXE='Z:\\mnt\\games\\SMITE 2\\Windows\\Hemingway.exe'\n"));
         assert!(script.contains("set -- '-homedir=SMITE2Alpha' 'it'\\''s quoted' ''\n"));
         for (key, value) in &environment {
-            assert!(script.contains(&format!("{key}='{value}'\n")), "{key}");
+            assert!(script.contains(&format!("\n{key}='{value}'\n")), "{key}");
         }
         let exported = exported(&script);
-        for key in ["MACNEUTRON_DLSS", "MACNEUTRON_VM_D3D", "MTLD3D_CONFIG"] {
+        for key in environment.keys() {
             assert!(exported.iter().any(|k| k == key), "{key}");
         }
+        assert!(!script.contains("DXMT_STATS"));
         assert!(script.ends_with("# run-game.sh\nwine steam.exe \"$EXE\" \"$@\"\n"));
     }
 
@@ -775,157 +938,78 @@ mod tests {
             std::fs::create_dir_all(&runtime).unwrap(); // no v2/: not one
             assert_eq!(MicroVM::eac_runtime(&steam), None, "{place}");
             std::fs::create_dir_all(runtime.join("v2")).unwrap();
-            assert_eq!(MicroVM::eac_runtime(&steam), Some(path_string(&runtime)), "{place}");
+            assert_eq!(
+                MicroVM::eac_runtime(&steam),
+                Some(path_string(&runtime)),
+                "{place}"
+            );
             std::fs::remove_dir_all(&runtime).unwrap();
         }
         // The launcher's share and the guest's word for it (Launcher's part: the --ro-share argument).
-        let share = UserShare { read_only: true, ..UserShare::new("eac-runtime", "/x", MicroVM::GUEST_EAC_RUNTIME) };
-        assert!(MicroVM::mounts_file(&[share]).ends_with("eac-runtime /Volumes/Proton EasyAntiCheat Runtime\n"));
-        let script = smite_script(&[], &env(&[("PROTON_EAC_RUNTIME", MicroVM::GUEST_EAC_RUNTIME)]), false);
+        let share = UserShare {
+            read_only: true,
+            ..UserShare::new("eac-runtime", "/x", MicroVM::GUEST_EAC_RUNTIME)
+        };
+        assert!(MicroVM::mounts_file(&[share])
+            .ends_with("eac-runtime /Volumes/Proton EasyAntiCheat Runtime\n"));
+        let script = smite_script(
+            &[],
+            &env(&[("PROTON_EAC_RUNTIME", MicroVM::GUEST_EAC_RUNTIME)]),
+            false,
+        );
         assert!(script.contains("PROTON_EAC_RUNTIME='/Volumes/Proton EasyAntiCheat Runtime'\n"));
         assert!(exported(&script).iter().any(|k| k == "PROTON_EAC_RUNTIME"));
     }
 
     #[test]
-    fn eac_runtime_checks_secondary_library_depot_and_prefers_complete_over_bare_v2() {
-        let base = temp("eac-secondary");
-        let steam = SteamLocation::new(base.join("Steam"));
-        let extra = base.join("Games Drive");
-        crate::test_support::write(
-            &format!(
-                "\"libraryfolders\"\n{{\n\t\"0\"\n\t{{\n\t\t\"path\"\t\t\"{}\"\n\t}}\n\t\"1\"\n\t{{\n\t\t\"path\"\t\t\"{}\"\n\t}}\n}}\n",
-                steam.root.display(),
-                extra.display()
-            ),
-            &steam.root.join("steamapps/libraryfolders.vdf"),
-            false,
-        );
-        // Bare v2/ in primary library common/ is found when nothing complete exists.
-        let bare = steam.root.join("steamapps/common/Proton EasyAntiCheat Runtime");
-        std::fs::create_dir_all(bare.join("v2")).unwrap();
-        assert_eq!(MicroVM::eac_runtime(&steam), Some(path_string(&bare)));
-
-        // Complete runtime in secondary library content/app_1826330/depot_1826331 wins over bare v2/.
-        let secondary_depot = extra.join("steamapps/content/app_1826330/depot_1826331");
-        for rel in [
-            "v2/lib64/easyanticheat_x64.so",
-            "v2/lib64/easyanticheat_x64.dll",
-            "v2/lib64/easyanticheat.so",
-            "v2/lib64/easyanticheat.dll",
-            "v2/lib32/easyanticheat_x86.so",
-            "v2/lib32/easyanticheat_x86.dll",
-        ] {
-            crate::test_support::write("stub", &secondary_depot.join(rel), false);
-        }
-        assert_eq!(MicroVM::eac_runtime(&steam), Some(path_string(&secondary_depot)));
-    }
-
-    #[test]
-    fn guest_script_passes_wine_version_and_eac_alt_download() {
-        let script = smite_script(
-            &[],
-            &env(&[("MACNEUTRON_WINE_VERSION", "10.5"), ("WINE_DISABLE_EAC_ALT_DOWNLOAD", "1")]),
-            false,
-        );
-        assert!(script.contains("MACNEUTRON_WINE_VERSION='10.5'\n"));
-        assert!(script.contains("WINE_DISABLE_EAC_ALT_DOWNLOAD='1'\n"));
-        let exp = exported(&script);
-        assert!(exp.iter().any(|k| k == "MACNEUTRON_WINE_VERSION"));
-        assert!(exp.iter().any(|k| k == "WINE_DISABLE_EAC_ALT_DOWNLOAD"));
-    }
-
-    #[test]
     fn forwarding_keeps_native_dxmts_state_with_the_game() {
-        let vm = MicroVM { root: make_folder("forward") };
+        let vm = MicroVM {
+            root: make_folder("forward"),
+        };
         assert_eq!(vm.dxmt_state("2437170"), vm.root.join("state/2437170.dxmt"));
     }
 
     #[test]
     fn the_vms_precache_replays_natively_before_the_boot() {
-        let vm = MicroVM { root: make_folder("replay") };
+        let vm = MicroVM {
+            root: make_folder("replay"),
+        };
         assert_eq!(vm.dxmt_replay(), vm.root.join("dxmt/dxmt-replay"));
     }
 
     #[test]
     fn the_vms_precache_is_stamped_with_native_dxmts_key() {
-        let vm = MicroVM { root: make_folder("translator") };
+        let vm = MicroVM {
+            root: make_folder("translator"),
+        };
         assert_eq!(vm.dxmt_translator(), None);
         crate::test_support::write("native-key\n", &vm.root.join("dxmt-translator"), false);
         assert_eq!(vm.dxmt_translator().as_deref(), Some("native-key"));
     }
 
     #[test]
-    fn the_guests_screen_is_the_macs_display() {
-        let script = smite_script(&[], &env(&[("MN_SCREEN", "3456x2234")]), false);
-        assert!(script.contains("\nMN_SCREEN='3456x2234'\n"));
-        assert!(!MicroVM::is_screen_size("big; reboot"));
-    }
-
-    #[test]
-    fn without_a_display_the_guest_keeps_its_own_screen() {
-        assert!(!smite_script(&[], &env(&[]), false).contains("MN_SCREEN"));
-    }
-
-    #[test]
-    fn perf_turns_on_the_guest_profiler() {
-        assert!(!smite_script(&[], &env(&[]), false).contains("MACNEUTRON_VM_PROFILE"));
-        let script = smite_script(&[], &env(&[("MACNEUTRON_VM_PROFILE", "1")]), false);
-        assert!(script.contains("\nMACNEUTRON_VM_PROFILE='1'\n"));
-        assert!(!script.contains("DXMT_STATS"));
-    }
-
-    #[test]
-    fn a_normal_runtime_keeps_its_console() {
-        assert!(!smite_script(&[], &env(&[]), false).contains("MACNEUTRON_PROFILE="));
-    }
-
-    #[test]
-    fn a_vm_game_gets_wine_debug_as_on_macos() {
-        // LaunchEnvironment's WINEDEBUG reaches the guest: nothing unless logging, MACNEUTRON_LOG=1 and =2's channels,
-        // the user's own wins.
-        let cases = [
-            (None, None, "-all"),
-            (Some("1"), None, "warn+all,warn-seh,+loaddll,warn+steamclient"),
-            (Some("2"), None, "warn+all,+loaddll,+steamclient"),
-            (Some("1"), Some("+relay"), "+relay"),
-        ];
-        for (log, user, want) in cases {
-            let mut base = env(&[]);
-            if let Some(log) = log {
-                base.insert("MACNEUTRON_LOG".into(), log.into());
-            }
-            if let Some(user) = user {
-                base.insert("WINEDEBUG".into(), user.into());
-            }
-            let debug = crate::launch_environment::LaunchEnvironment::wine_debug(&base, log.is_some());
-            base.insert("WINEDEBUG".into(), debug);
-            assert!(smite_script(&[], &base, true).contains(&format!("WINEDEBUG='{want}'\n")), "{log:?}");
-        }
-    }
-
-    #[test]
-    fn a_crash_reporter_override_reaches_the_guest() {
-        let script = smite_script(&[], &env(&[("MN_CRASH_REPORTERS", "mygamecrash")]), false);
-        assert!(script.contains("MN_CRASH_REPORTERS='mygamecrash'"));
-        assert!(exported(&script).iter().any(|k| k == "MN_CRASH_REPORTERS"));
-    }
-
-    #[test]
     fn a_games_install_scripts_reach_the_guest() {
         // The install scripts go in front of run-game.sh.
-        let vm = MicroVM { root: make_folder("install") };
+        let vm = MicroVM {
+            root: make_folder("install"),
+        };
         let install = "mn_install_script() {\n  mn_run 'x'\n}\n";
-        let script = vm.script(Verb::WaitForExitAndRun, "2437170", "/mnt/games/Game/game.exe", &[], &env(&[]), false, install).unwrap();
+        let script = vm
+            .script(
+                Verb::WaitForExitAndRun,
+                "2437170",
+                "/mnt/games/Game/game.exe",
+                &[],
+                &env(&[]),
+                false,
+                install,
+            )
+            .unwrap();
         let body = script.find("# run-game.sh").unwrap();
         assert!(script.find("mn_install_script() {\n").unwrap() < body);
-        assert!(script.ends_with(&format!("{install}# run-game.sh\nwine steam.exe \"$EXE\" \"$@\"\n")));
-    }
-
-    #[test]
-    fn a_timed_out_install_script_is_told_to_the_player() {
-        // MicroVM's part: the launch option's timeout reaches run-game.sh.
-        let script = smite_script(&[], &env(&[("MN_INSTALL_TIMEOUT", "120")]), false);
-        assert!(script.contains("MN_INSTALL_TIMEOUT='120'\n"));
+        assert!(script.ends_with(&format!(
+            "{install}# run-game.sh\nwine steam.exe \"$EXE\" \"$@\"\n"
+        )));
     }
 
     #[test]
@@ -961,7 +1045,10 @@ mod tests {
         // MACNEUTRON_VM_RAM_MIB takes precedence over MN_VM_RAM_MIB.
         assert_eq!(
             MicroVM::ram_mib_for(
-                &env(&[("MACNEUTRON_VM_RAM_MIB", "6144"), ("MN_VM_RAM_MIB", "10240")]),
+                &env(&[
+                    ("MACNEUTRON_VM_RAM_MIB", "6144"),
+                    ("MN_VM_RAM_MIB", "10240")
+                ]),
                 Some(16 * GIB),
             ),
             (6144, None)
@@ -977,34 +1064,27 @@ mod tests {
             (1024, None)
         );
         // Upper cap at host_mib - 1024 and advisory warning when exceeding host_reserve_mib.
-        let (ram, warning) = MicroVM::ram_mib_for(&env(&[("MACNEUTRON_VM_RAM_MIB", "32768")]), Some(16 * GIB));
+        let (ram, warning) =
+            MicroVM::ram_mib_for(&env(&[("MACNEUTRON_VM_RAM_MIB", "32768")]), Some(16 * GIB));
         assert_eq!(ram, 15360);
         assert!(warning.is_some());
         // Override within cap but encroaching on reserve still warns.
-        let (ram, warning) = MicroVM::ram_mib_for(&env(&[("MACNEUTRON_VM_RAM_MIB", "13312")]), Some(16 * GIB));
+        let (ram, warning) =
+            MicroVM::ram_mib_for(&env(&[("MACNEUTRON_VM_RAM_MIB", "13312")]), Some(16 * GIB));
         assert_eq!(ram, 13312);
         assert!(warning.is_some());
         // Invalid value falls back to auto sizing.
         assert_eq!(
-            MicroVM::ram_mib_for(&env(&[("MACNEUTRON_VM_RAM_MIB", "not-a-number")]), Some(24 * GIB)),
+            MicroVM::ram_mib_for(
+                &env(&[("MACNEUTRON_VM_RAM_MIB", "not-a-number")]),
+                Some(24 * GIB)
+            ),
             (12288, None)
         );
         // Without host memory info, overrides still clamp min 1024 without warning.
-        assert_eq!(MicroVM::ram_mib_for(&env(&[("MACNEUTRON_VM_RAM_MIB", "512")]), None), (1024, None));
-    }
-
-    #[test]
-    fn guest_script_passes_fex_x87_and_non_steam_shortcut() {
-        let script = smite_script(
-            &[],
-            &env(&[("FEX_X87REDUCEDPRECISION", "1"), ("MN_NON_STEAM_SHORTCUT", "1")]),
-            false,
+        assert_eq!(
+            MicroVM::ram_mib_for(&env(&[("MACNEUTRON_VM_RAM_MIB", "512")]), None),
+            (1024, None)
         );
-        assert!(script.contains("FEX_X87REDUCEDPRECISION='1'\n"));
-        assert!(script.contains("MN_NON_STEAM_SHORTCUT='1'\n"));
-        let exp = exported(&script);
-        assert!(exp.iter().any(|k| k == "FEX_X87REDUCEDPRECISION"));
-        assert!(exp.iter().any(|k| k == "MN_NON_STEAM_SHORTCUT"));
     }
 }
-

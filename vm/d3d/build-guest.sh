@@ -13,8 +13,10 @@ W=${BUILD_DIR:-$ROOT/build}/vm-work
 G=$W/d3d-gen
 O=$W/d3d-guest
 I=${BUILD_DIR:-$ROOT/build}/dxmt-native/install/include-native
-DXMT=${BUILD_DIR:-$ROOT/build}/wine-arm64-src/dxmt/src
-PATH="$(sh "$ROOT/dxmt/toolchain.sh"):$PATH"
+DXMT_ROOT=${BUILD_DIR:-$ROOT/build}/wine-arm64-src/dxmt
+DXMT=$DXMT_ROOT/src
+. "$ROOT/dxmt/pins"
+PATH="$(sh "$ROOT/dxmt/toolchain.sh"):$(sh "$ROOT/dxmt/mtld3d-tools.sh"):$PATH"
 for l in "$W/dxmt-guest-build/src/winemetal/winemetal.dll.a" "$W/dxmt-guest-build32/src/winemetal/winemetal.dll.a"; do
   [ -f "$l" ] || { echo "d3d-guest: no winemetal.dll import library $l: run vm/dxmt/build.sh" >&2; exit 1; }
 done
@@ -53,4 +55,18 @@ for a in "x86_64-windows x86_64-w64-mingw32 $W/dxmt-guest-build DllMain" "i386-w
       "$obj/mnd3d.dll.a" -Wl,--no-insert-timestamp
   done
 done
+# Zero-EROFS guest nvapi64.dll: plain x86-64 PE DLL (no winebuild --builtin) built from DXMT's nvapi crate in an
+# isolated cargo target dir so Wine's nvapi64=n,b loads it from system32 instead of wine.erofs.
+if [ -f "$DXMT/nvapi/Cargo.toml" ] && [ -f "$DXMT/nvapi/nvapi64.def" ]; then
+  sh "$DXMT_ROOT/tools/cargo-staticlib.sh" "$MTLD3D_RUST" x86_64-pc-windows-msvc nvapi \
+    "$O/nvapi-target" "$O/nvapi-x86_64-pc-windows-msvc.lib"
+  : > "$O/nvapi-empty.c"
+  x86_64-w64-mingw32-clang -shared -static -s -Wl,--file-alignment=4096 -Wl,--no-insert-timestamp \
+    -o "$O/x86_64-windows/nvapi64.dll" "$O/nvapi-empty.c" "$DXMT/nvapi/nvapi64.def" \
+    "$O/nvapi-x86_64-pc-windows-msvc.lib" "$W/dxmt-guest-build/src/winemetal/winemetal.dll.a" \
+    -ldxgi -luser32 -lntdll -lsynchronization
+  if [ -n "${MACNEUTRON_SIGN_IDENTITY:-}" ] && [ -x "$W/authenticode-sign" ]; then
+    "$W/authenticode-sign" "$MACNEUTRON_SIGN_IDENTITY" "$O/x86_64-windows/nvapi64.dll"
+  fi
+fi
 echo "d3d-guest: $O/x86_64-windows, $O/i386-windows"

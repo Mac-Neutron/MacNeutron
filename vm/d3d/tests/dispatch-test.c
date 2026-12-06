@@ -25,7 +25,7 @@
  *   wchar      (M2 Task 10) IDXGIAdapter1::GetDesc1 answers the guest's layout: its description UTF-16, its ids past
  *              it where the guest has them
  *   d3d11device   (M4 Task 5) D3D11CoreCreateDevice on a forwarded factory's adapter makes a device that answers
- *              ID3D11Device, and IDXGIDevice and ID3D10Device1 at other pointers
+ *              ID3D11Device, IDXGIDevice at another pointer, and ID3D10Device1 with D3D11_CREATE_DEVICE_D3D10_INTERNAL
  *   d3d11identity (M4 Task 5) op 4's companion (the device's IDXGIDevice1) comes with its whole interfaces block: it
  *              answers IDXGIDevice too, and ID3D11Device at another pointer, whose query names the device's first handle
  *   d3d11getters  (M4 Task 5) two views PSSetShaderResources set come back from PSGetShaderResources as their handles
@@ -153,6 +153,14 @@ int main(int argc, char **argv) {
     CHECK(mn_vm_dispatch(1, ring_state, MN_OP_WM + MN_WM_STATS, NULL, 0, &st, sizeof st, &n) == 0 &&
           n == sizeof st && st.live >= 2);
 
+    /* needs_drain_others */
+    CHECK(mn_vm_hooks.needs_drain_others != NULL);
+    CHECK(mn_vm_hooks.needs_drain_others(MN_OP_D3D + id_of("ID3D12CommandQueue::Signal")) == 0);
+    CHECK(mn_vm_hooks.needs_drain_others(MN_OP_D3D + id_of("ID3D12CommandQueue::Wait")) == 0);
+    CHECK(mn_vm_hooks.needs_drain_others(MN_OP_D3D + id_of("ID3D12CommandQueue::ExecuteCommandLists")) == 1);
+    CHECK(mn_vm_hooks.needs_drain_others(MN_OP_D3D + create) == 1);
+    CHECK(mn_vm_hooks.needs_drain_others(MN_OP_WM) == 1);
+
     /* invalid */
     CHECK(mn_vm_dispatch(1, ring_state, MN_OP_D3D + MN_D3D_CALLS + 5, rec, 16, reply, sizeof reply, &n) == MN_EINVAL);
     CHECK(mn_vm_dispatch(1, ring_state, MN_OP_D3D + value, rec, 8, reply, sizeof reply, &n) == MN_EINVAL);
@@ -246,6 +254,15 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 500 && !got; i++)
         if (!(got = mn_notify_next(q, &r))) usleep(1000);
     CHECK(got && r.type == MN_NOTIFY_EVENT && r.value == 0x1234);
+    CHECK(*s1 >= 12);
+    *s1 = 11; /* synchronous fast-path mirror-lag race: Metal is at 12, mirror is stale */
+    struct { uint64_t self, ret, value, event, aux[2]; } oc2 = {e1.fence, 0, 12, 0x1235, {0}};
+    CHECK(call(onc, &oc2) == 0 && (uint32_t)oc2.ret == 0);
+    got = 0;
+    for (int i = 0; i < 500 && !got; i++)
+        if (!(got = mn_notify_next(q, &r))) usleep(1000);
+    CHECK(got && r.type == MN_NOTIFY_EVENT && r.value == 0x1235);
+    CHECK(*s1 >= 12);
     uint64_t fences[2] = {e1.fence, e2.fence}, values[2] = {20, 20};
     struct mf { uint64_t self, ret, fences, values; uint32_t count, flags; uint64_t event, aux[2]; }
         any = {device, 0, (uintptr_t)fences, (uintptr_t)values, 2, 1, 0x55, {0}}; /* D3D12_MULTIPLE_FENCE_WAIT_FLAG_ANY */
@@ -256,6 +273,7 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 500 && !got; i++)
         if (!(got = mn_notify_next(q, &r))) usleep(1000);
     CHECK(got && r.value == 0x55);
+    CHECK(*s2 >= 20 && *s1 < 20);
     values[0] = values[1] = 30;
     struct mf all = any;
     all.flags = 0, all.event = 0x66;
@@ -269,6 +287,7 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 500 && !got; i++)
         if (!(got = mn_notify_next(q, &r))) usleep(1000);
     CHECK(got && r.value == 0x66);
+    CHECK(*s1 >= 30 && *s2 >= 30);
     /* two events never set, checked at the end: one on a fence released first (Metal keeps what would set it), one
      * that a wait on no fences leaves alone */
     struct fence_params e3 = fp;
@@ -424,11 +443,18 @@ int main(int argc, char **argv) {
     CHECK(mn_d3d_calls[enumad].params_size == sizeof ea1 && call(enumad, &ea1) == 0 && (uint32_t)ea1.ret == 0);
     uint32_t level11 = 0xb000; /* D3D_FEATURE_LEVEL_11_0 */
     struct { uint64_t self, ret, factory, adapter; uint32_t flags; uint64_t levels; uint32_t n; uint64_t device, ifaces[9]; }
-        cd = {0, 0, f11.factory, ea1.adapter, 0, (uintptr_t)&level11, 1, 0, {0}};
+        cd = {0, 0, f11.factory, ea1.adapter, 0, (uintptr_t)&level11, 1, 0, {0}},
+        cd10 = {0, 0, f11.factory, ea1.adapter, 0x80000000u /* D3D11_CREATE_DEVICE_D3D10_INTERNAL */,
+                (uintptr_t)&level11, 1, 0, {0}};
     CHECK(mn_d3d_calls[core11].params_size == sizeof cd && call(core11, &cd) == 0 && (uint32_t)cd.ret == 0 && cd.device);
     uint64_t d11 = cd.device;
     CHECK(answers(cd.ifaces, "ID3D11Device") && answers(cd.ifaces, "ID3D11Device5"));
-    CHECK(answers(cd.ifaces + MN_D3D_MASK_WORDS, "IDXGIDevice") && answers(cd.ifaces + MN_D3D_MASK_WORDS, "ID3D10Device1"));
+    CHECK(answers(cd.ifaces + MN_D3D_MASK_WORDS, "IDXGIDevice") && !answers(cd.ifaces, "ID3D10Device1"));
+    CHECK(call(core11, &cd10) == 0 && (uint32_t)cd10.ret == 0 && cd10.device);
+    CHECK(answers(cd10.ifaces + MN_D3D_MASK_WORDS, "ID3D10Device1"));
+    uint64_t d10h = cd10.device;
+    CHECK(mn_vm_dispatch(1, ring_state, MN_OP_D3D + MN_D3D_OP_RELEASE, &d10h, sizeof d10h, reply, sizeof reply, &n) == 0);
+    mn_wm_hooks.progress(1, ring_state);
 
     /* d3d11identity: op 4 at another pointer, its reply's block, and back */
     struct mn_d3d_query q11 = {d11, {0}, mn_gh_alloc(MN_OWN_PLUS1)};

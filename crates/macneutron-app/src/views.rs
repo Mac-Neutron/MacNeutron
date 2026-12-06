@@ -7,7 +7,8 @@ use std::collections::BTreeSet;
 use macneutron_core::eac::EAC_DEPOT_COMMAND;
 use macneutron_core::game_settings::UPSCALE_PRESETS;
 use macneutron_core::{
-    EacRuntimeStatus, GameSettings, GraphicsBackend, LaunchOptions, OrphanPrefix, RunAs, SteamPlayStatus,
+    EacRuntimeStatus, GameSettings, GraphicsBackend, LaunchOptions, OrphanPrefix, RunAs,
+    SteamPlayStatus,
 };
 use objc2_foundation::{NSByteCountFormatter, NSByteCountFormatterCountStyle, NSString};
 
@@ -101,7 +102,11 @@ pub enum Act {
 
 /// `ByteCountFormatter.string(fromByteCount:countStyle: .file)`.
 pub fn file_size(bytes: i64) -> String {
-    NSByteCountFormatter::stringFromByteCount_countStyle(bytes, NSByteCountFormatterCountStyle::File).to_string()
+    NSByteCountFormatter::stringFromByteCount_countStyle(
+        bytes,
+        NSByteCountFormatterCountStyle::File,
+    )
+    .to_string()
 }
 
 // MARK: The menu (MenuContent.swift)
@@ -119,7 +124,14 @@ pub fn menu(inputs: &Inputs) -> Vec<MenuEntry> {
     let state = &inputs.state;
     let mut entries = vec![
         Text(inputs.status.menu_title()),
-        Text(state.runtime.as_ref().map_or("Runtime not installed".into(), |runtime| format!("Runtime {}", runtime.label()))),
+        Text(
+            state
+                .runtime
+                .as_ref()
+                .map_or("Runtime not installed".into(), |runtime| {
+                    format!("Runtime {}", runtime.label())
+                }),
+        ),
     ];
     if let Some(busy) = &state.busy {
         entries.push(Text(busy.clone()));
@@ -129,8 +141,12 @@ pub fn menu(inputs: &Inputs) -> Vec<MenuEntry> {
         entries.push(Button("Dismiss error".into(), Act::DismissError));
     }
     match inputs.status {
-        SteamPlayStatus::Lost => entries.push(Button("Restore Steam Play mode".into(), Act::RestartSteam)),
-        SteamPlayStatus::RestartNeeded(_) => entries.push(Button("Restart Steam".into(), Act::RestartSteam)),
+        SteamPlayStatus::Lost => {
+            entries.push(Button("Restore Steam Play mode".into(), Act::RestartSteam))
+        }
+        SteamPlayStatus::RestartNeeded(_) => {
+            entries.push(Button("Restart Steam".into(), Act::RestartSteam))
+        }
         _ => {}
     }
     entries.push(Divider);
@@ -141,12 +157,18 @@ pub fn menu(inputs: &Inputs) -> Vec<MenuEntry> {
     entries.push(Button("Open Steam".into(), Act::OpenSteam));
     if !state.orphans.is_empty() {
         let bytes = state.orphans.iter().map(|orphan| orphan.bytes).sum();
-        entries.push(Button(format!("Free up space ({})", file_size(bytes)), Act::ShowCleanup));
+        entries.push(Button(
+            format!("Free up space ({})", file_size(bytes)),
+            Act::ShowCleanup,
+        ));
     }
     entries.push(Button("Show logs".into(), Act::ShowLogs));
     entries.push(Divider);
     if let Some(release) = &inputs.updates.available {
-        entries.push(Button(format!("Update to {}…", release.version), Act::ShowSettings));
+        entries.push(Button(
+            format!("Update to {}…", release.version),
+            Act::ShowSettings,
+        ));
     }
     entries.push(Button("Settings…".into(), Act::ShowSettings));
     entries.push(Button("Quit MacNeutron".into(), Act::Quit));
@@ -164,20 +186,43 @@ pub enum Tone {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Control {
-    Button { title: String, act: Act, enabled: bool, destructive: bool },
+    Button {
+        title: String,
+        act: Act,
+        enabled: bool,
+        destructive: bool,
+    },
     /// A toggle inside a row: a checkbox with its title.
-    Check { title: String, on: bool, act: Act, enabled: bool },
+    Check {
+        title: String,
+        on: bool,
+        act: Act,
+        enabled: bool,
+    },
     Text(String, Tone),
-    Link { title: String, url: String, enabled: bool },
+    Link {
+        title: String,
+        url: String,
+        enabled: bool,
+    },
 }
 
 /// One row of the grouped form.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
     /// A form `Toggle`: its title, and a switch at the trailing edge.
-    Switch { title: String, on: bool, act: Act, enabled: bool },
+    Switch {
+        title: String,
+        on: bool,
+        act: Act,
+        enabled: bool,
+    },
     /// `LabeledContent`: a label, and its controls at the trailing edge.
-    Labeled { label: String, tone: Option<Tone>, controls: Vec<Control> },
+    Labeled {
+        label: String,
+        tone: Option<Tone>,
+        controls: Vec<Control>,
+    },
     /// A selectable line of text.
     Note(String, Tone),
     /// `ProgressView(busy)`.
@@ -185,7 +230,12 @@ pub enum Row {
 }
 
 fn button(title: &str, act: Act, enabled: bool) -> Control {
-    Control::Button { title: title.into(), act, enabled, destructive: false }
+    Control::Button {
+        title: title.into(),
+        act,
+        enabled,
+        destructive: false,
+    }
 }
 
 /// The settings form. Every control is off while `busy` (`.disabled(model.busy != nil)` on the form).
@@ -193,7 +243,11 @@ pub fn settings(inputs: &Inputs) -> Vec<Row> {
     let state = &inputs.state;
     let free = state.busy.is_none();
     let updates = &inputs.updates;
-    let labeled = |label: &str, controls| Row::Labeled { label: label.into(), tone: None, controls };
+    let labeled = |label: &str, controls| Row::Labeled {
+        label: label.into(),
+        tone: None,
+        controls,
+    };
     let mut rows = vec![Row::Switch {
         title: "Open MacNeutron at login".into(),
         on: state.launches_at_login(),
@@ -224,8 +278,16 @@ pub fn settings(inputs: &Inputs) -> Vec<Row> {
             rows.push(labeled(
                 &format!("MacNeutron {} is available", release.version),
                 vec![
-                    Control::Link { title: "Release notes".into(), url: release.page.clone(), enabled: free },
-                    button("Install and relaunch", Act::InstallUpdate, free && !updates.working),
+                    Control::Link {
+                        title: "Release notes".into(),
+                        url: release.page.clone(),
+                        enabled: free,
+                    },
+                    button(
+                        "Install and relaunch",
+                        Act::InstallUpdate,
+                        free && !updates.working,
+                    ),
                 ],
             ));
         }
@@ -233,7 +295,14 @@ pub fn settings(inputs: &Inputs) -> Vec<Row> {
             rows.push(Row::Note(notice.clone(), Tone::Secondary));
         }
     }
-    rows.push(labeled("Runtime", vec![button("Repair runtime", Act::RepairRuntime, free && !state.installing)]));
+    rows.push(labeled(
+        "Runtime",
+        vec![button(
+            "Repair runtime",
+            Act::RepairRuntime,
+            free && !state.installing,
+        )],
+    ));
     if let Some(notice) = &state.runtime_notice {
         rows.push(Row::Note(notice.clone(), Tone::Secondary));
     }
@@ -241,11 +310,24 @@ pub fn settings(inputs: &Inputs) -> Vec<Row> {
         "Steam components from Valve",
         vec![
             Control::Text(
-                state.valve_version.as_ref().map_or("Not downloaded".into(), |version| format!("Version {version}")),
+                state
+                    .valve_version
+                    .as_ref()
+                    .map_or("Not downloaded".into(), |version| {
+                        format!("Version {version}")
+                    }),
                 Tone::Secondary,
             ),
-            button("Download again", Act::DownloadValve, free && !state.valve_updating),
-            button("Remove", Act::RemoveValve, free && state.valve_version.is_some() && !state.valve_updating),
+            button(
+                "Download again",
+                Act::DownloadValve,
+                free && !state.valve_updating,
+            ),
+            button(
+                "Remove",
+                Act::RemoveValve,
+                free && state.valve_version.is_some() && !state.valve_updating,
+            ),
         ],
     ));
     if let Some(notice) = &state.valve_notice {
@@ -283,8 +365,16 @@ pub fn settings(inputs: &Inputs) -> Vec<Row> {
                 tone: Some(Tone::Orange),
                 controls: vec![
                     Control::Text("Incomplete".into(), Tone::Orange),
-                    button("Install in Steam", Act::InstallEacRuntime, free && inputs.steam_installed),
-                    button("Console", Act::OpenSteamConsole, free && inputs.steam_installed),
+                    button(
+                        "Install in Steam",
+                        Act::InstallEacRuntime,
+                        free && inputs.steam_installed,
+                    ),
+                    button(
+                        "Console",
+                        Act::OpenSteamConsole,
+                        free && inputs.steam_installed,
+                    ),
                 ],
             });
             rows.push(Row::Note(
@@ -303,8 +393,16 @@ pub fn settings(inputs: &Inputs) -> Vec<Row> {
                 tone,
                 controls: vec![
                     Control::Text("Not installed".into(), tone.unwrap_or(Tone::Secondary)),
-                    button("Install in Steam", Act::InstallEacRuntime, free && inputs.steam_installed),
-                    button("Console", Act::OpenSteamConsole, free && inputs.steam_installed),
+                    button(
+                        "Install in Steam",
+                        Act::InstallEacRuntime,
+                        free && inputs.steam_installed,
+                    ),
+                    button(
+                        "Console",
+                        Act::OpenSteamConsole,
+                        free && inputs.steam_installed,
+                    ),
                 ],
             });
             rows.push(Row::Note(
@@ -315,7 +413,10 @@ pub fn settings(inputs: &Inputs) -> Vec<Row> {
             ));
         }
     }
-    rows.push(labeled("Setup", vec![button("Run setup again", Act::ShowSetup, free)]));
+    rows.push(labeled(
+        "Setup",
+        vec![button("Run setup again", Act::ShowSetup, free)],
+    ));
     rows.push(labeled(
         "Steam Play mode",
         vec![Control::Button {
@@ -405,14 +506,30 @@ pub fn cleanup(state: &State, selected: &BTreeSet<String>) -> Cleanup {
 
 /// The selected prefixes still listed (`chosen`).
 pub fn chosen(state: &State, selected: &BTreeSet<String>) -> Vec<OrphanPrefix> {
-    state.orphans.iter().filter(|orphan| selected.contains(&orphan.app_id)).cloned().collect()
+    state
+        .orphans
+        .iter()
+        .filter(|orphan| selected.contains(&orphan.app_id))
+        .cloned()
+        .collect()
 }
 
 pub fn delete_confirmation(state: &State, selected: &BTreeSet<String>) -> Confirmation {
     let chosen = chosen(state, selected);
-    let names: Vec<String> = chosen.iter().map(|orphan| orphan_name(orphan, &state.games)).collect();
+    let names: Vec<String> = chosen
+        .iter()
+        .map(|orphan| orphan_name(orphan, &state.games))
+        .collect();
     Confirmation {
-        title: format!("Delete {} {} data?", chosen.len(), if chosen.len() == 1 { "game's" } else { "games'" }),
+        title: format!(
+            "Delete {} {} data?",
+            chosen.len(),
+            if chosen.len() == 1 {
+                "game's"
+            } else {
+                "games'"
+            }
+        ),
         message: names.join(", ") + "\n\nThis can't be undone.",
         button: "Delete".into(),
     }
@@ -425,7 +542,11 @@ pub enum StepAction {
     None,
     Spinner,
     /// The prominent "Turn on and restart Steam".
-    Button { title: String, act: Act, enabled: bool },
+    Button {
+        title: String,
+        act: Act,
+        enabled: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -449,7 +570,11 @@ pub struct Setup {
 
 /// Up to four installed games' names, else up to three of any, with "…" when there are more; "None" for none.
 pub fn summary(rows: &[&GameRow]) -> String {
-    let installed: Vec<String> = rows.iter().filter(|row| row.installed).map(|row| row.name()).collect();
+    let installed: Vec<String> = rows
+        .iter()
+        .filter(|row| row.installed)
+        .map(|row| row.name())
+        .collect();
     let names: Vec<String> = if installed.is_empty() {
         rows.iter().take(3).map(|row| row.name()).collect()
     } else {
@@ -467,17 +592,30 @@ pub fn setup(inputs: &Inputs) -> Setup {
         Step {
             done: inputs.steam_installed,
             title: "Steam".into(),
-            detail: if inputs.steam_installed { "Steam for Mac is installed." } else { "Install Steam for Mac first." }
-                .into(),
+            detail: if inputs.steam_installed {
+                "Steam for Mac is installed."
+            } else {
+                "Install Steam for Mac first."
+            }
+            .into(),
             action: StepAction::None,
         },
         Step {
             done: state.runtime.is_some(),
             title: "Runtime".into(),
             detail: state.runtime_notice.clone().unwrap_or_else(|| {
-                state.runtime.as_ref().map_or("Not installed.".into(), |runtime| format!("Runtime {} installed", runtime.label()))
+                state
+                    .runtime
+                    .as_ref()
+                    .map_or("Not installed.".into(), |runtime| {
+                        format!("Runtime {} installed", runtime.label())
+                    })
             }),
-            action: if state.installing { StepAction::Spinner } else { StepAction::None },
+            action: if state.installing {
+                StepAction::Spinner
+            } else {
+                StepAction::None
+            },
         },
     ];
     if inputs.has_vm_manifest {
@@ -485,9 +623,18 @@ pub fn setup(inputs: &Inputs) -> Setup {
             done: inputs.vm_ready,
             title: "Game VM".into(),
             detail: inputs.vm_status.clone().unwrap_or_else(|| {
-                if inputs.vm_ready { "Ready." } else { "Sets itself up after the runtime." }.into()
+                if inputs.vm_ready {
+                    "Ready."
+                } else {
+                    "Sets itself up after the runtime."
+                }
+                .into()
             }),
-            action: if state.vm_setup_running { StepAction::Spinner } else { StepAction::None },
+            action: if state.vm_setup_running {
+                StepAction::Spinner
+            } else {
+                StepAction::None
+            },
         });
     }
     steps.push(Step {
@@ -501,8 +648,16 @@ pub fn setup(inputs: &Inputs) -> Setup {
         },
     });
     let games = (!inputs.steam_play_wanted).then(|| {
-        let native: Vec<&GameRow> = state.games.iter().filter(|row| !row.runs_with_macneutron()).collect();
-        let windows: Vec<&GameRow> = state.games.iter().filter(|row| row.runs_with_macneutron()).collect();
+        let native: Vec<&GameRow> = state
+            .games
+            .iter()
+            .filter(|row| !row.runs_with_macneutron())
+            .collect();
+        let windows: Vec<&GameRow> = state
+            .games
+            .iter()
+            .filter(|row| row.runs_with_macneutron())
+            .collect();
         [
             format!("Stay native ({})", native.len()),
             format!("Run with MacNeutron ({})", windows.len()),
@@ -510,7 +665,13 @@ pub fn setup(inputs: &Inputs) -> Setup {
             summary(&windows),
         ]
     });
-    Setup { steps, games, busy: state.busy.clone(), error: state.error_message.clone(), enabled: state.busy.is_none() }
+    Setup {
+        steps,
+        games,
+        busy: state.busy.clone(),
+        error: state.error_message.clone(),
+        enabled: state.busy.is_none(),
+    }
 }
 
 // MARK: Games (GamesView.swift)
@@ -521,33 +682,68 @@ pub fn filter(games: &[GameRow], search: &str) -> Vec<GameRow> {
         return games.to_vec();
     }
     let needle = NSString::from_str(search);
-    games.iter().filter(|row| NSString::from_str(&row.name()).localizedCaseInsensitiveContainsString(&needle)).cloned().collect()
+    games
+        .iter()
+        .filter(|row| {
+            NSString::from_str(&row.name()).localizedCaseInsensitiveContainsString(&needle)
+        })
+        .cloned()
+        .collect()
 }
 
 /// A table cell: a picker (its options as (tag, title), and the selected tag) or secondary text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Cell {
-    Picker { options: &'static [(&'static str, &'static str)], selected: String },
+    Picker {
+        options: &'static [(&'static str, &'static str)],
+        selected: String,
+    },
     Text(String),
 }
 
 pub const RUNS_AS: [(&str, &str); 2] = [("mac", "Mac version"), ("windows", "Windows version")];
-pub const GRAPHICS: [(&str, &str); 3] = [("", "Default (DXMT)"), ("dxmt", "DXMT"), ("wined3d", "wined3d (OpenGL)")];
+pub const GRAPHICS: [(&str, &str); 3] = [
+    ("", "Default (DXMT)"),
+    ("dxmt", "DXMT"),
+    ("wined3d", "wined3d (OpenGL)"),
+];
 
 pub fn runs_as_cell(row: &GameRow) -> Cell {
     if row.is_dual_platform() {
-        let selected = if row.settings.run_as == Some(RunAs::Windows) { "windows" } else { "mac" };
-        Cell::Picker { options: &RUNS_AS, selected: selected.into() }
+        let selected = if row.settings.run_as == Some(RunAs::Windows) {
+            "windows"
+        } else {
+            "mac"
+        };
+        Cell::Picker {
+            options: &RUNS_AS,
+            selected: selected.into(),
+        }
     } else {
-        Cell::Text(if row.app.oslist.contains("macos") { "Mac version" } else { "Windows" }.into())
+        Cell::Text(
+            if row.app.oslist.contains("macos") {
+                "Mac version"
+            } else {
+                "Windows"
+            }
+            .into(),
+        )
     }
 }
 
 /// A value from before 0.1 (d3dmetal, dxvk) runs DXMT, so it shows as the default.
 pub fn graphics_cell(row: &GameRow) -> Cell {
     if row.runs_with_macneutron() {
-        let selected = row.settings.graphics.as_deref().and_then(GraphicsBackend::from_str).map_or("", GraphicsBackend::raw_value);
-        Cell::Picker { options: &GRAPHICS, selected: selected.into() }
+        let selected = row
+            .settings
+            .graphics
+            .as_deref()
+            .and_then(GraphicsBackend::from_str)
+            .map_or("", GraphicsBackend::raw_value);
+        Cell::Picker {
+            options: &GRAPHICS,
+            selected: selected.into(),
+        }
     } else {
         Cell::Text("Native".into())
     }
@@ -575,18 +771,20 @@ pub enum GameToggle {
     MetalFX,
     DLSS,
     FrameGen,
+    Native16Bit,
     Retina,
     DisableHidraw,
 }
 
 impl GameToggle {
-    pub const ALL: [GameToggle; 8] = [
+    pub const ALL: [GameToggle; 9] = [
         GameToggle::Log,
         GameToggle::MetalHUD,
         GameToggle::Msync,
         GameToggle::MetalFX,
         GameToggle::DLSS,
         GameToggle::FrameGen,
+        GameToggle::Native16Bit,
         GameToggle::Retina,
         GameToggle::DisableHidraw,
     ];
@@ -599,6 +797,7 @@ impl GameToggle {
             GameToggle::MetalFX => "MetalFX upscaling",
             GameToggle::DLSS => "DLSS",
             GameToggle::FrameGen => "Frame generation",
+            GameToggle::Native16Bit => "FP16 shaders",
             GameToggle::Retina => "Retina mode",
             GameToggle::DisableHidraw => "Disable hidraw",
         }
@@ -611,6 +810,7 @@ impl GameToggle {
             GameToggle::MetalFX => "Upscales with Apple's MetalFX when the game renders below its window or the display's pixel density.",
             GameToggle::DLSS => "Experimental: the game sees an NVIDIA GPU, and its DLSS option upscales with MetalFX's temporal upscaler (MACNEUTRON_DLSS=1). Direct3D 12 games on DXMT.",
             GameToggle::FrameGen => "Experimental: MetalFX interpolates a frame between each two the game renders, while the game runs DLSS and is slow enough for it to help (MACNEUTRON_FRAMEGEN=1; it turns itself off when it would hold the game back). More frames shown, a little more latency; the HUD may wobble in motion.",
+            GameToggle::Native16Bit => "Experimental: enables Direct3D 12 native 16-bit shader ops (FP16/Int16) on Apple Silicon GPUs (M1–M5) for up to 2x shader ALU throughput and half the register footprint (DXMT_D3D12_NATIVE_16BIT=1). Direct3D 12 games on DXMT.",
             GameToggle::Retina => "Render at the display's full Retina resolution instead of point-scaled resolution (MACNEUTRON_RETINA=1). Sharper on high-DPI displays; disable if the UI is tiny or performance drops.",
             GameToggle::DisableHidraw => "Disable Wine's hidraw controller backend so the game uses standard macOS controller input instead (MACNEUTRON_DISABLE_HIDRAW=1). Helps with duplicate or misbehaving controllers.",
         })
@@ -624,6 +824,7 @@ impl GameToggle {
             GameToggle::MetalFX => &mut settings.metal_fx,
             GameToggle::DLSS => &mut settings.dlss,
             GameToggle::FrameGen => &mut settings.frame_gen,
+            GameToggle::Native16Bit => &mut settings.native_16bit,
             GameToggle::Retina => &mut settings.retina,
             GameToggle::DisableHidraw => &mut settings.disable_hidraw,
         }
@@ -635,7 +836,8 @@ impl GameToggle {
     }
 
     pub fn is_on(self, settings: &GameSettings) -> bool {
-        self.field(&mut settings.clone()).unwrap_or(self.default_value())
+        self.field(&mut settings.clone())
+            .unwrap_or(self.default_value())
     }
 
     /// Frame generation needs DLSS on.
@@ -658,7 +860,11 @@ pub enum GamePicker {
 }
 
 impl GamePicker {
-    pub const ALL: [GamePicker; 3] = [GamePicker::Upscale, GamePicker::PostAA, GamePicker::Anisotropy];
+    pub const ALL: [GamePicker; 3] = [
+        GamePicker::Upscale,
+        GamePicker::PostAA,
+        GamePicker::Anisotropy,
+    ];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -679,7 +885,12 @@ impl GamePicker {
                 ("ultra-performance", "Ultra Performance (3.0x)"),
             ],
             GamePicker::PostAA => &[("off", "Off"), ("cmaa2", "CMAA2")],
-            GamePicker::Anisotropy => &[("game", "Game's choice"), ("4", "4x"), ("8", "8x"), ("16", "16x (default)")],
+            GamePicker::Anisotropy => &[
+                ("game", "Game's choice"),
+                ("4", "4x"),
+                ("8", "8x"),
+                ("16", "16x (default)"),
+            ],
         }
     }
 
@@ -702,9 +913,18 @@ impl GamePicker {
     /// The tag shown: unknown values run at the default, so they show as it.
     pub fn selection(self, settings: &GameSettings) -> String {
         let value = match self {
-            GamePicker::Upscale => settings.upscale.as_deref().filter(|value| UPSCALE_PRESETS.contains(value)),
-            GamePicker::PostAA => settings.post_aa.as_deref().filter(|value| *value == "cmaa2"),
-            GamePicker::Anisotropy => settings.anisotropy.as_deref().filter(|value| ["game", "4", "8"].contains(value)),
+            GamePicker::Upscale => settings
+                .upscale
+                .as_deref()
+                .filter(|value| UPSCALE_PRESETS.contains(value)),
+            GamePicker::PostAA => settings
+                .post_aa
+                .as_deref()
+                .filter(|value| *value == "cmaa2"),
+            GamePicker::Anisotropy => settings
+                .anisotropy
+                .as_deref()
+                .filter(|value| ["game", "4", "8"].contains(value)),
         };
         value.unwrap_or(self.default_tag()).into()
     }
@@ -730,15 +950,20 @@ pub const LAUNCH_OPTIONS_HELP: &str = "Variables and game arguments, e.g. DXMT_D
 /// The launch options a field's draft saves (trimmed of spaces and tabs; empty is none), or None when it's unchanged.
 pub fn launch_options_change(settings: &GameSettings, draft: &str) -> Option<Option<String>> {
     let value = draft.trim_matches([' ', '\t']);
-    (value != settings.launch_options.as_deref().unwrap_or("")).then(|| (!value.is_empty()).then(|| value.to_string()))
+    (value != settings.launch_options.as_deref().unwrap_or(""))
+        .then(|| (!value.is_empty()).then(|| value.to_string()))
 }
 
 /// Under the field: the game's own Steam launch line, and what's wrong with it (orange).
 pub fn steam_launch_lines(row: &GameRow) -> Vec<(String, Tone)> {
-    let Some(line) = &row.steam_launch_options else { return Vec::new() };
+    let Some(line) = &row.steam_launch_options else {
+        return Vec::new();
+    };
     let mut lines = vec![(format!("Steam's launch options: {line}"), Tone::Secondary)];
     lines.extend(
-        LaunchOptions::problems(line, &row.settings.environment()).into_iter().map(|problem| (problem, Tone::Orange)),
+        LaunchOptions::problems(line, &row.settings.environment())
+            .into_iter()
+            .map(|problem| (problem, Tone::Orange)),
     );
     lines
 }
@@ -754,12 +979,19 @@ pub fn eac_banner(row: &GameRow, runtime: &EacRuntimeStatus) -> Option<EacBanner
     let kind = row.eac?;
     Some(match runtime {
         EacRuntimeStatus::Ready(_) => EacBanner {
-            text: format!("Easy Anti-Cheat ({}) — Proton EasyAntiCheat Runtime installed.", kind.label()),
+            text: format!(
+                "Easy Anti-Cheat ({}) — Proton EasyAntiCheat Runtime installed.",
+                kind.label()
+            ),
             tone: Tone::Secondary,
             show_install_actions: false,
         },
         EacRuntimeStatus::Missing | EacRuntimeStatus::Incomplete(_) => {
-            let status = if matches!(runtime, EacRuntimeStatus::Missing) { "not installed" } else { "incomplete" };
+            let status = if matches!(runtime, EacRuntimeStatus::Missing) {
+                "not installed"
+            } else {
+                "incomplete"
+            };
             EacBanner {
                 text: format!(
                     "Uses Easy Anti-Cheat ({}), but Proton EasyAntiCheat Runtime is {status}. Install it in Steam, or click Steam Console and paste: {EAC_DEPOT_COMMAND}",
@@ -774,7 +1006,9 @@ pub fn eac_banner(row: &GameRow, runtime: &EacRuntimeStatus) -> Option<EacBanner
 
 /// The selected game's options pane: only for a game MacNeutron runs.
 pub fn detail(rows: &[GameRow], selection: Option<u32>) -> Option<GameRow> {
-    rows.iter().find(|row| Some(row.id()) == selection && row.runs_with_macneutron()).cloned()
+    rows.iter()
+        .find(|row| Some(row.id()) == selection && row.runs_with_macneutron())
+        .cloned()
 }
 
 /// The bar under the table while Steam needs a restart: its orange text.
