@@ -11,9 +11,12 @@ crate-type = ["rlib", "staticlib"]
 
 [features]
 default = []
-clock-sync = []
-pad = []
-tso-litmus = []
+clock-sync = ["dep:libc"]
+pad = ["dep:libc"]
+tso-litmus = ["dep:libc"]
 
 [dependencies]
+libc = { workspace = true, optional = true }
+
+[dev-dependencies]
 libc.workspace = true

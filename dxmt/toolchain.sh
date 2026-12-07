@@ -4,6 +4,11 @@
 # or from another pin (llvm-mingw/.pin names the LLVM_MINGW_SHA256 it was unpacked from). Messages go to stderr.
 # Every Windows-side binary is built with it: Wine's and DXMT's (wine-arm64/build.sh), steam.exe and the test programs.
 set -eu
+# MN_LLVM_MINGW lets callers or tests point directly at an existing llvm-mingw install root without rebuilding or downloading.
+if [ -n "${MN_LLVM_MINGW:-}" ]; then
+  echo "${MN_LLVM_MINGW%/}/bin"
+  exit 0
+fi
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # MacNeutron's own llvm-mingw, Apple-tuned (dxmt/llvm-mingw.sh: built once, about 40 minutes), unless
 # MACNEUTRON_TOOLCHAIN=upstream asks for the pinned release below.
