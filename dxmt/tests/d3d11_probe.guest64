@@ -1,8 +1,8 @@
-d11dev create_dt dt=0 hr=00000000 dev=1 ctx=1 fl=b000
+d11dev create_dt dt=0 hr=80070057 dev=0 ctx=0 fl=0000
 d11dev create_dt dt=1 hr=00000000 dev=1 ctx=1 fl=b000
 d11dev create_dt dt=2 hr=00000000 dev=1 ctx=1 fl=b000
 d11dev create_dt dt=3 hr=00000000 dev=1 ctx=1 fl=b000
-d11dev create_dt dt=4 hr=00000000 dev=1 ctx=1 fl=b000
+d11dev create_dt dt=4 hr=80070057 dev=0 ctx=0 fl=0000
 d11dev create_dt dt=5 hr=00000000 dev=1 ctx=1 fl=b000
 d11dev create_with_adapter hw=80070057 unk=00000000
 d11dev create_edge null_fl_cnt1=00000000 nonnull_fl_cnt0=00000000 null_dev_ctx=00000001(fl=b000)
@@ -114,8 +114,8 @@ d11dev device_qi iid=IMTLDXGIDevice hr=00000000 out=ptr id=1
 d11dev device_qi iid=IMTLD3D11DeviceExt hr=00000000 out=ptr id=1
 d11dev device_qi iid=ID3D11Multithread hr=00000000 out=ptr id=1
 d11dev device_qi iid=ID3D10Multithread hr=00000000 out=ptr id=1
-d11dev device_qi iid=ID3D10Device hr=00000000 out=ptr id=1
-d11dev device_qi iid=ID3D10Device1 hr=00000000 out=ptr id=1
+d11dev device_qi iid=ID3D10Device hr=80004002 out=null id=0
+d11dev device_qi iid=ID3D10Device1 hr=80004002 out=null id=0
 d11dev device_qi iid=ID3D11Debug hr=80004002 out=null id=0
 d11dev device_qi iid=ID3D11InfoQueue hr=80004002 out=null id=0
 d11dev device_qi iid=ID3D11On12Device hr=80004002 out=null id=0
@@ -143,7 +143,7 @@ d11dev feat=15(D3D11_OPTIONS3) null=80070057 badsz=80070057 ok=00000000 w0=00000
 d11dev feat=16(GPU_VIRTUAL_ADDRESS_SUPPORT) null=80070057 badsz=80070057 ok=00000000 w0=00000020 w1=00000028
 d11dev feat=17(D3D11_OPTIONS4) null=80070057 badsz=80070057 ok=80070057 w0=00000000
 d11dev feat=18(SHADER_CACHE) null=80070057 badsz=80070057 ok=00000000 w0=00000003
-d11dev feat=19(D3D11_OPTIONS5) null=80070057 badsz=80070057 ok=00000000 w0=00000000
+d11dev feat=19(D3D11_OPTIONS5) null=80070057 badsz=80070057 ok=00000000 w0=00000003
 d11dev feat=20(DISPLAYABLE) null=80070057 badsz=80070057 ok=80070057 w0=00000000 w1=00000000
 d11dev feat=21(OUT_OF_RANGE_21) null=80070057 badsz=80070057 ok=80070057 w0=00000000 w1=00000000 w2=00000000 w3=00000000
 d11dev fmt=000 sup1=00000000:00020001 sup2=00000000:000004ff msq=80070057/0,80070057/0,80070057/0,80070057/0 msq1=80070057/0,80070057/99
@@ -404,7 +404,7 @@ d11res tex2d_single_qi iid=IMTLMinLODClampable hr=00000000 out=ptr id=1
 d11res tex2d_single_qi iid=Bogus hr=80004002 out=null id=0
 d11res tex2d_getdev match=1 ref_delta=1,0
 d11res tex2d_pdata unset=887a0002 set=00000000 qsz=00000000/4 small=887a0003/4 get=00000000/abcdef01 del=00000000 after=887a0002 if_set=00000000(1->2) if_get=00000000(3) if_repl=00000000(1) if_clr=00000000(1)
-d11res tex2d_dxgi usage=00000000/00000000 sub0=887a0001 sub1=887a0001
+d11res tex2d_dxgi usage=00000000/00000030 sub0=887a0001 sub1=887a0001
 d11res tex2d_multi_surf hr=80004002 out=null
 d11res tex3d ok=00000000(mips=5) t3d1=00000000
 d11res tex3d_qi_null hr=80004003
