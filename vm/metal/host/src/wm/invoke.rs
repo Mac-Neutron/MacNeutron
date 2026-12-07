@@ -3,7 +3,7 @@
 use core::ffi::{c_int, c_void};
 use core::mem::transmute;
 use core::ptr;
-use core::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 
 use dispatch2::DispatchQueue;
 use objc2::rc::autoreleasepool;
@@ -60,6 +60,18 @@ unsafe fn mn_objc_try_call(
 #[allow(non_upper_case_globals)]
 #[cfg_attr(not(test), unsafe(no_mangle))]
 pub static mn_wm_d3d_release: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+
+static METAL_DEVICE_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Marks that guest Metal/Direct3D initialization has passed shader-cache path selection.
+pub fn mark_metal_device_active() {
+    METAL_DEVICE_ACTIVE.store(true, Ordering::Release);
+}
+
+/// Returns `true` once guest Metal or native Direct3D has initialized a Metal device.
+pub fn is_metal_device_active() -> bool {
+    METAL_DEVICE_ACTIVE.load(Ordering::Acquire)
+}
 
 /// Pushes a host Objective-C autorelease pool for a forwarded call.
 #[cfg_attr(not(test), unsafe(no_mangle))]
@@ -171,6 +183,10 @@ pub unsafe extern "C" fn mn_wm_invoke(slot: u32, params: *mut c_void) -> NtStatu
     };
     // SAFETY: `func` is a valid slot function in `mn_wm_funcs` and `params` matches `slot`.
     let s = unsafe { mn_objc_try_call(func, params, slot, MN_STATUS_INVALID_PARAMETER, 1) };
+
+    if s == 0 && slot == 4 && is_real {
+        mark_metal_device_active();
+    }
 
     if s == 0 && slot == 159 && is_real {
         // SAFETY: `params` is `UnixcallWmtAttachMetalView`.
@@ -332,6 +348,42 @@ mod tests {
     unsafe extern "C-unwind" fn mock_slot_30(_params: *mut c_void) -> NtStatus {
         LAST_SLOT_CALLED.store(30, Ordering::SeqCst);
         0
+    }
+
+    unsafe extern "C-unwind" fn mock_slot_4(_params: *mut c_void) -> NtStatus {
+        LAST_SLOT_CALLED.store(4, Ordering::SeqCst);
+        0
+    }
+
+    #[test]
+    fn metal_device_active_tracks_mark_and_slot_4() {
+        let _guard = super::super::tests::test_lock();
+        let prev_active = METAL_DEVICE_ACTIVE.swap(false, Ordering::AcqRel);
+        let prev_funcs = super::super::loader::mn_wm_funcs.load(Ordering::Acquire);
+        let prev_real = mn_wm_is_real.load(Ordering::Acquire);
+
+        assert!(!is_metal_device_active());
+        mark_metal_device_active();
+        assert!(is_metal_device_active());
+
+        METAL_DEVICE_ACTIVE.store(false, Ordering::Release);
+        let mut table: [Option<WmUnixFn>; super::super::types::MN_WM_SLOTS] =
+            [None; super::super::types::MN_WM_SLOTS];
+        table[4] = Some(mock_slot_4);
+        super::super::loader::mn_wm_funcs.store(table.as_mut_ptr(), Ordering::Release);
+        mn_wm_is_real.store(1, Ordering::Release);
+
+        let mut arg: u64 = 0;
+        // SAFETY: `arg` is a valid non-null `u64` buffer for the mock slot 4 call.
+        assert_eq!(
+            unsafe { mn_wm_invoke(4, (&raw mut arg).cast::<c_void>()) },
+            0
+        );
+        assert!(is_metal_device_active());
+
+        super::super::loader::mn_wm_funcs.store(prev_funcs, Ordering::Release);
+        mn_wm_is_real.store(prev_real, Ordering::Release);
+        METAL_DEVICE_ACTIVE.store(prev_active, Ordering::Release);
     }
 
     #[test]

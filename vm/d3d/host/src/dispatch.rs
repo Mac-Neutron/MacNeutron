@@ -22,7 +22,9 @@ use mn_metal_host::wm::dispatch::{
     mn_wm_context, mn_wm_dispatch, mn_wm_dispatch_test, mn_wm_hooks,
 };
 use mn_metal_host::wm::htable::{mn_ht_bind, mn_ht_get, mn_ht_release};
-use mn_metal_host::wm::invoke::{mn_wm_autorelease_pop, mn_wm_autorelease_push};
+use mn_metal_host::wm::invoke::{
+    mark_metal_device_active, mn_wm_autorelease_pop, mn_wm_autorelease_push,
+};
 use mn_metal_host::wm::marshal::{
     mn_wm_batch_pool_pop, mn_wm_batch_pool_push, mn_wm_host_call_table, mn_wm_in_batch_pool,
 };
@@ -629,6 +631,7 @@ unsafe fn d3d(ctx_id: u32, ring: *mut c_void, id: u32, io: CallIo) -> i32 {
             let t0 = if slow_on { now_us() } else { 0 };
             // SAFETY: `buf.0` contains translated params matching `call.params_size`.
             let s = unsafe { stub(buf.0.as_mut_ptr().cast::<c_void>()) } as i32;
+            mark_metal_device_active();
             if slow_on {
                 record_slow(idx, now_us().wrapping_sub(t0));
             }
@@ -691,6 +694,7 @@ unsafe fn d3d(ctx_id: u32, ring: *mut c_void, id: u32, io: CallIo) -> i32 {
     let t0 = if time_call { now_us() } else { 0 };
     // SAFETY: All pointers/lengths match `mn_wm_host_call_table` contract.
     let s = unsafe { mn_wm_host_call_table(c, ring, call, Some(stub), p, len, reply, cap, n) };
+    mark_metal_device_active();
     if time_call {
         let us = now_us().wrapping_sub(t0);
         if us > SLOW_US {

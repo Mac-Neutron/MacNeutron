@@ -30,6 +30,45 @@ extern "C" {
     fn MTLCreateSystemDefaultDevice() -> *mut AnyObject;
 }
 
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    fn CFStringCreateWithCString(
+        alloc: *const c_void,
+        c_str: *const std::ffi::c_char,
+        encoding: u32,
+    ) -> *const c_void;
+    fn CFGetTypeID(cf: *const c_void) -> usize;
+    fn CFStringGetTypeID() -> usize;
+    fn CFStringGetCString(
+        the_string: *const c_void,
+        buffer: *mut std::ffi::c_char,
+        buffer_size: isize,
+        encoding: u32,
+    ) -> u8;
+    fn CFDataGetTypeID() -> usize;
+    fn CFDataGetLength(the_data: *const c_void) -> isize;
+    fn CFDataGetBytePtr(the_data: *const c_void) -> *const u8;
+    fn CFRelease(cf: *const c_void);
+}
+
+#[link(name = "IOKit", kind = "framework")]
+extern "C" {
+    fn IOServiceMatching(name: *const std::ffi::c_char) -> *mut c_void;
+    fn IOServiceGetMatchingServices(
+        main_port: u32,
+        matching: *mut c_void,
+        existing: *mut u32,
+    ) -> i32;
+    fn IOIteratorNext(iterator: u32) -> u32;
+    fn IORegistryEntryCreateCFProperty(
+        entry: u32,
+        key: *const c_void,
+        allocator: *const c_void,
+        options: u32,
+    ) -> *const c_void;
+    fn IOObjectRelease(object: u32) -> i32;
+}
+
 extern "C" {
     static mach_task_self_: libc::mach_port_t;
 }
@@ -354,18 +393,160 @@ pub fn run_appkit_main_loop() {
     });
 }
 
-/// Returns `true` when the default Metal device's name contains `"paravirtual"` (case-insensitive).
+const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+
+struct CfRef(*const c_void);
+
+impl Drop for CfRef {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `self.0` is an owned CoreFoundation object (+1 retained).
+            unsafe { CFRelease(self.0) };
+        }
+    }
+}
+
+struct IoObject(u32);
+
+impl Drop for IoObject {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            // SAFETY: `self.0` is an owned IOKit object handle.
+            unsafe { IOObjectRelease(self.0) };
+        }
+    }
+}
+
+fn cf_value_to_string(val: *const c_void) -> Option<String> {
+    if val.is_null() {
+        return None;
+    }
+    // SAFETY: `val` is a non-null CoreFoundation object reference.
+    let type_id = unsafe { CFGetTypeID(val) };
+    // SAFETY: `CFStringGetTypeID()` is thread-safe and returns the CFString type ID.
+    if type_id == unsafe { CFStringGetTypeID() } {
+        let mut stack_buf = [0 as std::ffi::c_char; 512];
+        // SAFETY: `val` is verified to be a `CFString` and `stack_buf` is valid for its length.
+        if unsafe {
+            CFStringGetCString(
+                val,
+                stack_buf.as_mut_ptr(),
+                stack_buf.len() as isize,
+                K_CF_STRING_ENCODING_UTF8,
+            )
+        } != 0
+        {
+            // SAFETY: `CFStringGetCString` writes a NUL-terminated UTF-8 C string on success.
+            let cstr = unsafe { std::ffi::CStr::from_ptr(stack_buf.as_ptr()) };
+            return Some(cstr.to_string_lossy().into_owned());
+        }
+        let mut heap_buf = vec![0 as std::ffi::c_char; 4096];
+        // SAFETY: `val` is verified to be a `CFString` and `heap_buf` is valid for its length.
+        if unsafe {
+            CFStringGetCString(
+                val,
+                heap_buf.as_mut_ptr(),
+                heap_buf.len() as isize,
+                K_CF_STRING_ENCODING_UTF8,
+            )
+        } != 0
+        {
+            // SAFETY: `CFStringGetCString` writes a NUL-terminated UTF-8 C string on success.
+            let cstr = unsafe { std::ffi::CStr::from_ptr(heap_buf.as_ptr()) };
+            return Some(cstr.to_string_lossy().into_owned());
+        }
+        return None;
+    }
+    // SAFETY: `CFDataGetTypeID()` is thread-safe and returns the CFData type ID.
+    if type_id == unsafe { CFDataGetTypeID() } {
+        // SAFETY: `val` is verified to be a `CFData`.
+        let len = unsafe { CFDataGetLength(val) };
+        if len < 0 {
+            return None;
+        }
+        if len == 0 {
+            return Some(String::new());
+        }
+        // SAFETY: `val` is verified to be a `CFData`.
+        let bytes = unsafe { CFDataGetBytePtr(val) };
+        if bytes.is_null() {
+            return None;
+        }
+        // SAFETY: `CFDataGetBytePtr` returns a pointer valid for `len` bytes while `val` lives.
+        let slice = unsafe { std::slice::from_raw_parts(bytes, len as usize) };
+        let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
+        return Some(String::from_utf8_lossy(&slice[..end]).into_owned());
+    }
+    None
+}
+
+fn iokit_gpu_entries() -> Vec<(String, String)> {
+    // SAFETY: `c"IOAccelerator"` is a NUL-terminated C string.
+    let matching = unsafe { IOServiceMatching(c"IOAccelerator".as_ptr()) };
+    if matching.is_null() {
+        return Vec::new();
+    }
+    let mut iter: u32 = 0;
+    // SAFETY: `IOServiceGetMatchingServices` consumes `matching` (even on failure) and writes `iter`.
+    let kr = unsafe { IOServiceGetMatchingServices(0, matching, &mut iter) };
+    let _iter_guard = IoObject(iter);
+    if kr != 0 || iter == 0 {
+        return Vec::new();
+    }
+
+    // SAFETY: `ptr::null()` is `kCFAllocatorDefault` and string literals are valid UTF-8 C strings.
+    let model_key = CfRef(unsafe {
+        CFStringCreateWithCString(ptr::null(), c"model".as_ptr(), K_CF_STRING_ENCODING_UTF8)
+    });
+    // SAFETY: Same as above.
+    let io_class_key = CfRef(unsafe {
+        CFStringCreateWithCString(ptr::null(), c"IOClass".as_ptr(), K_CF_STRING_ENCODING_UTF8)
+    });
+    if model_key.0.is_null() || io_class_key.0.is_null() {
+        return Vec::new();
+    }
+
+    let mut entries = Vec::new();
+    loop {
+        // SAFETY: `iter` is a live `io_iterator_t`.
+        let service = unsafe { IOIteratorNext(iter) };
+        if service == 0 {
+            break;
+        }
+        let _service_guard = IoObject(service);
+        // SAFETY: `service` is a valid `io_registry_entry_t`, keys are valid `CFStringRef`s,
+        // and `ptr::null()` is `kCFAllocatorDefault`.
+        let model_val =
+            CfRef(unsafe { IORegistryEntryCreateCFProperty(service, model_key.0, ptr::null(), 0) });
+        // SAFETY: Same as above.
+        let io_class_val = CfRef(unsafe {
+            IORegistryEntryCreateCFProperty(service, io_class_key.0, ptr::null(), 0)
+        });
+        let model = cf_value_to_string(model_val.0).unwrap_or_default();
+        let io_class = cf_value_to_string(io_class_val.0).unwrap_or_default();
+        entries.push((model, io_class));
+    }
+    entries
+}
+
+fn is_paravirtual_gpu_entry(model: &str, io_class: &str) -> bool {
+    model.to_ascii_lowercase().contains("paravirt")
+        || io_class.to_ascii_lowercase().contains("paravirt")
+}
+
+/// Returns the first non-empty GPU `"model"` string from IOKit `IOAccelerator` entries without calling Metal.
+pub fn gpu_model_name() -> Option<String> {
+    iokit_gpu_entries()
+        .into_iter()
+        .map(|(model, _)| model)
+        .find(|model| !model.is_empty())
+}
+
+/// Returns `true` when any IOKit `IOAccelerator` entry indicates a paravirtual GPU without calling Metal.
 pub fn gpu_is_paravirtual() -> bool {
-    autoreleasepool(|_| {
-        // SAFETY: `MTLCreateSystemDefaultDevice()` returns a +1 retained `id<MTLDevice>` or NULL.
-        let Some(dev) = (unsafe { Retained::from_raw(MTLCreateSystemDefaultDevice()) }) else {
-            return false;
-        };
-        // SAFETY: `MTLDevice` responds to `-name` returning `NSString *` (or nil).
-        let name: Option<Retained<NSString>> = unsafe { msg_send![&dev, name] };
-        name.map(|s| s.to_string().to_ascii_lowercase().contains("paravirtual"))
-            .unwrap_or(false)
-    })
+    iokit_gpu_entries()
+        .into_iter()
+        .any(|(model, io_class)| is_paravirtual_gpu_entry(&model, &io_class))
 }
 
 /// Returns `(device_name, current_allocated_size, recommended_max_working_set_size)` for the default Metal device.
@@ -459,6 +640,25 @@ mod tests {
             elapsed < std::time::Duration::from_millis(100),
             "expected 4x 4ms sleeps under LatencyCritical to take <100ms, took {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn is_paravirtual_gpu_entry_classifies_real_and_virtual_gpus() {
+        assert!(!is_paravirtual_gpu_entry(
+            "Apple M5 Pro",
+            "AGXAcceleratorG17X"
+        ));
+        assert!(is_paravirtual_gpu_entry(
+            "Apple Paravirtual device",
+            "AGXAccelerator"
+        ));
+        assert!(is_paravirtual_gpu_entry("", "AppleParavirtGPU"));
+    }
+
+    #[test]
+    fn iokit_gpu_queries_succeed_without_panicking() {
+        let _is_pv = gpu_is_paravirtual();
+        let _model = gpu_model_name();
     }
 
     #[test]

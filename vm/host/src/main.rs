@@ -183,13 +183,6 @@ fn environment_ram_mib() -> Option<u32> {
     None
 }
 
-fn metal_device_name() -> String {
-    appkit::metal_memory_info()
-        .map(|(name, _, _)| name)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "none".to_string())
-}
-
 /// Refuse to boot inside a nested macOS VM or on a host without Hypervisor.framework support.
 fn check_hypervisor() {
     let hv_vmm_present = sysctl_opt_int("kern.hv_vmm_present");
@@ -198,7 +191,7 @@ fn check_hypervisor() {
     let is_virtual_mac = hw_model.to_ascii_lowercase().starts_with("virtualmac");
     let is_pv_gpu = appkit::gpu_is_paravirtual();
     if hv_vmm_present == Some(1) || is_virtual_mac || hv_support == Some(0) || is_pv_gpu {
-        let gpu = metal_device_name();
+        let gpu = appkit::gpu_model_name().unwrap_or_else(|| "none".to_string());
         let fmt_opt = |o: Option<i32>| {
             o.map(|v| v.to_string())
                 .unwrap_or_else(|| "none".to_string())
@@ -356,8 +349,11 @@ fn supervise(argv_raw: &[String], share: &str, ram_mib: u32) -> ! {
 fn start_memory_diagnostics() {
     std::thread::spawn(|| loop {
         let (footprint, rss, compressed) = appkit::task_memory_info().unwrap_or((0, 0, 0));
-        let (_, metal_alloc, metal_rec) =
-            appkit::metal_memory_info().unwrap_or_else(|| (String::new(), 0, 0));
+        let (_, metal_alloc, metal_rec) = if mn_metal_host::wm::invoke::is_metal_device_active() {
+            appkit::metal_memory_info().unwrap_or_else(|| (String::new(), 0, 0))
+        } else {
+            (String::new(), 0, 0)
+        };
         let pressure = sysctl_int("kern.memorystatus_vm_pressure_level");
         let to_mib = |b: u64| b / (1024 * 1024);
         eprintln!(
