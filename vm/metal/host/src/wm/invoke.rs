@@ -64,8 +64,11 @@ pub static mn_wm_d3d_release: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut()
 static METAL_DEVICE_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// Marks that guest Metal/Direct3D initialization has passed shader-cache path selection.
+#[inline]
 pub fn mark_metal_device_active() {
-    METAL_DEVICE_ACTIVE.store(true, Ordering::Release);
+    if !METAL_DEVICE_ACTIVE.load(Ordering::Relaxed) {
+        METAL_DEVICE_ACTIVE.store(true, Ordering::Release);
+    }
 }
 
 /// Returns `true` once guest Metal or native Direct3D has initialized a Metal device.

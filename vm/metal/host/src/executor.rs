@@ -10,7 +10,7 @@ use crate::ring::{
     MN_OP_BLOB_RELEASE, MN_OP_NOP, MN_PROBE_MAGIC, MN_REC_SUBMIT, MN_REC_SYNC, MN_REPLY_BYTES,
     MN_RING_BLOB_BYTES,
 };
-use core::cell::{Cell, UnsafeCell};
+use core::cell::{Cell, RefCell, UnsafeCell};
 use core::ffi::{c_char, c_int, c_uint, c_void, CStr};
 use core::mem::{size_of, transmute};
 use core::ptr;
@@ -762,6 +762,7 @@ fn exec() -> &'static ExecutorState {
 thread_local! {
     static HOLDS_SUBMIT: Cell<bool> = const { Cell::new(false) };
     static DRAIN_SKIP_QUEUE_OPS: Cell<bool> = const { Cell::new(false) };
+    static DRAIN_LIST: RefCell<Vec<Arc<Ring>>> = const { RefCell::new(Vec::new()) };
 }
 
 // ---- Spin Parsing ----
@@ -1202,12 +1203,28 @@ impl Drop for SkipGuard {
     }
 }
 
+struct DrainListGuard(Vec<Arc<Ring>>);
+impl Drop for DrainListGuard {
+    fn drop(&mut self) {
+        self.0.clear();
+        let list = std::mem::take(&mut self.0);
+        if list.capacity() > 0 {
+            let _ = DRAIN_LIST.try_with(|c| {
+                let mut slot = c.borrow_mut();
+                if list.capacity() > slot.capacity() {
+                    *slot = list;
+                }
+            });
+        }
+    }
+}
+
 fn drain_others(state: &ExecutorState, r: &Ring, include_queue_ops: bool) {
-    let mut list: Vec<Arc<Ring>> = Vec::with_capacity(16);
+    let mut list = DrainListGuard(DRAIN_LIST.with(|c| std::mem::take(&mut *c.borrow_mut())));
     {
         let table = read_rwlock(&state.rings_lock);
         for &(ctx_id, ref q) in &table.drained_vec {
-            if list.len() >= MN_MAX_RINGS {
+            if list.0.len() >= MN_MAX_RINGS {
                 break;
             }
             if ctx_id != r.ctx_id {
@@ -1222,7 +1239,7 @@ fn drain_others(state: &ExecutorState, r: &Ring, include_queue_ops: bool) {
             {
                 continue;
             }
-            list.push(Arc::clone(q));
+            list.0.push(Arc::clone(q));
         }
     }
     let prev_skip = DRAIN_SKIP_QUEUE_OPS.with(|c| {
@@ -1232,7 +1249,7 @@ fn drain_others(state: &ExecutorState, r: &Ring, include_queue_ops: bool) {
     });
     let _restore = SkipGuard(prev_skip);
     let me = current_tid();
-    for q in &list {
+    for q in &list.0 {
         if q.holder.load(Ordering::SeqCst) != me {
             q.trap_waiting.fetch_add(1, Ordering::AcqRel);
             let guard = take(q);
@@ -1438,8 +1455,8 @@ fn predrain_one(state: &ExecutorState, q: &Ring, df: &mut DrainFields) -> u32 {
     done
 }
 
-fn predrain_pass(state: &ExecutorState, cursor: &mut usize) -> u32 {
-    let mut list: Vec<Arc<Ring>> = Vec::with_capacity(16);
+fn predrain_pass(state: &ExecutorState, cursor: &mut usize, list: &mut Vec<Arc<Ring>>) -> u32 {
+    list.clear();
     {
         let table = read_rwlock(&state.rings_lock);
         let len = table.drained_vec.len();
@@ -1462,7 +1479,7 @@ fn predrain_pass(state: &ExecutorState, cursor: &mut usize) -> u32 {
         }
     }
     let mut total: u32 = 0;
-    for q in &list {
+    for q in &*list {
         if q.trap_waiting.load(Ordering::Acquire) == 0 && !idle(q) {
             if let Some(mut guard) = try_take(q) {
                 if !q.stopped.load(Ordering::Acquire) {
@@ -1472,6 +1489,7 @@ fn predrain_pass(state: &ExecutorState, cursor: &mut usize) -> u32 {
             }
         }
     }
+    list.clear();
     total
 }
 
@@ -1482,6 +1500,7 @@ fn predrain_loop(state: &'static ExecutorState) {
     }
     let mut cursor: usize = 0;
     let mut idle_since: u64 = 0;
+    let mut list: Vec<Arc<Ring>> = Vec::with_capacity(16);
     loop {
         let stopping = {
             let mut pd = lock_mutex(&state.predrain_lock);
@@ -1493,7 +1512,7 @@ fn predrain_loop(state: &'static ExecutorState) {
         if stopping {
             return;
         }
-        let drained = predrain_pass(state, &mut cursor);
+        let drained = predrain_pass(state, &mut cursor, &mut list);
         if drained != 0 {
             idle_since = 0;
             continue;
@@ -1507,7 +1526,7 @@ fn predrain_loop(state: &'static ExecutorState) {
             continue;
         }
         state.predrain_awake.store(false, Ordering::SeqCst);
-        if predrain_pass(state, &mut cursor) > 0 {
+        if predrain_pass(state, &mut cursor, &mut list) > 0 {
             state.predrain_awake.store(true, Ordering::Release);
             idle_since = 0;
             continue;

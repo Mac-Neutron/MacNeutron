@@ -536,24 +536,27 @@ unsafe fn d3d(ctx_id: u32, ring: *mut c_void, id: u32, io: CallIo) -> i32 {
     if TRACE_ENABLED.load(Ordering::Relaxed) {
         t.counts[idx].fetch_add(1, Ordering::Relaxed);
     }
-    // SAFETY: `call.name` is non-null static C string.
-    let call_name = unsafe { cstr_opt(call.name) }.unwrap_or("<unknown>");
     if len < call.params_size || (call.params_size > 0 && p.is_null()) {
+        // SAFETY: `call.name` is non-null static C string (checked above).
+        let call_name = unsafe { cstr_opt(call.name) }.unwrap_or("<unknown>");
         eprintln!(
             "mn-d3d: error: {call_name}: a record of {len} bytes, its params {}",
             call.params_size
         );
         return MN_EINVAL;
     }
-    load_once();
     if !LOADED.load(Ordering::Acquire) {
-        return MN_D3D_E_FAIL;
+        load_once();
+        if !LOADED.load(Ordering::Acquire) {
+            return MN_D3D_E_FAIL;
+        }
     }
     // SAFETY: `c` is valid for this context.
-    if unsafe { (*c).d3d_removed.load(Ordering::SeqCst) } != 0 {
+    if unsafe { (*c).d3d_removed.load(Ordering::Relaxed) } != 0 {
         return MN_D3D_DEVICE_REMOVED;
     }
-    if !call_name.starts_with(':') && call.nfields > 0 && !call.fields.is_null() {
+    // SAFETY: `call.name` was verified non-null above and points to a valid NUL-terminated static C string.
+    if unsafe { *call.name.cast::<u8>() != b':' } && call.nfields > 0 && !call.fields.is_null() {
         // SAFETY: `call.fields` has at least 1 entry when `call.nfields > 0`.
         let f0 = unsafe { &*call.fields };
         if f0.kind == WMF_HANDLE_IN {
@@ -570,6 +573,8 @@ unsafe fn d3d(ctx_id: u32, ring: *mut c_void, id: u32, io: CallIo) -> i32 {
     let Some(stub) = (unsafe { *stubs_ptr().add(idx) }) else {
         let bit = 1u64 << (id % 64);
         if (t.said[idx / 64].fetch_or(bit, Ordering::SeqCst) & bit) == 0 {
+            // SAFETY: `call.name` is non-null static C string (checked above).
+            let call_name = unsafe { cstr_opt(call.name) }.unwrap_or("<unknown>");
             eprintln!("mn-d3d: error: {call_name} has no host code");
         }
         return MN_D3D_E_NOTIMPL;
