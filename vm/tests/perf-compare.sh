@@ -24,7 +24,11 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/perf-compare.XXXXXX")
 trap 'rm -rf "$T"' EXIT
 PROFILE= PID=
 if [ "$MODE" = vm ]; then
-  PID=$(pgrep -x macneutron-vm || true)
+  PIDS=$(pgrep -x macneutron-vm || true)
+  [ -n "$PIDS" ] || { echo "perf-compare: no macneutron-vm is running" >&2; exit 1; }
+  # Exclude the idle kqueue supervisor parent when macneutron-vm supervises a child macneutron-vm.
+  PID=$(ps -o pid=,ppid= -p "$(printf '%s\n' "$PIDS" | paste -sd, -)" 2>/dev/null \
+    | awk '{ pids[NR] = $1; is_parent[$2] = 1 } END { for (i = 1; i <= NR; i++) if (!is_parent[pids[i]]) print pids[i] }')
   [ -n "$PID" ] || { echo "perf-compare: no macneutron-vm is running" >&2; exit 1; }
   n=$(printf '%s\n' "$PID" | /usr/bin/grep -c .)
   [ "$n" = 1 ] || { echo "perf-compare: $n VMs are running: measure one game at a time" >&2; exit 1; }
