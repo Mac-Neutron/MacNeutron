@@ -1,5 +1,6 @@
 // Proxy objects (see proxy.h): thin C++ COM vtable / Win32 / DXMT-header shell delegating all core stateful
 // logic (registry, identity, private data, descriptor spans, dynamic pieces, caches) to mn-d3d-guest/proxy.
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -536,6 +537,15 @@ static uint64_t max_drawables() {
     return cap;
 }
 
+static UINT min_d3d12_pacing_latency() {
+    static const UINT floor = [] {
+        const char *v = std::getenv("MN_D3D12_MIN_LATENCY");
+        if (v && v[0] >= '1' && v[0] <= '8' && !v[1]) return (UINT)(v[0] - '0');
+        return 2u;
+    }();
+    return floor;
+}
+
 static void pace_before(pacing *p, UINT flags, bool is_d3d12) {
     core::mn_proxy_note_present(flags);
     if (!p || (flags & DXGI_PRESENT_TEST)) return;
@@ -543,6 +553,7 @@ static void pace_before(pacing *p, UINT flags, bool is_d3d12) {
     if (!p->waitable || !p->waitable_used.load(std::memory_order_acquire)) {
         UINT latency = p->dxgi ? core::mn_proxy_get_latency(as_core((mn_proxy *)p->dxgi)) : 0;
         UINT cap = latency ? latency : kInFlight;
+        if (is_d3d12) cap = std::max(cap, min_d3d12_pacing_latency());
         wait_frame(p, n + 1 > cap ? n + 1 - cap : 0);
     }
     if (t) spend(1, t), t = core::mn_proxy_now_us();
@@ -807,9 +818,12 @@ static HRESULT STDMETHODCALLTYPE set_latency(mn_proxy *This, UINT latency) {
     HRESULT hr = PX(set_latency, px_set_latency)(This, latency);
     auto *p = (pacing *)core::mn_proxy_get_pace(as_core(This));
     if (SUCCEEDED(hr) && p && p->waitable) {
+        UINT eff = p->queue ? std::max(latency, min_d3d12_pacing_latency()) : latency;
         std::lock_guard<std::mutex> l(p->m);
-        if (latency > p->latency) ReleaseSemaphore(p->waitable, (LONG)(latency - p->latency), nullptr);
-        p->latency = latency;
+        if (eff > p->latency) {
+            ReleaseSemaphore(p->waitable, (LONG)(eff - p->latency), nullptr);
+            p->latency = eff;
+        }
     }
     return hr;
 }

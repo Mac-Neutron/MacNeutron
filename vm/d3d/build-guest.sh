@@ -75,4 +75,12 @@ if [ -f "$DXMT/nvapi/Cargo.toml" ] && [ -f "$DXMT/nvapi/nvapi64.def" ]; then
     "$W/authenticode-sign" "$MACNEUTRON_SIGN_IDENTITY" "$O/x86_64-windows/nvapi64.dll"
   fi
 fi
+if [ -d "$W/share/bin" ]; then
+  rm -rf "$W/share/bin/mn-d3d.new"
+  mkdir -p "$W/share/bin/mn-d3d.new"
+  cp -R "$O/x86_64-windows" "$O/i386-windows" "$W/share/bin/mn-d3d.new/"
+  cp "$D3D/guest/prefix.sh" "$W/share/bin/mn-d3d.new/prefix.sh"
+  rm -rf "$W/share/bin/mn-d3d"
+  mv "$W/share/bin/mn-d3d.new" "$W/share/bin/mn-d3d"
+fi
 echo "d3d-guest: $O/x86_64-windows, $O/i386-windows"

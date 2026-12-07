@@ -18,7 +18,7 @@ use super::{
 static PRESENTS: AtomicU64 = AtomicU64::new(0);
 
 const D3D12_SLOW_PRESENT_US: u64 = 6_000;
-const D3D12_FAST_PRESENT_US: u64 = 2_000;
+const D3D12_FAST_PRESENT_US: u64 = 3_500;
 const D3D12_THROTTLE_STREAK: u32 = 2;
 const D3D12_RECOVER_STREAK: u32 = 60;
 const D3D12_MAX_BACKOFF: u64 = 1;
@@ -26,6 +26,12 @@ const D3D12_MAX_BACKOFF: u64 = 1;
 static D3D12_SLOW_STREAK: AtomicU32 = AtomicU32::new(0);
 static D3D12_FAST_STREAK: AtomicU32 = AtomicU32::new(0);
 static D3D12_BACKOFF: AtomicU64 = AtomicU64::new(0);
+
+fn reset_present_backoff() {
+    D3D12_SLOW_STREAK.store(0, Ordering::Release);
+    D3D12_FAST_STREAK.store(0, Ordering::Release);
+    D3D12_BACKOFF.store(0, Ordering::Release);
+}
 
 /// Returns the global non-test present counter used for dynamic piece refill pacing.
 #[unsafe(no_mangle)]
@@ -93,7 +99,9 @@ pub extern "C" fn mn_proxy_record_present_latency(
                 });
             }
         } else if host_us > D3D12_FAST_PRESENT_US {
-            D3D12_FAST_STREAK.store(0, Ordering::Release);
+            let _ = D3D12_FAST_STREAK.try_update(Ordering::AcqRel, Ordering::Acquire, |s| {
+                Some(s.saturating_sub(1))
+            });
         }
     }
 }
@@ -391,6 +399,9 @@ pub unsafe extern "C" fn mn_proxy_get_latency(proxy: *mut MnProxy) -> u32 {
 pub unsafe extern "C" fn mn_proxy_set_pace(proxy: *mut MnProxy, pace: *mut c_void) {
     if proxy.is_null() {
         return;
+    }
+    if !pace.is_null() {
+        reset_present_backoff();
     }
     // SAFETY: [Category 3/4 — Dereference] `proxy` and `obj` are live.
     let o = unsafe { &*((*proxy).obj.cast::<MnObj>()) };
@@ -706,6 +717,7 @@ pub unsafe extern "C" fn mn_proxy_resized(proxy: *mut MnProxy, count: u32) {
     if proxy.is_null() {
         return;
     }
+    reset_present_backoff();
     // SAFETY: [Category 3/4 — Dereference] `proxy` and `obj` are live.
     let o = unsafe { &*((*proxy).obj.cast::<MnObj>()) };
     let mut guard = o.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -1236,7 +1248,7 @@ mod tests {
     }
 
     #[test]
-    fn d3d12_drawable_backoff_recovers_after_fast_streak_and_resets_on_mid_latency() {
+    fn d3d12_drawable_backoff_recovers_after_fast_streak_and_decays_on_mid_latency() {
         let _guard = test_lock();
         let _state = ThrottleStateGuard::new();
 
@@ -1247,7 +1259,7 @@ mod tests {
         assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 1);
         assert_eq!(mn_proxy_max_unshown_drawables(2, 1), 0);
 
-        // Intermediate > 2_000 us present (3_000 us) resets fast recovery streak.
+        // Intermediate 4_500 us present decays fast recovery streak by 1 (saturating_sub(1)).
         for _ in 0..(D3D12_RECOVER_STREAK - 1) {
             mn_proxy_record_present_latency(D3D12_FAST_PRESENT_US, 0, 1, 0, 0);
         }
@@ -1255,16 +1267,33 @@ mod tests {
             D3D12_FAST_STREAK.load(Ordering::Acquire),
             D3D12_RECOVER_STREAK - 1
         );
-        mn_proxy_record_present_latency(3_000, 0, 1, 0, 0);
+        mn_proxy_record_present_latency(4_500, 0, 1, 0, 0);
+        assert_eq!(
+            D3D12_FAST_STREAK.load(Ordering::Acquire),
+            D3D12_RECOVER_STREAK - 2
+        );
+        assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 1);
+
+        // Slow queued present resets fast recovery streak to 0.
+        mn_proxy_record_present_latency(D3D12_SLOW_PRESENT_US + 1, 1, 1, 0, 0);
         assert_eq!(D3D12_FAST_STREAK.load(Ordering::Acquire), 0);
         assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 1);
 
-        // 60 consecutive <= 2_000 us presents (even with had_unshown == 0) recover backoff 1 -> 0.
+        // 60 consecutive <= 3_500 us presents (even with had_unshown == 0) recover backoff 1 -> 0.
         for _ in 0..D3D12_RECOVER_STREAK {
             mn_proxy_record_present_latency(D3D12_FAST_PRESENT_US, 0, 1, 0, 0);
         }
         assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 0);
         assert_eq!(D3D12_FAST_STREAK.load(Ordering::Acquire), 0);
         assert_eq!(mn_proxy_max_unshown_drawables(2, 1), 1);
+
+        // reset_present_backoff() clears D3D12_BACKOFF, D3D12_SLOW_STREAK, and D3D12_FAST_STREAK to 0.
+        D3D12_BACKOFF.store(1, Ordering::Release);
+        D3D12_SLOW_STREAK.store(1, Ordering::Release);
+        D3D12_FAST_STREAK.store(12, Ordering::Release);
+        reset_present_backoff();
+        assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 0);
+        assert_eq!(D3D12_SLOW_STREAK.load(Ordering::Acquire), 0);
+        assert_eq!(D3D12_FAST_STREAK.load(Ordering::Acquire), 0);
     }
 }
