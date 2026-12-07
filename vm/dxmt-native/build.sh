@@ -24,6 +24,20 @@ set -- "$B" "$D" --buildtype release -Denable_d3d12=true -Denable_nvapi=false -D
 # without the option (the pinned one, before the Rust plumbing lands on DXMTRS's main) would fail to configure, and
 # its default is mtld3d's toolchain (MTLD3D_RUST) already.
 PATH="$(sh "$ROOT/dxmt/mtld3d-tools.sh"):$PATH"
+# The translator's key hashes the crates cargo resolves for airconv (lib.sh's translator_key: cargo tree --locked
+# --offline), and that needs MTLD3D_RUST and the tree's crates in the cargo cache, which a fresh Mac or a cleared
+# cargo registry only has after the fetch. Meson's cargo runs offline too (tools/cargo-staticlib.sh). Remove any
+# stale cargo config above the tree so cargo reads only the tree's own config.
+. "$ROOT/dxmt/pins"
+export MTLD3D_RUST
+rm -f "$SRC/.cargo/config.toml"
+mkdir -p "$OUT"
+(cd "$D" && cargo "+$MTLD3D_RUST" fetch --locked) > "$OUT/build.log" 2>&1 \
+  || die "fetching DXMT's Rust crates failed; see $OUT/build.log"
+translator=$(translator_key "$D" release)
+echo "$translator" > "$SRC/dxmt-translator-key.new"
+if cmp -s "$SRC/dxmt-translator-key.new" "$SRC/dxmt-translator-key"; then rm "$SRC/dxmt-translator-key.new"
+else mv "$SRC/dxmt-translator-key.new" "$SRC/dxmt-translator-key"; fi
 # The p profile's PGO (host.profdata, Apple clang's): instrumented with MACNEUTRON_PGO=generate, else that profile.
 CARGS=; [ "$CPU" = generic ] || CARGS="-mcpu=$CPU"
 [ "${MACNEUTRON_PROFILE:-p}" = std ] || CARGS="$CARGS${CARGS:+ }-DDXMT_PERF_BUILD"
@@ -39,7 +53,7 @@ mkdir -p "$OUT"
 printf "[binaries]\nxcrun = ['/bin/sh', '%s']\n" "$ROOT/wine-arm64/tools/xcrun-metal.sh" > "$OUT/xcrun.txt"
 set -- "$@" --native-file "$OUT/xcrun.txt"
 # The tree's commit too (vm/dxmt/build.sh's reason: a swapped-in tree's older files leave stale objects).
-inputs=$(printf '%s\n' "$@"; git -C "$D" rev-parse HEAD; cat "$ROOT/wine-arm64/tools/xcrun-metal.sh")
+inputs=$(printf '%s\n' "$@"; printf '%s\n' "$translator"; git -C "$D" rev-parse HEAD; cat "$ROOT/wine-arm64/tools/xcrun-metal.sh")
 if [ ! -f "$B/build.ninja" ] || [ "$(cat "$B/.setup-inputs" 2> /dev/null)" != "$inputs" ]; then
   rm -rf "$B"
   mkdir -p "$OUT"
@@ -47,10 +61,6 @@ if [ ! -f "$B/build.ninja" ] || [ "$(cat "$B/.setup-inputs" 2> /dev/null)" != "$
   printf '%s\n' "$inputs" > "$B/.setup-inputs"
 fi
 rm -rf "$I"  # first: a failed build leaves no dylibs from the last one
-# Meson's cargo runs offline (tools/cargo-staticlib.sh): the crates the tree's Cargo.lock pins are fetched first, which
-# a fresh Mac or a cleared cargo registry needs.
-( . "$ROOT/dxmt/pins"; cd "$D" && cargo "+$MTLD3D_RUST" fetch --locked ) > "$OUT/build.log" 2>&1 \
-  || die "fetching DXMT's Rust crates failed; see $OUT/build.log"
 meson compile -C "$B" >> "$OUT/build.log" 2>&1 || die "building failed; see $OUT/build.log"
 mkdir -p "$I/lib" "$I/include-native"
 # One folder: each finds the others beside it, its rpath @loader_path alone (the build's name its own folders: M1's
