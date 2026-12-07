@@ -729,7 +729,9 @@ pub fn keep_ffi_exports() {
         cache::mn_proxy_mirror_load as *const (),
     ];
     core::hint::black_box(exports);
-    let cache_exports: [*const (); 27] = [
+    let cache_exports: [*const (); 29] = [
+        cache::mn_proxy_max_unshown_drawables as *const (),
+        cache::mn_proxy_record_present_latency as *const (),
         cache::mn_proxy_mirror_store as *const (),
         cache::mn_proxy_set_latency as *const (),
         cache::mn_proxy_get_latency as *const (),

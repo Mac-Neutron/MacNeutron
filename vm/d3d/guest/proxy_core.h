@@ -117,6 +117,8 @@ int32_t mn_proxy_meta_command_parameters(void);
 /* Cached answers, fence mirrors, and swapchain/WSI state */
 uint64_t mn_proxy_presents_count(void);
 void mn_proxy_note_present(uint32_t flags);
+uint64_t mn_proxy_max_unshown_drawables(uint64_t default_max_unshown, uint8_t is_d3d12);
+void mn_proxy_record_present_latency(uint64_t host_us, uint8_t had_unshown, uint8_t is_d3d12, uint8_t minimised, uint32_t flags);
 uint8_t mn_proxy_frequency_get(MnProxy *proxy, uint64_t *out);
 void mn_proxy_frequency_set(MnProxy *proxy, uint64_t freq);
 uint8_t mn_proxy_resource_desc_get(MnProxy *proxy, void *out_desc);
