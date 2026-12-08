@@ -3,7 +3,7 @@
 use core::ffi::c_void;
 use core::mem::size_of;
 use core::ptr;
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::wsi::DxmtWindowState;
 
@@ -16,22 +16,6 @@ use super::{
 };
 
 static PRESENTS: AtomicU64 = AtomicU64::new(0);
-
-const D3D12_SLOW_PRESENT_US: u64 = 6_000;
-const D3D12_FAST_PRESENT_US: u64 = 3_500;
-const D3D12_THROTTLE_STREAK: u32 = 2;
-const D3D12_RECOVER_STREAK: u32 = 60;
-const D3D12_MAX_BACKOFF: u64 = 1;
-
-static D3D12_SLOW_STREAK: AtomicU32 = AtomicU32::new(0);
-static D3D12_FAST_STREAK: AtomicU32 = AtomicU32::new(0);
-static D3D12_BACKOFF: AtomicU64 = AtomicU64::new(0);
-
-fn reset_present_backoff() {
-    D3D12_SLOW_STREAK.store(0, Ordering::Release);
-    D3D12_FAST_STREAK.store(0, Ordering::Release);
-    D3D12_BACKOFF.store(0, Ordering::Release);
-}
 
 /// Returns the global non-test present counter used for dynamic piece refill pacing.
 #[unsafe(no_mangle)]
@@ -48,62 +32,20 @@ pub extern "C" fn mn_proxy_note_present(flags: u32) {
 }
 
 /// Returns the maximum unshown drawables permitted ahead of a guest present.
-///
-/// For D3D12, reserves 1 drawable slot for host prefetch (`default_max_unshown.saturating_sub(1)`)
-/// and backs off adaptively by up to `D3D12_MAX_BACKOFF` (1) when consecutive slow queued host
-/// presents are observed.
 #[unsafe(no_mangle)]
-pub extern "C" fn mn_proxy_max_unshown_drawables(default_max_unshown: u64, is_d3d12: u8) -> u64 {
-    if is_d3d12 == 0 {
-        default_max_unshown
-    } else {
-        default_max_unshown
-            .saturating_sub(1)
-            .saturating_sub(D3D12_BACKOFF.load(Ordering::Acquire))
-    }
+pub extern "C" fn mn_proxy_max_unshown_drawables(default_max_unshown: u64, _is_d3d12: u8) -> u64 {
+    default_max_unshown
 }
 
-/// Tracks host-side D3D12 present latency and adjusts adaptive drawable backoff, stepping
-/// backoff up on consecutive slow queued presents and recovering on sustained fast presents.
+/// Host-side D3D12 present latency hook (no-op now that D3D12 acquires drawables on demand).
 #[unsafe(no_mangle)]
 pub extern "C" fn mn_proxy_record_present_latency(
-    host_us: u64,
-    had_unshown: u8,
-    is_d3d12: u8,
-    minimised: u8,
-    flags: u32,
+    _host_us: u64,
+    _had_unshown: u8,
+    _is_d3d12: u8,
+    _minimised: u8,
+    _flags: u32,
 ) {
-    if is_d3d12 == 0 || minimised != 0 || (flags & DXGI_PRESENT_TEST) != 0 {
-        return;
-    }
-    if host_us > D3D12_SLOW_PRESENT_US {
-        if had_unshown == 0 {
-            return;
-        }
-        D3D12_FAST_STREAK.store(0, Ordering::Release);
-        let streak = D3D12_SLOW_STREAK.fetch_add(1, Ordering::AcqRel) + 1;
-        if streak >= D3D12_THROTTLE_STREAK {
-            D3D12_SLOW_STREAK.store(0, Ordering::Release);
-            let _ = D3D12_BACKOFF.try_update(Ordering::AcqRel, Ordering::Acquire, |b| {
-                Some((b + 1).min(D3D12_MAX_BACKOFF))
-            });
-        }
-    } else {
-        D3D12_SLOW_STREAK.store(0, Ordering::Release);
-        if host_us <= D3D12_FAST_PRESENT_US && D3D12_BACKOFF.load(Ordering::Acquire) > 0 {
-            let fast = D3D12_FAST_STREAK.fetch_add(1, Ordering::AcqRel) + 1;
-            if fast >= D3D12_RECOVER_STREAK {
-                D3D12_FAST_STREAK.store(0, Ordering::Release);
-                let _ = D3D12_BACKOFF.try_update(Ordering::AcqRel, Ordering::Acquire, |b| {
-                    Some(b.saturating_sub(1))
-                });
-            }
-        } else if host_us > D3D12_FAST_PRESENT_US {
-            let _ = D3D12_FAST_STREAK.try_update(Ordering::AcqRel, Ordering::Acquire, |s| {
-                Some(s.saturating_sub(1))
-            });
-        }
-    }
 }
 
 /// Returns `1` and writes cached timestamp frequency into `*out` if known.
@@ -399,9 +341,6 @@ pub unsafe extern "C" fn mn_proxy_get_latency(proxy: *mut MnProxy) -> u32 {
 pub unsafe extern "C" fn mn_proxy_set_pace(proxy: *mut MnProxy, pace: *mut c_void) {
     if proxy.is_null() {
         return;
-    }
-    if !pace.is_null() {
-        reset_present_backoff();
     }
     // SAFETY: [Category 3/4 — Dereference] `proxy` and `obj` are live.
     let o = unsafe { &*((*proxy).obj.cast::<MnObj>()) };
@@ -717,7 +656,6 @@ pub unsafe extern "C" fn mn_proxy_resized(proxy: *mut MnProxy, count: u32) {
     if proxy.is_null() {
         return;
     }
-    reset_present_backoff();
     // SAFETY: [Category 3/4 — Dereference] `proxy` and `obj` are live.
     let o = unsafe { &*((*proxy).obj.cast::<MnObj>()) };
     let mut guard = o.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -1150,150 +1088,21 @@ mod tests {
         assert_eq!(LOCK_CHECK_FAILED.load(Ordering::Relaxed), 0);
     }
 
-    struct ThrottleStateGuard {
-        prev_slow_streak: u32,
-        prev_fast_streak: u32,
-        prev_backoff: u64,
-    }
-
-    impl ThrottleStateGuard {
-        fn new() -> Self {
-            Self {
-                prev_slow_streak: D3D12_SLOW_STREAK.swap(0, Ordering::AcqRel),
-                prev_fast_streak: D3D12_FAST_STREAK.swap(0, Ordering::AcqRel),
-                prev_backoff: D3D12_BACKOFF.swap(0, Ordering::AcqRel),
-            }
-        }
-    }
-
-    impl Drop for ThrottleStateGuard {
-        fn drop(&mut self) {
-            D3D12_SLOW_STREAK.store(self.prev_slow_streak, Ordering::Release);
-            D3D12_FAST_STREAK.store(self.prev_fast_streak, Ordering::Release);
-            D3D12_BACKOFF.store(self.prev_backoff, Ordering::Release);
-        }
-    }
-
     #[test]
-    fn d3d12_drawable_unthrottled_reserves_one_host_prefetch_slot() {
+    fn d3d12_drawable_pacing_returns_default_and_ignores_slow_presents() {
         let _guard = test_lock();
-        let _state = ThrottleStateGuard::new();
 
-        assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 0);
-        assert_eq!(mn_proxy_max_unshown_drawables(2, 1), 1);
-        assert_eq!(mn_proxy_max_unshown_drawables(1, 1), 0);
-        assert_eq!(mn_proxy_max_unshown_drawables(2, 0), 2);
-    }
-
-    #[test]
-    fn d3d12_drawable_throttling_ignores_d3d11_no_unshown_minimised_and_test_presents() {
-        let _guard = test_lock();
-        let _state = ThrottleStateGuard::new();
-
-        for _ in 0..4 {
-            mn_proxy_record_present_latency(10_000, 1, 0, 0, 0);
-            mn_proxy_record_present_latency(10_000, 0, 1, 0, 0);
-            mn_proxy_record_present_latency(10_000, 1, 1, 1, 0);
-            mn_proxy_record_present_latency(10_000, 1, 1, 0, DXGI_PRESENT_TEST);
-        }
-
-        assert_eq!(D3D12_SLOW_STREAK.load(Ordering::Acquire), 0);
-        assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 0);
-        assert_eq!(mn_proxy_max_unshown_drawables(2, 1), 1);
-        assert_eq!(mn_proxy_max_unshown_drawables(1, 1), 0);
-        assert_eq!(mn_proxy_max_unshown_drawables(2, 0), 2);
-    }
-
-    #[test]
-    fn d3d12_drawable_throttling_resets_streak_on_fast_present() {
-        let _guard = test_lock();
-        let _state = ThrottleStateGuard::new();
-
-        mn_proxy_record_present_latency(D3D12_SLOW_PRESENT_US + 1, 1, 1, 0, 0);
-        assert_eq!(D3D12_SLOW_STREAK.load(Ordering::Acquire), 1);
-        assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 0);
-        assert_eq!(mn_proxy_max_unshown_drawables(2, 1), 1);
-
-        mn_proxy_record_present_latency(D3D12_SLOW_PRESENT_US, 1, 1, 0, 0);
-        assert_eq!(D3D12_SLOW_STREAK.load(Ordering::Acquire), 0);
-        assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 0);
-
-        mn_proxy_record_present_latency(D3D12_SLOW_PRESENT_US + 500, 1, 1, 0, 0);
-        assert_eq!(D3D12_SLOW_STREAK.load(Ordering::Acquire), 1);
-        assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 0);
-        assert_eq!(mn_proxy_max_unshown_drawables(2, 1), 1);
-    }
-
-    #[test]
-    fn d3d12_drawable_backoff_steps_up_on_consecutive_slow_presents() {
-        let _guard = test_lock();
-        let _state = ThrottleStateGuard::new();
-
-        mn_proxy_record_present_latency(D3D12_SLOW_PRESENT_US + 1, 1, 1, 0, 0);
-        assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 0);
-        assert_eq!(mn_proxy_max_unshown_drawables(2, 1), 1);
-
-        mn_proxy_record_present_latency(D3D12_SLOW_PRESENT_US + 1, 1, 1, 0, 0);
-        assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 1);
-        assert_eq!(mn_proxy_max_unshown_drawables(2, 1), 0);
+        assert_eq!(mn_proxy_max_unshown_drawables(2, 1), 2);
+        assert_eq!(mn_proxy_max_unshown_drawables(1, 1), 1);
         assert_eq!(mn_proxy_max_unshown_drawables(2, 0), 2);
 
-        // Saturated at D3D12_MAX_BACKOFF == 1 on further consecutive slow presents.
-        mn_proxy_record_present_latency(D3D12_SLOW_PRESENT_US + 1, 1, 1, 0, 0);
-        mn_proxy_record_present_latency(D3D12_SLOW_PRESENT_US + 1, 1, 1, 0, 0);
-        assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), D3D12_MAX_BACKOFF);
-        assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 1);
-        assert_eq!(mn_proxy_max_unshown_drawables(2, 1), 0);
+        for _ in 0..8 {
+            mn_proxy_record_present_latency(10_000, 1, 1, 0, 0);
+            mn_proxy_record_present_latency(25_000, 1, 1, 0, 0);
+        }
+
+        assert_eq!(mn_proxy_max_unshown_drawables(2, 1), 2);
+        assert_eq!(mn_proxy_max_unshown_drawables(1, 1), 1);
         assert_eq!(mn_proxy_max_unshown_drawables(2, 0), 2);
-    }
-
-    #[test]
-    fn d3d12_drawable_backoff_recovers_after_fast_streak_and_decays_on_mid_latency() {
-        let _guard = test_lock();
-        let _state = ThrottleStateGuard::new();
-
-        // Engage full backoff (1).
-        for _ in 0..2 {
-            mn_proxy_record_present_latency(D3D12_SLOW_PRESENT_US + 1, 1, 1, 0, 0);
-        }
-        assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 1);
-        assert_eq!(mn_proxy_max_unshown_drawables(2, 1), 0);
-
-        // Intermediate 4_500 us present decays fast recovery streak by 1 (saturating_sub(1)).
-        for _ in 0..(D3D12_RECOVER_STREAK - 1) {
-            mn_proxy_record_present_latency(D3D12_FAST_PRESENT_US, 0, 1, 0, 0);
-        }
-        assert_eq!(
-            D3D12_FAST_STREAK.load(Ordering::Acquire),
-            D3D12_RECOVER_STREAK - 1
-        );
-        mn_proxy_record_present_latency(4_500, 0, 1, 0, 0);
-        assert_eq!(
-            D3D12_FAST_STREAK.load(Ordering::Acquire),
-            D3D12_RECOVER_STREAK - 2
-        );
-        assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 1);
-
-        // Slow queued present resets fast recovery streak to 0.
-        mn_proxy_record_present_latency(D3D12_SLOW_PRESENT_US + 1, 1, 1, 0, 0);
-        assert_eq!(D3D12_FAST_STREAK.load(Ordering::Acquire), 0);
-        assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 1);
-
-        // 60 consecutive <= 3_500 us presents (even with had_unshown == 0) recover backoff 1 -> 0.
-        for _ in 0..D3D12_RECOVER_STREAK {
-            mn_proxy_record_present_latency(D3D12_FAST_PRESENT_US, 0, 1, 0, 0);
-        }
-        assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 0);
-        assert_eq!(D3D12_FAST_STREAK.load(Ordering::Acquire), 0);
-        assert_eq!(mn_proxy_max_unshown_drawables(2, 1), 1);
-
-        // reset_present_backoff() clears D3D12_BACKOFF, D3D12_SLOW_STREAK, and D3D12_FAST_STREAK to 0.
-        D3D12_BACKOFF.store(1, Ordering::Release);
-        D3D12_SLOW_STREAK.store(1, Ordering::Release);
-        D3D12_FAST_STREAK.store(12, Ordering::Release);
-        reset_present_backoff();
-        assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 0);
-        assert_eq!(D3D12_SLOW_STREAK.load(Ordering::Acquire), 0);
-        assert_eq!(D3D12_FAST_STREAK.load(Ordering::Acquire), 0);
     }
 }
