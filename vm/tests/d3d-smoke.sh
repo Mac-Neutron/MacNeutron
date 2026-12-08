@@ -58,7 +58,12 @@ T=/mnt/share/dxmt-tests O=/mnt/share/traces
 mkdir -p \$O
 Xvfb :0 -screen 0 1280x800x24 -nolisten tcp >/dev/null 2>&1 &
 WINEDLLOVERRIDES="mscoree,mshtml=" wineboot -u >/dev/null 2>&1
-. /opt/mn-wine/lib/wine/mn-d3d/prefix.sh
+if [ -f /mnt/share/bin/mn-d3d/prefix.sh ] && [ -f /mnt/share/bin/mn-d3d/x86_64-windows/mnd3d.dll ]; then
+  MN_D3D_ROOT=/mnt/share/bin/mn-d3d
+  . /mnt/share/bin/mn-d3d/prefix.sh
+else
+  . /opt/mn-wine/lib/wine/mn-d3d/prefix.sh
+fi
 cd \$T
 timeout -k 10 120 wine \$T/d3d12_null.exe Z:\$T/shaders/null.cs.dxil < /dev/null > \$O/d3d-smoke.raw 2>&1
 echo "status \$?" >> \$O/d3d-smoke.raw
