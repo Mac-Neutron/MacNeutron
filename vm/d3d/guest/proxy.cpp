@@ -558,7 +558,10 @@ static void pace_before(pacing *p, UINT flags, bool is_d3d12) {
     }
     if (t) spend(1, t), t = core::mn_proxy_now_us();
     HANDLE shown = p->drawables ? shown_event() : nullptr;
-    const uint64_t max_unshown = core::mn_proxy_max_unshown_drawables(max_drawables() - 1, is_d3d12 ? 1 : 0);
+    const uint8_t waitable_paced =
+        (p && p->waitable && p->waitable_used.load(std::memory_order_acquire)) ? 1 : 0;
+    const uint64_t max_unshown =
+        core::mn_proxy_max_unshown_drawables(max_drawables() - 1, is_d3d12 ? 1 : 0, waitable_paced);
     for (int i = 0; shown && i < 10; i++) {
         uint64_t d0 = p->drawables[0].load(std::memory_order_acquire);
         uint64_t d1 = p->drawables[1].load(std::memory_order_acquire);
@@ -957,7 +960,10 @@ static HRESULT STDMETHODCALLTYPE present(mn_proxy *This, UINT sync, UINT flags) 
     const uint64_t t_host = core::mn_proxy_now_us();
     HRESULT hr = PX(present, px_present)(This, sync, flags);
     const uint64_t host_us = core::mn_proxy_now_us() - t_host;
-    core::mn_proxy_record_present_latency(host_us, had_unshown, d3d12 ? 1 : 0, minimised ? 1 : 0, flags);
+    const uint8_t waitable_paced =
+        (pace && pace->waitable && pace->waitable_used.load(std::memory_order_acquire)) ? 1 : 0;
+    core::mn_proxy_record_present_latency(host_us, had_unshown, d3d12 ? 1 : 0, waitable_paced, minimised ? 1 : 0,
+                                          flags);
     if (t) spend(3, t), t = core::mn_proxy_now_us();
     core::mn_proxy_swapchain_presented(as_core(This), (int32_t)hr, flags, d3d12 ? 1 : 0);
     pace_after(pace, hr, flags);
@@ -982,7 +988,10 @@ static HRESULT STDMETHODCALLTYPE present1(mn_proxy *This, UINT sync, UINT flags,
     const uint64_t t_host = core::mn_proxy_now_us();
     HRESULT hr = PX(present1, px_present1)(This, sync, flags, p);
     const uint64_t host_us = core::mn_proxy_now_us() - t_host;
-    core::mn_proxy_record_present_latency(host_us, had_unshown, d3d12 ? 1 : 0, minimised ? 1 : 0, flags);
+    const uint8_t waitable_paced =
+        (pace && pace->waitable && pace->waitable_used.load(std::memory_order_acquire)) ? 1 : 0;
+    core::mn_proxy_record_present_latency(host_us, had_unshown, d3d12 ? 1 : 0, waitable_paced, minimised ? 1 : 0,
+                                          flags);
     if (t) spend(3, t), t = core::mn_proxy_now_us();
     core::mn_proxy_swapchain_presented(as_core(This), (int32_t)hr, flags, d3d12 ? 1 : 0);
     pace_after(pace, hr, flags);
