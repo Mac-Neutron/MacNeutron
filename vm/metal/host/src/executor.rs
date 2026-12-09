@@ -365,6 +365,8 @@ struct Ring {
     finished: AtomicU64,
     in_queue_op: AtomicU32,
     queue_op_end: AtomicU64,
+    in_sync_non_qop: AtomicU32,
+    sync_non_qop_end: AtomicU64,
     serial: u64,
     state: UnsafeCell<[u64; 8]>,
 }
@@ -1069,6 +1071,8 @@ fn attach(state: &ExecutorState, ctx_id: u32, blob_id: u64, drained: bool) {
         finished: AtomicU64::new(0),
         in_queue_op: AtomicU32::new(0),
         queue_op_end: AtomicU64::new(0),
+        in_sync_non_qop: AtomicU32::new(0),
+        sync_non_qop_end: AtomicU64::new(0),
         serial: 0,
         state: UnsafeCell::new([0u64; 8]),
     });
@@ -1190,6 +1194,29 @@ fn end_queue_op(r: &Ring, qop: bool) {
     }
 }
 
+struct SyncNonQopGuard<'a>(&'a Ring);
+impl Drop for SyncNonQopGuard<'_> {
+    fn drop(&mut self) {
+        self.0.in_sync_non_qop.store(0, Ordering::Release);
+    }
+}
+
+#[inline]
+fn begin_sync_non_qop<'a>(
+    r: &'a Ring,
+    tail: u64,
+    rec: &MnRec,
+    qop: bool,
+) -> Option<SyncNonQopGuard<'a>> {
+    if qop || (rec.op & MN_REC_SYNC) == 0 || (rec.op & MN_REC_SUBMIT) != 0 {
+        return None;
+    }
+    let next = tail + crate::ring::mn_ring_rec_size(rec.len) as u64;
+    r.sync_non_qop_end.store(next, Ordering::Release);
+    r.in_sync_non_qop.store(1, Ordering::Release);
+    Some(SyncNonQopGuard(r))
+}
+
 #[inline]
 fn idle(q: &Ring) -> bool {
     let done = q.finished.load(Ordering::Acquire);
@@ -1239,6 +1266,11 @@ fn drain_others(state: &ExecutorState, r: &Ring, include_queue_ops: bool) {
             {
                 continue;
             }
+            if q.in_sync_non_qop.load(Ordering::Acquire) != 0
+                && q.sync_non_qop_end.load(Ordering::Acquire) == q.hdr().head.load(Ordering::Acquire)
+            {
+                continue;
+            }
             list.0.push(Arc::clone(q));
         }
     }
@@ -1251,6 +1283,11 @@ fn drain_others(state: &ExecutorState, r: &Ring, include_queue_ops: bool) {
     let me = current_tid();
     for q in &list.0 {
         if q.holder.load(Ordering::SeqCst) != me {
+            if q.in_sync_non_qop.load(Ordering::Acquire) != 0
+                && q.sync_non_qop_end.load(Ordering::Acquire) == q.hdr().head.load(Ordering::Acquire)
+            {
+                continue;
+            }
             q.trap_waiting.fetch_add(1, Ordering::AcqRel);
             let guard = take(q);
             q.trap_waiting.fetch_sub(1, Ordering::Release);
@@ -1348,7 +1385,9 @@ fn drain<'a>(
                 HOLDS_SUBMIT.with(|c| c.set(false));
                 drop(sg);
             }
+            let _sync_guard = begin_sync_non_qop(r, guard.tail, &rec, qop);
             run(state, r, &mut guard, &rec);
+            drop(_sync_guard);
             end_queue_op(r, qop);
         }
         if let Some(progress) = progress_hook {
@@ -3366,6 +3405,214 @@ pub(crate) mod tests {
                 ring.v.hdr.cast(),
                 MN_RING_BLOB_BYTES as u64,
             );
+        }
+    }
+
+    #[test]
+    fn drain_others_skips_sync_non_qop_only_when_head_matches() {
+        const OP_SYNC_NON_QOP: u32 = 0x501;
+        const OP_SYNC_QOP: u32 = 0x502;
+        const OP_TRIGGER_QOP: u32 = 0x503;
+        const OP_TRAILING_WORK: u32 = 0x504;
+
+        #[derive(Default)]
+        struct SyncGate {
+            entered: bool,
+            release: bool,
+        }
+
+        static SYNC_MU: Mutex<SyncGate> = Mutex::new(SyncGate {
+            entered: false,
+            release: false,
+        });
+        static SYNC_CV: Condvar = Condvar::new();
+        static SYNC_DONE: AtomicI32 = AtomicI32::new(0);
+        static QOP_DONE: AtomicI32 = AtomicI32::new(0);
+        static WORK_DONE: AtomicI32 = AtomicI32::new(0);
+        static TRIGGER_ENTERED: AtomicI32 = AtomicI32::new(0);
+
+        unsafe extern "C" fn sync_is_qop(op: u32) -> c_int {
+            c_int::from(op == OP_SYNC_QOP || op == OP_TRIGGER_QOP)
+        }
+
+        unsafe extern "C" fn sync_needs_drain(_op: u32) -> c_int {
+            1
+        }
+
+        unsafe extern "C" fn sync_handler(
+            _ctx_id: u32,
+            _ring_state: *mut c_void,
+            op: u32,
+            _p: *const c_void,
+            _len: u32,
+            _reply: *mut c_void,
+            _cap: u32,
+            _reply_len: *mut u32,
+        ) -> i32 {
+            match op {
+                OP_SYNC_NON_QOP => {
+                    let mut g = lock_mutex(&SYNC_MU);
+                    g.entered = true;
+                    SYNC_CV.notify_all();
+                    while !g.release {
+                        g = wait_cv(&SYNC_CV, g);
+                    }
+                    drop(g);
+                    SYNC_DONE.store(1, Ordering::Release);
+                }
+                OP_SYNC_QOP => {
+                    let mut g = lock_mutex(&SYNC_MU);
+                    g.entered = true;
+                    SYNC_CV.notify_all();
+                    while !g.release {
+                        g = wait_cv(&SYNC_CV, g);
+                    }
+                    drop(g);
+                    QOP_DONE.store(1, Ordering::Release);
+                }
+                OP_TRIGGER_QOP => {
+                    TRIGGER_ENTERED.fetch_add(1, Ordering::Release);
+                }
+                OP_TRAILING_WORK => {
+                    WORK_DONE.fetch_add(1, Ordering::Release);
+                }
+                _ => {}
+            }
+            0
+        }
+
+        let _lock = lock_mutex(&TEST_LOCK);
+        std::env::set_var("MN_EXECUTOR_SPIN_US", "200");
+        std::env::set_var("MN_EXECUTOR_PREDRAIN", "0");
+
+        let hooks = MnExecutorHooks {
+            is_queue_op: Some(sync_is_qop),
+            needs_drain_others: Some(sync_needs_drain),
+            ..Default::default()
+        };
+
+        // SAFETY: Valid test handler, hooks, and mock callbacks under `TEST_LOCK`.
+        unsafe {
+            start_with_dxmt(
+                Some(sync_handler),
+                &raw const hooks,
+                mock_set_ops,
+                mock_fence_done,
+            );
+            ops().context_create.unwrap()(ops().ctx, 8);
+        }
+
+        let mut rq = GuestRing::attach(8, 80, true);
+        let mut rb = GuestRing::attach(8, 81, true);
+
+        // Case A: Non-queue MN_REC_SYNC with head == sync_non_qop_end is skipped by drain_others(..., true).
+        *lock_mutex(&SYNC_MU) = SyncGate::default();
+        SYNC_DONE.store(0, Ordering::SeqCst);
+        TRIGGER_ENTERED.store(0, Ordering::SeqCst);
+        rq.send_u64(OP_SYNC_NON_QOP | MN_REC_SYNC, 1);
+        let tq = std::thread::spawn(move || {
+            trap(8, 80);
+        });
+        {
+            let mut g = lock_mutex(&SYNC_MU);
+            while !g.entered {
+                g = wait_cv(&SYNC_CV, g);
+            }
+        }
+        rb.send_u64(OP_TRIGGER_QOP | MN_REC_SUBMIT | MN_REC_SYNC, 1);
+        trap(rb.ctx, rb.blob_id);
+        assert_eq!(rb.done_seq(), rb.seq);
+        assert_eq!(TRIGGER_ENTERED.load(Ordering::Acquire), 1);
+        assert_eq!(SYNC_DONE.load(Ordering::Acquire), 0);
+        {
+            let mut g = lock_mutex(&SYNC_MU);
+            g.release = true;
+            SYNC_CV.notify_all();
+        }
+        tq.join().unwrap();
+        assert_eq!(SYNC_DONE.load(Ordering::Acquire), 1);
+        assert_eq!(rq.done_seq(), rq.seq);
+
+        // Case B: Non-queue MN_REC_SYNC with head != sync_non_qop_end still blocks drain_others(..., true).
+        *lock_mutex(&SYNC_MU) = SyncGate::default();
+        SYNC_DONE.store(0, Ordering::SeqCst);
+        WORK_DONE.store(0, Ordering::SeqCst);
+        TRIGGER_ENTERED.store(0, Ordering::SeqCst);
+        rq.send_u64(OP_SYNC_NON_QOP | MN_REC_SYNC, 2);
+        let tq = std::thread::spawn(move || {
+            trap(8, 80);
+        });
+        {
+            let mut g = lock_mutex(&SYNC_MU);
+            while !g.entered {
+                g = wait_cv(&SYNC_CV, g);
+            }
+        }
+        rq.send_u64(OP_TRAILING_WORK, 0);
+        rb.send_u64(OP_TRIGGER_QOP | MN_REC_SUBMIT | MN_REC_SYNC, 2);
+        let tb = std::thread::spawn(move || {
+            trap(8, 81);
+        });
+        std::thread::sleep(Duration::from_millis(15));
+        assert_eq!(TRIGGER_ENTERED.load(Ordering::Acquire), 0);
+        {
+            let mut g = lock_mutex(&SYNC_MU);
+            g.release = true;
+            SYNC_CV.notify_all();
+        }
+        tq.join().unwrap();
+        tb.join().unwrap();
+        assert_eq!(SYNC_DONE.load(Ordering::Acquire), 1);
+        assert_eq!(WORK_DONE.load(Ordering::Acquire), 1);
+        assert_eq!(TRIGGER_ENTERED.load(Ordering::Acquire), 1);
+        assert_eq!(rq.done_seq(), rq.seq);
+        assert_eq!(rb.done_seq(), rb.seq);
+
+        // Case C: Queue op (qop == true) still blocks drain_others(..., true).
+        *lock_mutex(&SYNC_MU) = SyncGate::default();
+        QOP_DONE.store(0, Ordering::SeqCst);
+        TRIGGER_ENTERED.store(0, Ordering::SeqCst);
+        rq.send_u64(OP_SYNC_QOP | MN_REC_SYNC, 3);
+        let tq = std::thread::spawn(move || {
+            trap(8, 80);
+        });
+        {
+            let mut g = lock_mutex(&SYNC_MU);
+            while !g.entered {
+                g = wait_cv(&SYNC_CV, g);
+            }
+        }
+        rb.send_u64(OP_TRIGGER_QOP | MN_REC_SUBMIT | MN_REC_SYNC, 3);
+        let tb = std::thread::spawn(move || {
+            trap(8, 81);
+        });
+        std::thread::sleep(Duration::from_millis(15));
+        assert_eq!(TRIGGER_ENTERED.load(Ordering::Acquire), 0);
+        {
+            let mut g = lock_mutex(&SYNC_MU);
+            g.release = true;
+            SYNC_CV.notify_all();
+        }
+        tq.join().unwrap();
+        tb.join().unwrap();
+        assert_eq!(QOP_DONE.load(Ordering::Acquire), 1);
+        assert_eq!(TRIGGER_ENTERED.load(Ordering::Acquire), 1);
+        assert_eq!(rq.done_seq(), rq.seq);
+        assert_eq!(rb.done_seq(), rb.seq);
+
+        // SAFETY: Destroys context 8, frees ring blobs, and resets global executor callbacks.
+        unsafe {
+            ops().context_destroy.unwrap()(ops().ctx, 8);
+            for r in [&rq, &rb] {
+                ops().blob_destroyed.unwrap()(
+                    ops().ctx,
+                    8,
+                    r.blob_id,
+                    r.v.hdr.cast(),
+                    MN_RING_BLOB_BYTES as u64,
+                );
+            }
+            start_with_dxmt(None, ptr::null(), mock_set_ops, mock_fence_done);
         }
     }
 }

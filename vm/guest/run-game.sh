@@ -99,6 +99,7 @@ if ! grep -q '^"EmulateModeset"="Y"' "$WINEPREFIX/user.reg" 2>/dev/null ||
    ! grep -q '^"ShowCrashDialog"=dword:00000000' "$WINEPREFIX/user.reg" 2>/dev/null ||
    ! grep -q '^"Microsoft YaHei (TrueType)"="msyh.ttf"' "$WINEPREFIX/system.reg" 2>/dev/null ||
    ! grep -qF 'CommonRedist\\XNA\\4.0]' "$WINEPREFIX/system.reg" 2>/dev/null ||
+   ! grep -qF 'CommonRedist\\DirectX\\Jun2010]' "$WINEPREFIX/system.reg" 2>/dev/null ||
    ! sed -n '/^\[Software\\\\Microsoft\\\\Windows NT\\\\CurrentVersion\\\\AeDebug\]/,/^\[/p' "$WINEPREFIX/system.reg" 2>/dev/null | grep -q '^"Auto"="0"' ||
    ! sed -n '/^\[Software\\\\Wow6432Node\\\\Microsoft\\\\Windows NT\\\\CurrentVersion\\\\AeDebug\]/,/^\[/p' "$WINEPREFIX/system.reg" 2>/dev/null | grep -q '^"Auto"="0"'; then
   {
@@ -132,9 +133,10 @@ Symbol:symbol.ttf
 Webdings:webdings.ttf
 Wingdings:wingding.ttf
 FONTS
-    for n in 4.8 4.7.2 4.6.2 4.5.2 4.0 '4.0 Client Profile' 3.5 '3.5 Client Profile' XNA; do
+    for n in 4.8 4.7.2 4.6.2 4.5.2 4.0 '4.0 Client Profile' 3.5 '3.5 Client Profile' XNA DirectX; do
       k=.NET\\$n v=$n
       [ "$n" != XNA ] || k=XNA\\4.0 v=4.0
+      [ "$n" != DirectX ] || k=DirectX\\Jun2010 v=dxsetup
       printf '\n[HKEY_LOCAL_MACHINE\\Software\\Wow6432Node\\Valve\\Steam\\Apps\\CommonRedist\\%s]\n"%s"=dword:00000001\n' "$k" "$v"
     done
   } > /tmp/mn-init.reg
