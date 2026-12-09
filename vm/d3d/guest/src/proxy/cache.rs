@@ -19,6 +19,7 @@ static PRESENTS: AtomicU64 = AtomicU64::new(0);
 
 const D3D12_SLOW_PRESENT_US: u64 = 4_000;
 const D3D12_FAST_PRESENT_US: u64 = 3_500;
+const D3D12_FLOOD_APP_GAP_US: u64 = 2_500;
 const D3D12_THROTTLE_STREAK: u32 = 2;
 const D3D12_RECOVER_STREAK: u32 = 60;
 const D3D12_MAX_BACKOFF: u64 = 1;
@@ -26,6 +27,8 @@ const D3D12_MAX_BACKOFF: u64 = 1;
 static D3D12_SLOW_STREAK: AtomicU32 = AtomicU32::new(0);
 static D3D12_FAST_STREAK: AtomicU32 = AtomicU32::new(0);
 static D3D12_BACKOFF: AtomicU64 = AtomicU64::new(0);
+static D3D12_PRESENT_ENTER_US: AtomicU64 = AtomicU64::new(0);
+static D3D12_PRESENT_EXIT_US: AtomicU64 = AtomicU64::new(0);
 
 fn reset_present_backoff() {
     D3D12_SLOW_STREAK.store(0, Ordering::Release);
@@ -40,10 +43,18 @@ pub extern "C" fn mn_proxy_presents_count() -> u64 {
 }
 
 /// Increments the global present counter unless `DXGI_PRESENT_TEST` is set.
+/// Also records guest `Present()` entry timestamp and immediately clears any latched
+/// `D3D12_BACKOFF` when the inter-present application gap matches gameplay cadence.
 #[unsafe(no_mangle)]
 pub extern "C" fn mn_proxy_note_present(flags: u32) {
     if (flags & DXGI_PRESENT_TEST) == 0 {
         PRESENTS.fetch_add(1, Ordering::Release);
+        let now = now_us();
+        D3D12_PRESENT_ENTER_US.store(now, Ordering::Release);
+        let prev_exit = D3D12_PRESENT_EXIT_US.load(Ordering::Acquire);
+        if prev_exit != 0 && now.saturating_sub(prev_exit) >= D3D12_FLOOD_APP_GAP_US {
+            reset_present_backoff();
+        }
     }
 }
 
@@ -75,6 +86,18 @@ pub extern "C" fn mn_proxy_record_present_latency(
     flags: u32,
 ) {
     if is_d3d12 == 0 || minimised != 0 || (flags & DXGI_PRESENT_TEST) != 0 {
+        return;
+    }
+    let now = now_us();
+    let prev_exit = D3D12_PRESENT_EXIT_US.swap(now, Ordering::AcqRel);
+    let enter = D3D12_PRESENT_ENTER_US.load(Ordering::Acquire);
+    let app_gap_us = if prev_exit != 0 && enter > prev_exit {
+        enter - prev_exit
+    } else {
+        0
+    };
+    if app_gap_us >= D3D12_FLOOD_APP_GAP_US {
+        reset_present_backoff();
         return;
     }
     if host_us > D3D12_SLOW_PRESENT_US {
@@ -1155,6 +1178,8 @@ mod tests {
         prev_slow_streak: u32,
         prev_fast_streak: u32,
         prev_backoff: u64,
+        prev_enter_us: u64,
+        prev_exit_us: u64,
     }
 
     impl ThrottleStateGuard {
@@ -1163,6 +1188,8 @@ mod tests {
                 prev_slow_streak: D3D12_SLOW_STREAK.swap(0, Ordering::AcqRel),
                 prev_fast_streak: D3D12_FAST_STREAK.swap(0, Ordering::AcqRel),
                 prev_backoff: D3D12_BACKOFF.swap(0, Ordering::AcqRel),
+                prev_enter_us: D3D12_PRESENT_ENTER_US.swap(0, Ordering::AcqRel),
+                prev_exit_us: D3D12_PRESENT_EXIT_US.swap(0, Ordering::AcqRel),
             }
         }
     }
@@ -1172,6 +1199,8 @@ mod tests {
             D3D12_SLOW_STREAK.store(self.prev_slow_streak, Ordering::Release);
             D3D12_FAST_STREAK.store(self.prev_fast_streak, Ordering::Release);
             D3D12_BACKOFF.store(self.prev_backoff, Ordering::Release);
+            D3D12_PRESENT_ENTER_US.store(self.prev_enter_us, Ordering::Release);
+            D3D12_PRESENT_EXIT_US.store(self.prev_exit_us, Ordering::Release);
         }
     }
 
@@ -1296,5 +1325,40 @@ mod tests {
         assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 0);
         assert_eq!(D3D12_SLOW_STREAK.load(Ordering::Acquire), 0);
         assert_eq!(D3D12_FAST_STREAK.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn d3d12_drawable_backoff_never_latches_and_clears_at_gameplay_cadence() {
+        let _guard = test_lock();
+        let _state = ThrottleStateGuard::new();
+
+        // Latch backoff via consecutive slow flood presents (app_gap_us == 0).
+        D3D12_BACKOFF.store(1, Ordering::Release);
+        D3D12_SLOW_STREAK.store(1, Ordering::Release);
+        assert_eq!(mn_proxy_max_unshown_drawables(2, 1), 0);
+
+        // Ensure prev_exit != 0 and elapsed >= D3D12_FLOOD_APP_GAP_US deterministically.
+        D3D12_PRESENT_EXIT_US.store(now_us().max(1), Ordering::Release);
+        std::thread::sleep(std::time::Duration::from_millis(4));
+
+        // Entering Present() after >= 2.5 ms of guest app work clears latched backoff immediately.
+        mn_proxy_note_present(0);
+        assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 0);
+        assert_eq!(D3D12_SLOW_STREAK.load(Ordering::Acquire), 0);
+        assert_eq!(mn_proxy_max_unshown_drawables(2, 1), 1);
+
+        // Complete that frame and run additional slow presents at gameplay cadence (>= 2.5 ms gap).
+        mn_proxy_record_present_latency(D3D12_SLOW_PRESENT_US + 5_000, 1, 1, 0, 0);
+        assert_eq!(D3D12_SLOW_STREAK.load(Ordering::Acquire), 0);
+        assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 0);
+
+        for _ in 0..3 {
+            std::thread::sleep(std::time::Duration::from_millis(4));
+            mn_proxy_note_present(0);
+            mn_proxy_record_present_latency(D3D12_SLOW_PRESENT_US + 5_000, 1, 1, 0, 0);
+        }
+        assert_eq!(D3D12_SLOW_STREAK.load(Ordering::Acquire), 0);
+        assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 0);
+        assert_eq!(mn_proxy_max_unshown_drawables(2, 1), 1);
     }
 }
