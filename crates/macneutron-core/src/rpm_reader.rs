@@ -325,7 +325,7 @@ mod tests {
                 count += 1;
                 if paths
                     .iter()
-                    .any(|p| p == "/lib/modules/7.3.4-200.fc44.aarch64/vmlinuz")
+                    .any(|p| p == "/lib/modules/7.3.8-200.fc44.aarch64/vmlinuz")
                 {
                     let mut hash = crate::posix::Sha256::new();
                     while let Some(chunk) = next()? {

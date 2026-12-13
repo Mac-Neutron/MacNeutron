@@ -35,16 +35,22 @@ int main(void) {
     struct mn_sm50_stream_output32 so = {{lo(put(&co, sizeof co)), SM50_SHADER_EMULATE_VERTEX_STREAM_OUTPUT}, 2, 4,
                                          {16, 32, 0, 0}, elems};
     struct mn_sm50_d3d932 d9 = {{lo(put(&so, sizeof so)), SM50_SHADER_D3D9}, 1, {1, 2, 3, 4, 5, 6},
-                                {10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31}};
-    uint32_t first = lo(put(&d9, sizeof d9));
+                                {10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33}};
+    struct mn_sm50_vertex32 vs = {{lo(put(&d9, sizeof d9)), SM50_SHADER_PSO_VERTEX_SHADER}, {0x11, 0x22, 0x33, 0x44}};
+    uint32_t first = lo(put(&vs, sizeof vs));
 
     struct mn_sm50_arg *c = NULL, *a;
 #define NEXT(a) ((a) ? (struct mn_sm50_arg *)(uintptr_t)(a)->next : NULL)
     CHECK(mn_wm_sm50_args32(first, &c) == 0 && c, "a chain converts");
     a = c;
+    struct mn_sm50_vertex *v = (void *)a;
+    CHECK(a && a->type == SM50_SHADER_PSO_VERTEX_SHADER && v->live_output_scalars[0] == 0x11 &&
+          v->live_output_scalars[3] == 0x44 && !memcmp(v->live_output_scalars, vs.live_output_scalars,
+          sizeof v->live_output_scalars), "vertex shader");
+    a = NEXT(a);
     struct mn_sm50_d3d9 *d = (void *)a;
     CHECK(a && a->type == SM50_SHADER_D3D9 && d->stage == 1 && d->vs[0] == 1 && d->vs[5] == 6 && d->ps[0] == 10 &&
-          d->ps[21] == 31 && !memcmp(d->vs, d9.vs, sizeof d->vs) && !memcmp(d->ps, d9.ps, sizeof d->ps), "D3D9 payload");
+          d->ps[23] == 33 && !memcmp(d->vs, d9.vs, sizeof d->vs) && !memcmp(d->ps, d9.ps, sizeof d->ps), "D3D9 payload");
     a = NEXT(a);
     struct mn_sm50_stream_output *o = (void *)a;
     CHECK(a && a->type == SM50_SHADER_EMULATE_VERTEX_STREAM_OUTPUT && o->num_output_slots == 2 && o->num_elements == 4 &&

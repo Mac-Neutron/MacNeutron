@@ -9,10 +9,11 @@ use crate::types::{
     MnSm50Geometry, MnSm50Geometry32, MnSm50GsPassThrough, MnSm50GsPassThrough32,
     MnSm50InputLayout, MnSm50InputLayout32, MnSm50Pixel, MnSm50Pixel32, MnSm50RootSignature,
     MnSm50RootSignature32, MnSm50StreamOutput, MnSm50StreamOutput32, MnSm50Tessellator,
-    MnSm50Tessellator32, MN_WM_SM50_ARGS_MAX, SM50_SHADER_COMMON, SM50_SHADER_D3D9,
-    SM50_SHADER_EMULATE_VERTEX_STREAM_OUTPUT, SM50_SHADER_GS_PASS_THROUGH,
+    MnSm50Tessellator32, MnSm50Vertex, MnSm50Vertex32, MN_WM_SM50_ARGS_MAX, SM50_SHADER_COMMON,
+    SM50_SHADER_D3D9, SM50_SHADER_EMULATE_VERTEX_STREAM_OUTPUT, SM50_SHADER_GS_PASS_THROUGH,
     SM50_SHADER_IA_INPUT_LAYOUT, SM50_SHADER_PSO_GEOMETRY_SHADER, SM50_SHADER_PSO_PIXEL_SHADER,
-    SM50_SHADER_PSO_TESSELLATOR, SM50_SHADER_ROOT_SIGNATURE, SM50_SHADER_ROOT_SIGNATURE2,
+    SM50_SHADER_PSO_TESSELLATOR, SM50_SHADER_PSO_VERTEX_SHADER, SM50_SHADER_ROOT_SIGNATURE,
+    SM50_SHADER_ROOT_SIGNATURE2,
 };
 
 #[inline]
@@ -133,6 +134,14 @@ unsafe fn convert(a: *const MnSm50Arg32, known: &mut bool) -> *mut MnSm50Arg {
                 }
                 d.cast()
             }
+            SM50_SHADER_PSO_VERTEX_SHADER => {
+                let s = &*a.cast::<MnSm50Vertex32>();
+                let d = calloc_node::<MnSm50Vertex>();
+                if !d.is_null() {
+                    (*d).live_output_scalars = s.live_output_scalars;
+                }
+                d.cast()
+            }
             _ => {
                 *known = false;
                 ptr::null_mut()
@@ -196,14 +205,21 @@ mod tests {
     #[cfg(target_pointer_width = "32")]
     #[test]
     fn converts_chain_and_frees_on_32bit() {
-        let mut d3d9 = MnSm50D3d932 {
+        let mut vertex = MnSm50Vertex32 {
             h: MnSm50Arg32 {
                 next: 0,
+                arg_type: SM50_SHADER_PSO_VERTEX_SHADER,
+            },
+            live_output_scalars: [0x11, 0x22, 0x33, 0x44],
+        };
+        let mut d3d9 = MnSm50D3d932 {
+            h: MnSm50Arg32 {
+                next: (&raw mut vertex) as usize as u32,
                 arg_type: SM50_SHADER_D3D9,
             },
             stage: 1,
             vs: [1, 2, 3, 4, 5, 6],
-            ps: [9; 22],
+            ps: [9; 24],
         };
         let common = MnSm50Common32 {
             h: MnSm50Arg32 {
@@ -228,7 +244,11 @@ mod tests {
             assert_eq!(d.arg_type, SM50_SHADER_D3D9);
             assert_eq!(d.stage, 1);
             assert_eq!(d.vs, [1, 2, 3, 4, 5, 6]);
-            assert_eq!(d.ps, [9; 22]);
+            assert_eq!(d.ps, [9; 24]);
+            let v = &*((d.next.0 as usize) as *const MnSm50Vertex);
+            assert_eq!(v.arg_type, SM50_SHADER_PSO_VERTEX_SHADER);
+            assert_eq!(v.live_output_scalars, [0x11, 0x22, 0x33, 0x44]);
+            assert_eq!(v.next.0, 0);
             mn_wm_sm50_args_free(out);
         }
     }

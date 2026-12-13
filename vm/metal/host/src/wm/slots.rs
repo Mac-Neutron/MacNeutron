@@ -12,7 +12,8 @@ use super::marshal::{mn_wm_alloc, mn_wm_bind_out, mn_wm_take};
 use super::types::{
     MnHandle, MnHkind, MnSm50Common, MnSm50Compile, MnSm50Compile2, MnSm50D3d9, MnSm50Geometry,
     MnSm50GsPassThrough, MnSm50InputLayout, MnSm50Pixel, MnSm50RootSignature, MnSm50StreamOutput,
-    MnSm50Tessellator, MnWmState, MtlShaderReflection, MtlSm50ShaderArgument, NtStatus,
+    MnSm50Tessellator, MnSm50Vertex, MnWmState, MtlShaderReflection, MtlSm50ShaderArgument,
+    NtStatus,
     Sm50CompiledBitcode, Sm50DestroyBitcodeParams, Sm50DestroyParams, Sm50FreeErrorParams,
     Sm50GetArgumentsInfoParams, Sm50GetCompiledBitcodeParams, Sm50GetErrorMessageParams,
     Sm50IaInputElement, Sm50InitializeParams, Sm50StreamOutputElement, UnixcallCacheAllocInit,
@@ -24,7 +25,8 @@ use super::types::{
     MN_STATUS_UNSUCCESSFUL, SM50_SHADER_COMMON, SM50_SHADER_D3D9,
     SM50_SHADER_EMULATE_VERTEX_STREAM_OUTPUT, SM50_SHADER_GS_PASS_THROUGH,
     SM50_SHADER_IA_INPUT_LAYOUT, SM50_SHADER_PSO_GEOMETRY_SHADER, SM50_SHADER_PSO_PIXEL_SHADER,
-    SM50_SHADER_PSO_TESSELLATOR, SM50_SHADER_ROOT_SIGNATURE, SM50_SHADER_ROOT_SIGNATURE2, WMF_IN,
+    SM50_SHADER_PSO_TESSELLATOR, SM50_SHADER_PSO_VERTEX_SHADER, SM50_SHADER_ROOT_SIGNATURE,
+    SM50_SHADER_ROOT_SIGNATURE2, WMF_IN,
     WMF_OUT, WMF_STR_IN,
 };
 
@@ -99,7 +101,7 @@ const fn arg_plain(size: usize) -> ArgType {
     }
 }
 
-const ARG_TYPES: [ArgType; 11] = [
+const ARG_TYPES: [ArgType; 12] = [
     // 0: unused
     ARG_EMPTY,
     // 1: SM50_SHADER_EMULATE_VERTEX_STREAM_OUTPUT
@@ -146,6 +148,8 @@ const ARG_TYPES: [ArgType; 11] = [
     },
     // 10: SM50_SHADER_D3D9
     arg_plain(size_of::<MnSm50D3d9>()),
+    // 11: SM50_SHADER_PSO_VERTEX_SHADER
+    arg_plain(size_of::<MnSm50Vertex>()),
 ];
 
 const _: () = {
@@ -159,6 +163,7 @@ const _: () = {
     assert!(SM50_SHADER_ROOT_SIGNATURE == 8);
     assert!(SM50_SHADER_ROOT_SIGNATURE2 == 9);
     assert!(SM50_SHADER_D3D9 == 10);
+    assert!(SM50_SHADER_PSO_VERTEX_SHADER == 11);
 };
 
 /// # Safety
@@ -1013,6 +1018,10 @@ mod tests {
                 arg_payload(at, node.as_ptr()),
                 2 * size_of::<Sm50IaInputElement>() as u64
             );
+            node[8..12].copy_from_slice(&SM50_SHADER_PSO_VERTEX_SHADER.to_le_bytes());
+            let vt = arg_type(node.as_ptr()).expect("arg type 11");
+            assert_eq!(vt.size as usize, size_of::<MnSm50Vertex>());
+            assert_eq!(arg_payload(vt, node.as_ptr()), 0);
         }
     }
 }

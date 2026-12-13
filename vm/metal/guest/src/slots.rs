@@ -13,7 +13,7 @@ use crate::types::{
     mn_gh_tag, mn_gh_value, AlignU64, MnHandle, MnSm50Common, MnSm50Compile, MnSm50Compile2,
     MnSm50D3d9, MnSm50Geometry, MnSm50GetArgumentsInfo, MnSm50GetCompiledBitcode,
     MnSm50GetErrorMessage, MnSm50GsPassThrough, MnSm50Initialize, MnSm50InputLayout, MnSm50Pixel,
-    MnSm50RootSignature, MnSm50StreamOutput, MnSm50Tessellator, MnWmOut, MtlShaderReflection,
+    MnSm50RootSignature, MnSm50StreamOutput, MnSm50Tessellator, MnSm50Vertex, MnWmOut, MtlShaderReflection,
     MtlSm50ShaderArgument, NtStatus, ObjHandle, Sm50CompiledBitcode, Sm50IaInputElement,
     Sm50StreamOutputElement, UnixcallEnumerate, UnixcallMtlLibraryNewFunctionWithConstants,
     WmtFunctionConstant, MN_GH_FORMAT, MN_GH_PTR, MN_OP_WM, MN_OWN_AUTORELEASED, MN_OWN_PLUS1,
@@ -21,7 +21,8 @@ use crate::types::{
     MN_STATUS_NOT_IMPLEMENTED, MN_STATUS_UNSUCCESSFUL, MN_WM_MAX_OUTS, SM50_SHADER_COMMON,
     SM50_SHADER_D3D9, SM50_SHADER_EMULATE_VERTEX_STREAM_OUTPUT, SM50_SHADER_GS_PASS_THROUGH,
     SM50_SHADER_IA_INPUT_LAYOUT, SM50_SHADER_PSO_GEOMETRY_SHADER, SM50_SHADER_PSO_PIXEL_SHADER,
-    SM50_SHADER_PSO_TESSELLATOR, SM50_SHADER_ROOT_SIGNATURE, SM50_SHADER_ROOT_SIGNATURE2, WMF_IN,
+    SM50_SHADER_PSO_TESSELLATOR, SM50_SHADER_PSO_VERTEX_SHADER, SM50_SHADER_ROOT_SIGNATURE,
+    SM50_SHADER_ROOT_SIGNATURE2, WMF_IN,
     WMF_OUT, WMT_DATA_TYPE_BOOL, WMT_DATA_TYPE_CHAR, WMT_DATA_TYPE_FLOAT, WMT_DATA_TYPE_HALF,
     WMT_DATA_TYPE_INT, WMT_DATA_TYPE_SHORT, WMT_DATA_TYPE_UCHAR, WMT_DATA_TYPE_UINT,
     WMT_DATA_TYPE_USHORT,
@@ -121,7 +122,7 @@ impl ArgType {
     };
 }
 
-const ARG_TYPES: [ArgType; 11] = [
+const ARG_TYPES: [ArgType; 12] = [
     ArgType::EMPTY,
     // 1: SM50_SHADER_EMULATE_VERTEX_STREAM_OUTPUT
     ArgType {
@@ -203,6 +204,14 @@ const ARG_TYPES: [ArgType; 11] = [
         count_width: 0,
         elem: 0,
     },
+    // 11: SM50_SHADER_PSO_VERTEX_SHADER
+    ArgType {
+        size: size_of::<MnSm50Vertex>() as u8,
+        payload: 0,
+        count: 0,
+        count_width: 0,
+        elem: 0,
+    },
 ];
 
 // Compile-time guard that arg_type indices match constants.
@@ -217,6 +226,7 @@ const _: () = {
     assert!(SM50_SHADER_ROOT_SIGNATURE == 8);
     assert!(SM50_SHADER_ROOT_SIGNATURE2 == 9);
     assert!(SM50_SHADER_D3D9 == 10);
+    assert!(SM50_SHADER_PSO_VERTEX_SHADER == 11);
 };
 
 #[inline]

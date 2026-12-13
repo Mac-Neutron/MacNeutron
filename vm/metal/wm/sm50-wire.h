@@ -40,8 +40,9 @@ struct mn_sm50_tessellator { MN_SM50_ARG; uint32_t max_potential_tess_factor; };
 struct mn_sm50_root_signature { MN_SM50_ARG; uint64_t bytecode, bytecode_length; };
 /* D3D9's specialization: bytes, built by the guest facade without the translator's crates (airconv_public.h). */
 #define MN_SM50_D3D9_VS 6
-#define MN_SM50_D3D9_PS 22
+#define MN_SM50_D3D9_PS 24
 struct mn_sm50_d3d9 { MN_SM50_ARG; uint32_t stage; uint8_t vs[MN_SM50_D3D9_VS]; uint8_t ps[MN_SM50_D3D9_PS]; };
+struct mn_sm50_vertex { MN_SM50_ARG; uint32_t live_output_scalars[4]; };
 
 #if defined(__i386__)
 _Static_assert(offsetof(struct mn_sm50_arg, type) == 8 && sizeof(struct mn_sm50_arg) == 16,
@@ -119,6 +120,8 @@ MN_SAME(mn_sm50_d3d9, SM50_SHADER_D3D9_DATA, ps)
 _Static_assert(sizeof(((struct SM50_SHADER_D3D9_DATA *)0)->vs) == MN_SM50_D3D9_VS &&
                sizeof(((struct SM50_SHADER_D3D9_DATA *)0)->ps) == MN_SM50_D3D9_PS, "D3D9 specialization lengths");
 _Static_assert(sizeof(struct mn_sm50_d3d9) < 256, "arg_type.size is a uint8_t");
+MN_SAME_SIZE(mn_sm50_vertex, SM50_SHADER_PSO_VERTEX_SHADER_DATA)
+MN_SAME(mn_sm50_vertex, SM50_SHADER_PSO_VERTEX_SHADER_DATA, live_output_scalars)
 #undef MN_SAME
 #undef MN_SAME_SIZE
 #undef MN_SAME2

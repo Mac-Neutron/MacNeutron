@@ -1429,9 +1429,10 @@ pub const SM50_SHADER_PSO_TESSELLATOR: u32 = 7;
 pub const SM50_SHADER_ROOT_SIGNATURE: u32 = 8;
 pub const SM50_SHADER_ROOT_SIGNATURE2: u32 = 9;
 pub const SM50_SHADER_D3D9: u32 = 10;
+pub const SM50_SHADER_PSO_VERTEX_SHADER: u32 = 11;
 
 pub const MN_SM50_D3D9_VS: usize = 6;
-pub const MN_SM50_D3D9_PS: usize = 22;
+pub const MN_SM50_D3D9_PS: usize = 24;
 pub const MN_WM_SM50_ARGS_MAX: i32 = 64;
 
 #[repr(C)]
@@ -1641,6 +1642,14 @@ pub struct MnSm50D3d9 {
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
+pub struct MnSm50Vertex {
+    pub next: AlignU64,
+    pub arg_type: u32,
+    pub live_output_scalars: [u32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Sm50InitializeParams32 {
     pub bytecode: u32,
     pub bytecode_size: u32,
@@ -1828,6 +1837,13 @@ pub struct MnSm50D3d932 {
     pub stage: u32,
     pub vs: [u8; MN_SM50_D3D9_VS],
     pub ps: [u8; MN_SM50_D3D9_PS],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MnSm50Vertex32 {
+    pub h: MnSm50Arg32,
+    pub live_output_scalars: [u32; 4],
 }
 
 // ---- drm.h & virtgpu_drm.h ----
@@ -2299,6 +2315,8 @@ const _: () = {
     assert!(size_of::<MnSm50Tessellator>() == 16);
     assert!(size_of::<MnSm50RootSignature>() == 32);
     assert!(size_of::<MnSm50D3d9>() == 48);
+    assert!(size_of::<MnSm50Vertex>() == 32);
+    assert!(offset_of!(MnSm50Vertex, live_output_scalars) == 12);
     assert!(size_of::<Sm50CompiledBitcode>() == 16);
     assert!(size_of::<MtlShaderReflection>() == 72);
     assert!(size_of::<MtlSm50ShaderArgument>() == 16);
@@ -2329,10 +2347,12 @@ const _: () = {
     assert!(size_of::<MnSm50Geometry32>() == 12);
     assert!(size_of::<MnSm50Tessellator32>() == 12);
     assert!(size_of::<MnSm50RootSignature32>() == 16);
-    assert!(size_of::<MnSm50D3d932>() == 40);
+    assert!(size_of::<MnSm50D3d932>() == 44);
     assert!(offset_of!(MnSm50D3d932, stage) == 8);
     assert!(offset_of!(MnSm50D3d932, vs) == 12);
     assert!(offset_of!(MnSm50D3d932, ps) == 18);
+    assert!(size_of::<MnSm50Vertex32>() == 24);
+    assert!(offset_of!(MnSm50Vertex32, live_output_scalars) == 8);
 
     // virtgpu_drm.h
     assert!(size_of::<DrmGemClose>() == 8);

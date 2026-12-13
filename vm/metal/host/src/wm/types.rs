@@ -745,9 +745,10 @@ pub const SM50_SHADER_PSO_TESSELLATOR: u32 = 7;
 pub const SM50_SHADER_ROOT_SIGNATURE: u32 = 8;
 pub const SM50_SHADER_ROOT_SIGNATURE2: u32 = 9;
 pub const SM50_SHADER_D3D9: u32 = 10;
+pub const SM50_SHADER_PSO_VERTEX_SHADER: u32 = 11;
 
 pub const MN_SM50_D3D9_VS: usize = 6;
-pub const MN_SM50_D3D9_PS: usize = 22;
+pub const MN_SM50_D3D9_PS: usize = 24;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1018,6 +1019,14 @@ pub struct MnSm50D3d9 {
     pub ps: [u8; MN_SM50_D3D9_PS],
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct MnSm50Vertex {
+    pub next: u64,
+    pub arg_type: u32,
+    pub live_output_scalars: [u32; 4],
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1190,5 +1199,7 @@ mod tests {
         assert_eq!(offset_of!(MnSm50D3d9, stage), 12);
         assert_eq!(offset_of!(MnSm50D3d9, vs), 16);
         assert_eq!(offset_of!(MnSm50D3d9, ps), 22);
+        assert_eq!(size_of::<MnSm50Vertex>(), 32);
+        assert_eq!(offset_of!(MnSm50Vertex, live_output_scalars), 12);
     }
 }
