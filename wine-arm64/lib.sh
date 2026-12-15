@@ -1,6 +1,16 @@
 # Shared by wine-arm64/build.sh, bundle.sh, export.sh, tests and the release scripts (sourced). Messages go to stderr.
 die() { echo "wine-arm64: $*" >&2; exit 1; }
 
+if [ -z "${DEVELOPER_DIR:-}" ] && ! /usr/bin/xcrun --find clang >/dev/null 2>&1; then
+  for d in /Applications/Xcode.app/Contents/Developer /Library/Developer/CommandLineTools; do
+    if [ -d "$d" ]; then
+      DEVELOPER_DIR=$d
+      export DEVELOPER_DIR
+      break
+    fi
+  done
+fi
+
 # Tools the build needs, collected so one run names every missing one (die_if_missing); never installed here.
 missing=""
 need_tool() {  # need_tool <command> <brew formula> [keg]

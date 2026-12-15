@@ -5,6 +5,15 @@
 # file goes in on stdin, with its folder on the include path (its quoted includes) and its own name as the main file's
 # (the module name and static initialisers' names stay as they were): the same module without that path. Anything
 # else is xcrun's.
+if [ -z "${DEVELOPER_DIR:-}" ] && ! /usr/bin/xcrun --find clang >/dev/null 2>&1; then
+  for d in /Applications/Xcode.app/Contents/Developer /Library/Developer/CommandLineTools; do
+    if [ -d "$d" ]; then
+      DEVELOPER_DIR=$d
+      export DEVELOPER_DIR
+      break
+    fi
+  done
+fi
 if [ $# -ge 7 ] && [ "$1 $2 $3 $4 $6" = "-sdk macosx metal -o -c" ]; then
   out=$5 in=$7
   shift 7
