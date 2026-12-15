@@ -1284,6 +1284,13 @@ static D3D12_COMMAND_QUEUE_DESC *STDMETHODCALLTYPE queue_desc(mn_proxy *This, D3
     return ret;
 }
 
+static const void *px_execute_command_lists;
+static void STDMETHODCALLTYPE execute_command_lists(mn_proxy *This, UINT count,
+                                                    ID3D12CommandList *const *lists) {
+    if (count) core::mn_proxy_note_queue_execute();
+    PX(execute_command_lists, px_execute_command_lists)(This, count, lists);
+}
+
 static const void *px_video_memory;
 static HRESULT STDMETHODCALLTYPE video_memory(mn_proxy *This, UINT node, DXGI_MEMORY_SEGMENT_GROUP group,
                                               DXGI_QUERY_VIDEO_MEMORY_INFO *out) {
@@ -1474,6 +1481,7 @@ const void *mn_d3d_special(const char *name, const void *fallback) {
         {"ID3D12Device::GetDeviceRemovedReason", (const void *)removed_reason, &px_removed_reason},
         {"ID3D12CommandQueue::GetTimestampFrequency", (const void *)frequency, &px_frequency},
         {"ID3D12CommandQueue::GetDesc", (const void *)queue_desc, &px_queue_desc},
+        {"ID3D12CommandQueue::ExecuteCommandLists", (const void *)execute_command_lists, &px_execute_command_lists},
         {"ID3D12Resource::GetDesc", (const void *)resource_desc, &px_resource_desc},
         {"IDXGIAdapter3::QueryVideoMemoryInfo", (const void *)video_memory, &px_video_memory},
         {"IDXGIAdapter3::SetVideoMemoryReservation", (const void *)reservation, &px_reservation},

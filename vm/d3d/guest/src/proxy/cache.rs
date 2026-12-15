@@ -30,6 +30,7 @@ static D3D12_FAST_STREAK: AtomicU32 = AtomicU32::new(0);
 static D3D12_BACKOFF: AtomicU64 = AtomicU64::new(0);
 static D3D12_PRESENT_ENTER_US: AtomicU64 = AtomicU64::new(0);
 static D3D12_PRESENT_EXIT_US: AtomicU64 = AtomicU64::new(0);
+static D3D12_HAD_QUEUE_WORK: AtomicU32 = AtomicU32::new(0);
 
 fn reset_present_backoff() {
     D3D12_SLOW_STREAK.store(0, Ordering::Release);
@@ -59,20 +60,28 @@ pub extern "C" fn mn_proxy_note_present(flags: u32) {
     }
 }
 
+/// Marks that D3D12 GPU work (`ID3D12CommandQueue::ExecuteCommandLists`) was submitted
+/// prior to the next swapchain `Present()`.
+#[unsafe(no_mangle)]
+pub extern "C" fn mn_proxy_note_queue_execute() {
+    D3D12_HAD_QUEUE_WORK.store(1, Ordering::Release);
+}
+
 /// Returns the maximum unshown drawables permitted ahead of a guest present.
 ///
 /// For D3D12 on a 3-drawable `CAMetalLayer` (`default_max_unshown == 2`), reserves 1 free
 /// drawable slot (`d3d12_base = 1`, allowing 2 unshown drawables in `CAImageQueue` after
 /// `Present` increments `d0` plus 1 free drawable so `CAImageQueue` never evicts an
-/// uncomposited drawable when GPU-bound `< 120 FPS`). All D3D12 swapchains (waitable-paced
-/// and non-waitable alike) back off by up to `D3D12_MAX_BACKOFF` (`1`, down to `0`) during
-/// synthetic present floods (`< 1.0 ms` inter-present gap when waitable-paced, `< 2.5 ms`
-/// otherwise) when consecutive slow queued host presents are observed.
+/// uncomposited drawable when GPU-bound `< 120 FPS`). Waitable-paced D3D12 swapchains
+/// that executed queue work stay at `d3d12_base`; otherwise D3D12 swapchains back off by
+/// up to `D3D12_MAX_BACKOFF` (`1`, down to `0`) during synthetic present floods (`< 1.0 ms`
+/// inter-present gap when waitable-paced, `< 2.5 ms` otherwise) when consecutive slow
+/// queued host presents are observed.
 #[unsafe(no_mangle)]
 pub extern "C" fn mn_proxy_max_unshown_drawables(
     default_max_unshown: u64,
     is_d3d12: u8,
-    _waitable_paced: u8,
+    waitable_paced: u8,
 ) -> u64 {
     if is_d3d12 == 0 {
         default_max_unshown
@@ -82,7 +91,11 @@ pub extern "C" fn mn_proxy_max_unshown_drawables(
         } else {
             default_max_unshown
         };
-        d3d12_base.saturating_sub(D3D12_BACKOFF.load(Ordering::Acquire).min(1))
+        if waitable_paced != 0 && D3D12_HAD_QUEUE_WORK.load(Ordering::Acquire) != 0 {
+            d3d12_base
+        } else {
+            d3d12_base.saturating_sub(D3D12_BACKOFF.load(Ordering::Acquire).min(1))
+        }
     }
 }
 
@@ -100,6 +113,7 @@ pub extern "C" fn mn_proxy_record_present_latency(
     if is_d3d12 == 0 || minimised != 0 || (flags & DXGI_PRESENT_TEST) != 0 {
         return;
     }
+    let had_queue_work = D3D12_HAD_QUEUE_WORK.swap(0, Ordering::AcqRel) != 0;
     let now = now_us();
     let prev_exit = D3D12_PRESENT_EXIT_US.swap(now, Ordering::AcqRel);
     let enter = D3D12_PRESENT_ENTER_US.load(Ordering::Acquire);
@@ -113,7 +127,7 @@ pub extern "C" fn mn_proxy_record_present_latency(
     } else {
         D3D12_FLOOD_APP_GAP_US
     };
-    if app_gap_us >= flood_gap_us {
+    if (waitable_paced != 0 && had_queue_work) || app_gap_us >= flood_gap_us {
         reset_present_backoff();
         return;
     }
@@ -1199,6 +1213,7 @@ mod tests {
 
     impl ThrottleStateGuard {
         fn new() -> Self {
+            D3D12_HAD_QUEUE_WORK.store(0, Ordering::Release);
             Self {
                 prev_slow_streak: D3D12_SLOW_STREAK.swap(0, Ordering::AcqRel),
                 prev_fast_streak: D3D12_FAST_STREAK.swap(0, Ordering::AcqRel),
@@ -1211,6 +1226,7 @@ mod tests {
 
     impl Drop for ThrottleStateGuard {
         fn drop(&mut self) {
+            D3D12_HAD_QUEUE_WORK.store(0, Ordering::Release);
             D3D12_SLOW_STREAK.store(self.prev_slow_streak, Ordering::Release);
             D3D12_FAST_STREAK.store(self.prev_fast_streak, Ordering::Release);
             D3D12_BACKOFF.store(self.prev_backoff, Ordering::Release);
@@ -1422,5 +1438,49 @@ mod tests {
         assert_eq!(D3D12_SLOW_STREAK.load(Ordering::Acquire), 0);
         assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 0);
         assert_eq!(mn_proxy_max_unshown_drawables(2, 1, 1), 1);
+    }
+
+    #[test]
+    fn d3d12_waitable_with_queue_work_never_latches_backoff_even_at_sub_ms_reentry() {
+        let _guard = test_lock();
+        let _state = ThrottleStateGuard::new();
+
+        // 1. Pre-latched D3D12_BACKOFF = 1 is immediately bypassed and cleared on the very first
+        // waitable frame that executed queue work.
+        D3D12_BACKOFF.store(1, Ordering::Release);
+        D3D12_SLOW_STREAK.store(1, Ordering::Release);
+        D3D12_FAST_STREAK.store(5, Ordering::Release);
+        mn_proxy_note_queue_execute();
+        mn_proxy_note_present(0);
+        assert_eq!(mn_proxy_max_unshown_drawables(2, 1, 1), 1);
+        mn_proxy_record_present_latency(12_000, 1, 1, 1, 0, 0);
+        assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 0);
+        assert_eq!(D3D12_SLOW_STREAK.load(Ordering::Acquire), 0);
+        assert_eq!(D3D12_FAST_STREAK.load(Ordering::Acquire), 0);
+
+        // 2. 10 consecutive slow waitable frames with queue work and sub-ms re-entry never
+        // increment D3D12_SLOW_STREAK or D3D12_BACKOFF.
+        for _ in 0..10 {
+            mn_proxy_note_queue_execute();
+            mn_proxy_note_present(0);
+            assert_eq!(mn_proxy_max_unshown_drawables(2, 1, 1), 1);
+            mn_proxy_record_present_latency(12_000, 1, 1, 1, 0, 0);
+            assert_eq!(D3D12_SLOW_STREAK.load(Ordering::Acquire), 0);
+            assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 0);
+        }
+
+        // 3. Zero-queue-work waitable floods (no mn_proxy_note_queue_execute()) still latch
+        // D3D12_BACKOFF = 1 on the 2nd slow present.
+        mn_proxy_note_present(0);
+        assert_eq!(mn_proxy_max_unshown_drawables(2, 1, 1), 1);
+        mn_proxy_record_present_latency(12_000, 1, 1, 1, 0, 0);
+        assert_eq!(D3D12_SLOW_STREAK.load(Ordering::Acquire), 1);
+        assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 0);
+
+        mn_proxy_note_present(0);
+        assert_eq!(mn_proxy_max_unshown_drawables(2, 1, 1), 1);
+        mn_proxy_record_present_latency(12_000, 1, 1, 1, 0, 0);
+        assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 1);
+        assert_eq!(mn_proxy_max_unshown_drawables(2, 1, 1), 0);
     }
 }

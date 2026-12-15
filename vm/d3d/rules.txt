@@ -212,6 +212,7 @@ ID3D12PipelineLibrary1::LoadPipeline special
 # Queue operations (Task 9): queued, then flushed with MN_REC_SUBMIT, which first runs every other ring of the context
 # up to what it published: whatever any thread did before them runs before them.
 ID3D12CommandQueue::ExecuteCommandLists submit
+ID3D12CommandQueue::ExecuteCommandLists wrap
 ID3D12CommandQueue::Signal submit
 ID3D12CommandQueue::Wait submit
 # CPU descriptor writes (M2's final review; M3 Task 5): each runs every ring of the context first, then itself, as a
