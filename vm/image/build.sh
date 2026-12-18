@@ -193,6 +193,10 @@ done
 sudo gcc -O2 -Wl,-u,main -o "$WORK/root/usr/libexec/tso-litmus" "$IMAGE_LIBS/libmn_tso_litmus_aarch64.a" -lpthread -ldl -lm
 sudo gcc -O2 -Wl,-u,main -o "$WORK/root/usr/libexec/mn-clock-sync" "$IMAGE_LIBS/libmn_clock_sync_aarch64.a" -lpthread -ldl -lm
 sudo gcc -O2 -Wl,-u,main -o "$WORK/root/usr/libexec/mn-pad" "$IMAGE_LIBS/libmn_pad_aarch64.a" -lpthread -ldl -lm
+if [ "${MACNEUTRON_PROFILE:-std}" = p ]; then
+  sudo strip --strip-debug "$WORK/root/usr/libexec/tso-litmus" \
+    "$WORK/root/usr/libexec/mn-clock-sync" "$WORK/root/usr/libexec/mn-pad"
+fi
 "$WORK/root/usr/libexec/mn-pad" --selftest
 sudo systemctl --root="$WORK/root" enable mn-runner.service mn-tso-check.service mn-net.service
 sudo systemd-sysusers --root="$WORK/root"  # our mn user (rootfs/usr/lib/sysusers.d) in the image's passwd
