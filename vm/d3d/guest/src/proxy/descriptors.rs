@@ -4,7 +4,7 @@ use core::cell::Cell;
 use core::ffi::c_void;
 use core::mem::{offset_of, size_of};
 use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use super::registry::MnObj;
@@ -94,7 +94,8 @@ struct SpanSnap<'a> {
 
 static SPANS: [HeapSpan; MAX_SPANS] = [const { HeapSpan::new() }; MAX_SPANS];
 static NSPANS: AtomicU32 = AtomicU32::new(0);
-static SPANS_LOCK: Mutex<()> = Mutex::new(());
+static SPAN_GEN: AtomicUsize = AtomicUsize::new(1);
+static SPANS_FREE: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 static INCS: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 static DESC_WRITE_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -129,8 +130,28 @@ fn fast_flags() -> u32 {
     )
 }
 
+#[inline]
+fn span_contains(sp: &HeapSpan, h: u64, count: u64, inc: u32) -> Option<bool> {
+    let end = sp.end.load(Ordering::Acquire);
+    if h >= end {
+        return None;
+    }
+    let start = sp.start.load(Ordering::Relaxed);
+    if h >= start {
+        let span_end = (count - 1)
+            .checked_mul(u64::from(inc))
+            .and_then(|off| h.checked_add(off));
+        Some(matches!(span_end, Some(last) if last < end))
+    } else {
+        None
+    }
+}
+
 /// Finds the newest registered heap span containing `[h, h + (count - 1) * inc]`.
 pub(crate) fn span_of(h: u64, count: u64, heap_type: u32) -> Option<&'static HeapSpan> {
+    thread_local! {
+        static LAST_SPAN: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    }
     let inc = if heap_type < 4 {
         INCS[heap_type as usize].load(Ordering::Acquire)
     } else {
@@ -139,20 +160,25 @@ pub(crate) fn span_of(h: u64, count: u64, heap_type: u32) -> Option<&'static Hea
     if inc == 0 || count == 0 {
         return None;
     }
-    let mut i = NSPANS.load(Ordering::Acquire) as usize;
+    let gen = SPAN_GEN.load(Ordering::Acquire);
+    let n = NSPANS.load(Ordering::Acquire) as usize;
+    if n == 0 {
+        return None;
+    }
+    let (hint, hint_gen) = LAST_SPAN.with(Cell::get);
+    if hint_gen == gen && hint < n {
+        let sp = &SPANS[hint];
+        if let Some(fits) = span_contains(sp, h, count, inc) {
+            return if fits { Some(sp) } else { None };
+        }
+    }
+    let mut i = n;
     while i > 0 {
         i -= 1;
         let sp = &SPANS[i];
-        let start = sp.start.load(Ordering::Relaxed);
-        let end = sp.end.load(Ordering::Relaxed);
-        if h >= start && h < end {
-            let span_end = (count - 1)
-                .checked_mul(u64::from(inc))
-                .and_then(|off| h.checked_add(off));
-            return match span_end {
-                Some(last) if last < end => Some(sp),
-                _ => None,
-            };
+        if let Some(fits) = span_contains(sp, h, count, inc) {
+            LAST_SPAN.with(|c| c.set((i, gen)));
+            return if fits { Some(sp) } else { None };
         }
     }
     None
@@ -249,6 +275,29 @@ pub extern "C" fn mn_proxy_set_descriptor_inc(heap_type: u32, inc: u32) {
     }
 }
 
+/// Marks a `HeapSpan` slot reusable when its owning `ID3D12DescriptorHeap` `MnObj` is destroyed.
+pub(crate) fn release_heap_span(idx: u32) {
+    if idx == u32::MAX {
+        return;
+    }
+    let idx = idx as usize;
+    let mut free_list = SPANS_FREE.lock().unwrap_or_else(|e| e.into_inner());
+    let n = NSPANS.load(Ordering::Relaxed) as usize;
+    if idx >= n {
+        return;
+    }
+    // Always invalidate `end` so a destroyed heap's range can never match future `span_of` lookups,
+    // even if `inflight != 0` prevents immediate slot reuse.
+    SPANS[idx].end.store(0, Ordering::Release);
+    if SPANS[idx].inflight.load(Ordering::Acquire) == 0 {
+        SPANS[idx].start.store(0, Ordering::Relaxed);
+        SPANS[idx].visible.store(false, Ordering::Relaxed);
+        SPANS[idx].dirty.store(0, Ordering::Relaxed);
+        free_list.push(idx);
+    }
+    SPAN_GEN.fetch_add(1, Ordering::Release);
+}
+
 /// Checks if `proxy` already cached its heap CPU start; if so, writes `*ret_ptr` (`SIZE_T`) and returns `1`.
 ///
 /// # Safety
@@ -263,10 +312,10 @@ pub unsafe extern "C" fn mn_proxy_heap_start_cached(
     }
     // SAFETY: [Category 3/4 — Dereference] `proxy` and its `MnObj` are live.
     let o = unsafe { &*((*proxy).obj.cast::<MnObj>()) };
-    let guard = o.inner.lock().unwrap_or_else(|e| e.into_inner());
-    if guard.heap_start != 0 {
+    let hs = o.heap_start.load(Ordering::Acquire);
+    if hs != 0 {
         // SAFETY: [Category 3/6 — Dereference] `ret_ptr` is non-null and writable.
-        unsafe { *ret_ptr = guard.heap_start as usize };
+        unsafe { *ret_ptr = hs as usize };
         1
     } else {
         0
@@ -298,30 +347,80 @@ pub unsafe extern "C" fn mn_proxy_heap_start_record(
     } else {
         mn_proxy_descriptor_inc(heap_type)
     };
-    if start_ptr != 0 && resolved_inc != 0 {
+    // SAFETY: [Category 3/4 — Dereference] `proxy` and its `MnObj` are live.
+    let o = unsafe { &*((*proxy).obj.cast::<MnObj>()) };
+    if start_ptr != 0
+        && resolved_inc != 0
+        && (o.span_idx.load(Ordering::Acquire) == u32::MAX
+            || o.heap_start.load(Ordering::Acquire) != start_ptr)
+    {
         if let Some(end_ptr) = u64::from(num_descriptors)
             .checked_mul(u64::from(resolved_inc))
             .and_then(|byte_len| start_ptr.checked_add(byte_len))
         {
-            let _lock = SPANS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            let n = NSPANS.load(Ordering::Relaxed) as usize;
-            if n < MAX_SPANS {
-                SPANS[n].start.store(start_ptr, Ordering::Relaxed);
-                SPANS[n].end.store(end_ptr, Ordering::Relaxed);
-                SPANS[n].visible.store(
+            let mut free_list = SPANS_FREE.lock().unwrap_or_else(|e| e.into_inner());
+            let prev_idx = o.span_idx.load(Ordering::Relaxed);
+            if prev_idx != u32::MAX && o.heap_start.load(Ordering::Acquire) == start_ptr {
+                return;
+            }
+            if prev_idx != u32::MAX {
+                let p = prev_idx as usize;
+                let n_cur = NSPANS.load(Ordering::Relaxed) as usize;
+                if p < n_cur {
+                    SPANS[p].end.store(0, Ordering::Release);
+                    if SPANS[p].inflight.load(Ordering::Acquire) == 0 {
+                        SPANS[p].start.store(0, Ordering::Relaxed);
+                        SPANS[p].visible.store(false, Ordering::Relaxed);
+                        SPANS[p].dirty.store(0, Ordering::Relaxed);
+                        free_list.push(p);
+                    }
+                }
+                o.span_idx.store(u32::MAX, Ordering::Relaxed);
+            }
+            let slot = if let Some(idx) = free_list.pop() {
+                Some((idx, false))
+            } else {
+                let n = NSPANS.load(Ordering::Relaxed) as usize;
+                if n < MAX_SPANS {
+                    Some((n, true))
+                } else {
+                    None
+                }
+            };
+            if let Some((idx, bump_n)) = slot {
+                let n_scan = NSPANS.load(Ordering::Relaxed) as usize;
+                for k in 0..n_scan {
+                    if k == idx {
+                        continue;
+                    }
+                    let k_end = SPANS[k].end.load(Ordering::Relaxed);
+                    if k_end == 0 {
+                        continue;
+                    }
+                    let k_start = SPANS[k].start.load(Ordering::Relaxed);
+                    if k_start < end_ptr && start_ptr < k_end {
+                        SPANS[k].end.store(0, Ordering::Release);
+                    }
+                }
+                SPANS[idx].start.store(start_ptr, Ordering::Relaxed);
+                SPANS[idx].visible.store(
                     (heap_flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE) != 0,
                     Ordering::Relaxed,
                 );
-                SPANS[n].inflight.store(0, Ordering::Relaxed);
-                SPANS[n].dirty.store(0, Ordering::Relaxed);
-                NSPANS.store((n + 1) as u32, Ordering::Release);
+                SPANS[idx].inflight.store(0, Ordering::Relaxed);
+                SPANS[idx].dirty.store(0, Ordering::Relaxed);
+                SPANS[idx].end.store(end_ptr, Ordering::Release);
+                if bump_n {
+                    NSPANS.store((idx + 1) as u32, Ordering::Release);
+                }
+                o.span_idx.store(idx as u32, Ordering::Release);
             }
+            SPAN_GEN.fetch_add(1, Ordering::Release);
+            o.heap_start.store(start_ptr, Ordering::Release);
+            return;
         }
     }
-    // SAFETY: [Category 3/4 — Dereference] `proxy` and its `MnObj` are live.
-    let o = unsafe { &*((*proxy).obj.cast::<MnObj>()) };
-    let mut guard = o.inner.lock().unwrap_or_else(|e| e.into_inner());
-    guard.heap_start = start_ptr;
+    o.heap_start.store(start_ptr, Ordering::Release);
 }
 
 /// Dispatches a `Create*View` / `CreateSampler` descriptor write with span-aware async vs handoff flags.
@@ -634,11 +733,13 @@ pub unsafe extern "C" fn mn_proxy_clear_uav_end(snap: *const MnSpanSnap, claimed
 
 #[cfg(test)]
 pub(crate) fn reset_spans_for_test() {
-    let _lock = SPANS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut free_list = SPANS_FREE.lock().unwrap_or_else(|e| e.into_inner());
+    free_list.clear();
     NSPANS.store(0, Ordering::SeqCst);
     for inc in &INCS {
         inc.store(0, Ordering::SeqCst);
     }
+    SPAN_GEN.fetch_add(1, Ordering::Release);
 }
 
 #[cfg(test)]
@@ -657,11 +758,14 @@ mod tests {
 
         let mut ifaces = [0u64; 9];
         ifaces[0] = 1 << 0;
-        let heap = unsafe { mn_proxy_out(500, 0, ptr::null(), ifaces.as_ptr()) }.cast::<MnProxy>();
+        let cpu_heap =
+            unsafe { mn_proxy_out(500, 0, ptr::null(), ifaces.as_ptr()) }.cast::<MnProxy>();
+        let gpu_heap =
+            unsafe { mn_proxy_out(501, 0, ptr::null(), ifaces.as_ptr()) }.cast::<MnProxy>();
 
         unsafe {
             mn_proxy_heap_start_record(
-                heap,
+                cpu_heap,
                 0x1_0000,
                 D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
                 16,
@@ -669,7 +773,7 @@ mod tests {
                 32,
             );
             mn_proxy_heap_start_record(
-                heap,
+                gpu_heap,
                 0x2_0000,
                 D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
                 16,
@@ -679,7 +783,7 @@ mod tests {
         }
         let mut cached_start = 0usize;
         assert_eq!(
-            unsafe { mn_proxy_heap_start_cached(heap, &raw mut cached_start) },
+            unsafe { mn_proxy_heap_start_cached(gpu_heap, &raw mut cached_start) },
             1
         );
         assert_eq!(cached_start, 0x2_0000);
@@ -733,7 +837,7 @@ mod tests {
 
         // CopyDescriptorsSimple from thread 2's CPU heap to visible GPU heap by thread 2 runs async (0).
         copy_descriptors_simple_impl(
-            heap,
+            gpu_heap,
             4,
             0x2_0000,
             0x1_0000,
@@ -746,7 +850,7 @@ mod tests {
 
         // Cross-thread CopyDescriptorsSimple by thread 3 triggers HANDOFF and cleans dirty.
         copy_descriptors_simple_impl(
-            heap,
+            gpu_heap,
             4,
             0x2_0000,
             0x1_0000,
@@ -768,7 +872,129 @@ mod tests {
         assert_eq!(cpu_span.inflight.load(Ordering::SeqCst), 0);
 
         unsafe {
-            assert_eq!(mn_proxy_release(heap), 0);
+            assert_eq!(mn_proxy_release(cpu_heap), 0);
+            assert_eq!(mn_proxy_release(gpu_heap), 0);
+        }
+    }
+
+    #[test]
+    fn transient_descriptor_heaps_recycle_span_slots_past_max_spans() {
+        let _guard = test_lock();
+        install_mock_callbacks();
+        reset_spans_for_test();
+
+        let mut ifaces = [0u64; 9];
+        ifaces[0] = 1 << 0;
+        let mut dummy_param = 0u64;
+
+        for i in 0..5000u64 {
+            let heap =
+                unsafe { mn_proxy_out(10_000 + i, 0, ptr::null(), ifaces.as_ptr()) }.cast::<MnProxy>();
+            let base = 0x1000_0000u64 + i * 0x1_0000;
+            unsafe {
+                mn_proxy_heap_start_record(
+                    heap,
+                    base,
+                    D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                    16,
+                    0,
+                    32,
+                );
+            }
+            call_descriptor_write_with(
+                122,
+                base + 64,
+                D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                (&raw mut dummy_param).cast(),
+                0,
+                1,
+            );
+            assert_eq!(
+                LAST_CALL_FLAGS.load(Ordering::Relaxed),
+                0,
+                "heap {i} lost async SPANS slot"
+            );
+            assert!(
+                span_of(base + 64, 1, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV).is_some(),
+                "heap {i} missing SPANS entry"
+            );
+            unsafe {
+                assert_eq!(mn_proxy_release(heap), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn reused_address_on_lower_recycled_slot_invalidates_tls_hint_and_stale_inflight_slot() {
+        let _guard = test_lock();
+        install_mock_callbacks();
+        reset_spans_for_test();
+
+        let mut ifaces = [0u64; 9];
+        ifaces[0] = 1 << 0;
+
+        // Allocate slot 0 ([0x3_0000, 0x3_0200)) and slot 1 ([0x1_0000, 0x1_0200), non-visible).
+        let heap0 =
+            unsafe { mn_proxy_out(20_000, 0, ptr::null(), ifaces.as_ptr()) }.cast::<MnProxy>();
+        let heap1 =
+            unsafe { mn_proxy_out(20_001, 0, ptr::null(), ifaces.as_ptr()) }.cast::<MnProxy>();
+        unsafe {
+            mn_proxy_heap_start_record(
+                heap0,
+                0x3_0000,
+                D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                16,
+                0,
+                32,
+            );
+            mn_proxy_heap_start_record(
+                heap1,
+                0x1_0000,
+                D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                16,
+                0,
+                32,
+            );
+            assert_eq!((*(*heap0).obj.cast::<MnObj>()).span_idx.load(Ordering::Acquire), 0);
+            assert_eq!((*(*heap1).obj.cast::<MnObj>()).span_idx.load(Ordering::Acquire), 1);
+        }
+
+        // Prime LAST_SPAN on this thread with stale slot 1 (visible == false).
+        let s1 = span_of(0x1_0000, 1, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV).unwrap();
+        assert!(!s1.visible.load(Ordering::Acquire));
+
+        // Simulate active inflight == 1 on slot 1 while releasing heap0 (free -> slot 0) and heap1.
+        SPANS[1].inflight.store(1, Ordering::Release);
+        unsafe {
+            assert_eq!(mn_proxy_release(heap0), 0);
+            assert_eq!(mn_proxy_release(heap1), 0);
+        }
+        // Stale slot 1 must no longer match despite inflight == 1.
+        assert!(span_of(0x1_0000, 1, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV).is_none());
+
+        // Create heap2 at the exact same address [0x1_0000, 0x1_0200) with SHADER_VISIBLE=true.
+        // It pops lower recycled slot 0 < stale_idx 1 without bumping NSPANS.
+        let heap2 =
+            unsafe { mn_proxy_out(20_002, 0, ptr::null(), ifaces.as_ptr()) }.cast::<MnProxy>();
+        unsafe {
+            mn_proxy_heap_start_record(
+                heap2,
+                0x1_0000,
+                D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                16,
+                D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                32,
+            );
+            assert_eq!((*(*heap2).obj.cast::<MnObj>()).span_idx.load(Ordering::Acquire), 0);
+        }
+
+        let s2 = span_of(0x1_0000, 1, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV).unwrap();
+        assert!(core::ptr::eq(s2, &SPANS[0]));
+        assert!(s2.visible.load(Ordering::Acquire));
+
+        SPANS[1].inflight.store(0, Ordering::Release);
+        unsafe {
+            assert_eq!(mn_proxy_release(heap2), 0);
         }
     }
 }

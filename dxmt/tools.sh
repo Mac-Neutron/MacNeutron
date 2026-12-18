@@ -3,36 +3,58 @@
 # (dxmt/mtld3d-tools.sh); this file sets no variables. Messages go to stderr. Kept apart from tools/llvm.sh so that an
 # edit to a tool never changes the translator's key (lib.sh's translator_key hashes tools/llvm.sh).
 
-# The DXIL probe (spec §6), against the same LLVM. -fno-rtti matches LLVM's own build.
+# The DXIL probe (spec §6), against the same LLVM, built from the standalone Rust crate in dxmt/tools/.
 build_probe() {  # build_probe <arch> <llvm> <out-dir> <log-dir>
-  /usr/bin/clang++ -arch "$1" -std=c++17 -O3 $UNIX_CPU $UNIX_LTO -fno-rtti -I"$2/include" "$ROOT/dxmt/tools/dxil-probe.cpp" -o "$3/dxil-probe" \
-    -L"$2/lib" -lLLVMBitReader -lLLVMCore -lLLVMRemarks -lLLVMBitstreamReader -lLLVMBinaryFormat -lLLVMTargetParser \
-    -lLLVMSupport -lLLVMDemangle -lz > "$4/dxil-probe.log" 2>&1 || die "dxil-probe failed to build; see $4/dxil-probe.log"
+  (
+    case "$1" in
+      arm64) target=aarch64-apple-darwin ;;
+      x86_64) target=x86_64-apple-darwin ;;
+      *) echo "build_probe: unsupported arch $1" >&2; exit 1 ;;
+    esac
+    rustflags=
+    case "${UNIX_CPU:-}" in
+      -mcpu=*) rustflags="-Ctarget-cpu=${UNIX_CPU#-mcpu=}" ;;
+    esac
+    case "${UNIX_LTO:-}" in
+      *-flto=thin*) lto=thin ;;
+      *-flto*) lto=fat ;;
+      *) lto=false ;;
+    esac
+    tools_target="$4/dxmt-tools-target"
+    cd "$ROOT/dxmt/tools" \
+    && DXMT_LLVM="$2" CARGO_TARGET_DIR="$tools_target" \
+       CARGO_PROFILE_RELEASE_LTO="$lto" RUSTFLAGS="$rustflags" \
+       cargo "+$MTLD3D_RUST" build --locked --offline --release --target "$target" --bin dxil-probe \
+    && cp "$tools_target/$target/release/dxil-probe" "$3/dxil-probe"
+  ) > "$4/dxil-probe.log" 2>&1 || die "dxil-probe failed to build; see $4/dxil-probe.log"
 }
 
 # The offline corpus tool (DXIL translator plan, Task 5), against the fork's Rust translator: airconv's static library
 # (the production profile, as the images' winemetal links it, without the type oracle), built in <cargo-target-dir> from
-# <dxmt-src>'s workspace (its crates fetched already: cargo runs offline), then linked with LLVM 23.
-# The -lLLVM list is read from src/airconv/meson.build's llvm_deps (as src/airconv/build.rs reads it), in order. No rustc
-# target-cpu: as the images' (step 4a P10).
+# <dxmt-src>'s workspace (its crates fetched already: cargo runs offline), then linked by dxmt/tools' Rust binary
+# against LLVM 23 and Metal/Foundation. No rustc target-cpu on airconv itself: as the images' (step 4a P10).
 build_translate() {  # build_translate <arch> <llvm> <dxmt-src> <cargo-target-dir> <out-dir> <log-dir>
   [ "$1" = arm64 ] || die "build_translate: arm64 only, not $1"  # ponytail: the one caller; a Rust target per arch otherwise
   (
-    llvm_deps=$(awk '
-      /llvm_deps = \[/ { sub(/.*llvm_deps = \[/, ""); in_list = 1 }
-      in_list {
-        if (sub(/\].*/, "")) { print; exit }
-        print
-      }
-    ' "$3/src/airconv/meson.build" | tr "', \t\n" '     ' | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^-l.+/) printf "%s ", $i }')
-    [ -n "$llvm_deps" ] || { echo "build_translate: no llvm_deps in $3/src/airconv/meson.build" >&2; exit 1; }
+    target=aarch64-apple-darwin
+    rustflags=
+    case "${UNIX_CPU:-}" in
+      -mcpu=*) rustflags="-Ctarget-cpu=${UNIX_CPU#-mcpu=}" ;;
+    esac
+    case "${UNIX_LTO:-}" in
+      *-flto=thin*) lto=thin ;;
+      *-flto*) lto=fat ;;
+      *) lto=false ;;
+    esac
+    tools_target="$(dirname "$4")/dxmt-tools-target"
     (cd "$3" && AIRCONV_LLVM="$2" AIRCONV_XCRUN="$ROOT/wine-arm64/tools/xcrun-metal.sh" CARGO_TARGET_DIR="$4" \
       cargo "+$MTLD3D_RUST" rustc --locked --offline -p airconv --profile production --crate-type staticlib \
-      --target aarch64-apple-darwin) \
-    && /usr/bin/clang++ -arch "$1" -std=c++20 -O3 $UNIX_CPU $UNIX_LTO -fno-rtti -fno-exceptions -fobjc-arc -I"$2/include" \
-      -I"$3/src/airconv" "$ROOT/dxmt/tools/dxil-translate.mm" -o "$5/dxil-translate" \
-      "$4/aarch64-apple-darwin/production/libairconv.a" \
-      -L"$2/lib" $llvm_deps -lm -lz -lxml2 \
-      -framework Metal -framework Foundation
+      --target "$target") \
+    && (cd "$ROOT/dxmt/tools" \
+      && DXMT_LLVM="$2" DXMT_SRC="$3" DXMT_AIRCONV_DIR="$4/$target/production" \
+         CARGO_TARGET_DIR="$tools_target" CARGO_PROFILE_RELEASE_LTO="$lto" RUSTFLAGS="$rustflags" \
+         cargo "+$MTLD3D_RUST" build --locked --offline --release --target "$target" \
+           --features translate --bin dxil-translate) \
+    && cp "$tools_target/$target/release/dxil-translate" "$5/dxil-translate"
   ) > "$6/dxil-translate.log" 2>&1 || die "dxil-translate failed to build; see $6/dxil-translate.log"
 }

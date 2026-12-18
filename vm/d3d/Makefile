@@ -23,7 +23,7 @@ LIBD3DGUEST := $(CARGO_TARGET_D3D_GUEST)/release/libmn_d3d_guest.a
 D3D_GUEST_SRCS := $(wildcard $(ROOT)/vm/d3d/guest/Cargo.toml $(ROOT)/vm/d3d/guest/src/*.rs)
 CARGO_TARGET_D3D := $(W)/cargo-target-d3d
 LIBD3DHOST := $(CARGO_TARGET_D3D)/release/libmn_d3d_host.a
-D3D_HOST_SRCS := $(wildcard $(ROOT)/vm/d3d/host/Cargo.toml $(ROOT)/vm/d3d/host/src/*.rs $(ROOT)/vm/d3d/host/src/dispatch/*.rs) $(HOST_SRCS) $(D3D_GUEST_SRCS)
+D3D_HOST_SRCS := $(wildcard $(ROOT)/vm/d3d/host/Cargo.toml $(ROOT)/vm/d3d/host/build.rs $(ROOT)/vm/d3d/host/src/*.rs $(ROOT)/vm/d3d/host/src/dispatch/*.rs) $(HOST_SRCS) $(D3D_GUEST_SRCS)
 
 $(LIBD3DGUEST): $(D3D_GUEST_SRCS) $(ROOT)/Cargo.lock
 	mkdir -p $(CARGO_TARGET_D3D_GUEST)
@@ -33,9 +33,9 @@ $(LIBHOST_FULL): $(HOST_SRCS) $(GUEST_SRCS) $(ROOT)/Cargo.lock
 	mkdir -p $(CARGO_TARGET_FULL)
 	$(CARGO) build --offline --locked --release --manifest-path $(ROOT)/Cargo.toml --target-dir $(CARGO_TARGET_FULL) -p mn-metal-host --no-default-features --features wm-guest-winemetal
 
-$(LIBD3DHOST): $(D3D_HOST_SRCS) $(GUEST_SRCS) $(ROOT)/Cargo.lock
+$(LIBD3DHOST): $(D3D_HOST_SRCS) $(GUEST_SRCS) $(GEN)/calls.c $(ROOT)/Cargo.lock
 	mkdir -p $(CARGO_TARGET_D3D)
-	$(CARGO) build --offline --locked --release --manifest-path $(ROOT)/Cargo.toml --target-dir $(CARGO_TARGET_D3D) -p mn-d3d-host --no-default-features --features wm-guest-winemetal
+	MN_D3D_GEN_DIR=$(GEN) $(CARGO) build --offline --locked --release --manifest-path $(ROOT)/Cargo.toml --target-dir $(CARGO_TARGET_D3D) -p mn-d3d-host --no-default-features --features wm-guest-winemetal
 
 $(GEN)/objc_try_call.o: $(WM)/host/objc_try_call.m $(WM)/host/dispatch.h
 	mkdir -p $(GEN)
@@ -46,8 +46,8 @@ $(GEN)/calls.c: gen.py rules.txt
 
 # The guest's layouts the generator computed against the native headers': it compiles, or a size or offset differs.
 layout: $(GEN)/calls.c
-	clang++ -std=c++17 -fsyntax-only -include $(NT)/native-prelude.h -I$(NT)/include -I$(I)/d3d12 -I$(I)/windows \
-	  -I$(I)/directx -I$(I) $(GEN)/layout.cpp
+	clang -std=gnu17 -fsyntax-only -DCINTERFACE -DCOBJMACROS -I$(I)/d3d12 -I$(I)/windows \
+	  -I$(I)/directx -I$(I) $(GEN)/layout.c
 	@echo "layout: ok"
 .PHONY: layout
 
@@ -59,12 +59,9 @@ formats-test: $(LIBD3DGUEST)
 	$(GEN)/formats-test
 .PHONY: formats-test
 
-# The host's calls into native DXMT (generated stubs.cpp), with DXMT's own flags: they must compile warning-free.
-DXMT_CXXFLAGS := -std=c++17 -Wno-extern-c-compat -DWIDL_EXPLICIT_AGGREGATE_RETURNS -include $(NT)/native-prelude.h -I$(NT)/include \
-  -I$(I)/d3d12 -I$(I)/windows -I$(I)/directx -I$(I) -I$(DXMT)/util -I$(DXMT)/d3d12 -I$(DXMT)/d3d11 -I$(GEN) -Ihost -Iguest
-$(GEN)/stubs.o: $(GEN)/calls.c host/stubs.h
-	clang++ $(DXMT_CXXFLAGS) -O1 -g -Wall -Werror -Wno-extern-c-compat -c -o $@ $(GEN)/stubs.cpp
-stubs: $(GEN)/stubs.o
+# The host's calls into native DXMT (generated stubs.rs): they must compile cleanly in Rust.
+stubs: $(GEN)/calls.c
+	MN_D3D_GEN_DIR=$(GEN) $(CARGO) check --offline --locked --manifest-path $(ROOT)/Cargo.toml -p mn-d3d-host --no-default-features --features wm-guest-winemetal
 	@echo "stubs: ok"
 .PHONY: stubs
 
@@ -79,17 +76,13 @@ roundtrip: $(GEN)/roundtrip
 
 # The host dispatcher on native DXMT (dispatch-test.c), beside Wine's winemetal.so as macneutron-vm runs them.
 NATIVE_LIB := $(or $(BUILD_DIR),$(ROOT)/build)/dxmt-native/install/lib
-$(GEN)/native.o: host/native.cpp host/stubs.h guest/formats.h $(GEN)/calls.c
-	clang++ $(DXMT_CXXFLAGS) -O1 -g -Wall -Werror -Wno-extern-c-compat -fsanitize=address,undefined -c -o $@ host/native.cpp
-$(GEN)/stubs-asan.o: $(GEN)/calls.c host/stubs.h
-	clang++ $(DXMT_CXXFLAGS) -O1 -g -Wall -Werror -Wno-extern-c-compat -fsanitize=address,undefined -c -o $@ $(GEN)/stubs.cpp
-$(GEN)/dispatch-test: tests/dispatch-test.c host/dispatch.h mn_d3d.h $(GEN)/calls.c $(GEN)/native.o \
-  $(GEN)/stubs-asan.o $(LOOP_SRC) $(WM)/marshal.h $(GEN)/objc_try_call.o $(LIBD3DHOST)
+$(GEN)/dispatch-test: tests/dispatch-test.c host/dispatch.h mn_d3d.h $(GEN)/calls.c \
+  $(LOOP_SRC) $(WM)/marshal.h $(GEN)/objc_try_call.o $(LIBD3DHOST)
 	$(CC) $(CFLAGS) $(INC) -I. -c -o $(GEN)/dispatch-test.o tests/dispatch-test.c
 	$(CC) $(CFLAGS) $(INC) -I. -o $@ $(GEN)/dispatch-test.o \
 	  $(GEN)/calls.c $(GEN)/ifaces.c \
-	  $(GEN)/native.o $(GEN)/stubs-asan.o $(LOOP_SRC) $(GEN)/objc_try_call.o $(LIBD3DHOST) \
-	  -framework AppKit -framework Foundation -framework Metal -framework QuartzCore -lpthread -lc++
+	  $(LOOP_SRC) $(GEN)/objc_try_call.o $(LIBD3DHOST) \
+	  -framework AppKit -framework Foundation -framework Metal -framework QuartzCore -lpthread
 
 dispatch-test: $(GEN)/dispatch-test
 	make -s -C $(WM) metal-host

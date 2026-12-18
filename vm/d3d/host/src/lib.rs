@@ -3,6 +3,17 @@
 pub mod dispatch;
 pub mod events;
 pub mod memory;
+pub mod native;
+#[cfg(all(not(test), has_stubs))]
+#[allow(
+    non_camel_case_types,
+    non_upper_case_globals,
+    non_snake_case,
+    dead_code
+)]
+pub mod stubs {
+    include!(env!("MN_D3D_STUBS_RS"));
+}
 pub mod types;
 pub mod window;
 
@@ -16,7 +27,7 @@ pub(crate) fn test_lock() -> std::sync::MutexGuard<'static, ()> {
 pub fn keep_ffi_exports() {
     #[cfg(not(test))]
     {
-        let exports: [*const (); 42] = [
+        let exports: [*const (); 51] = [
             memory::mn_d3d_arena_add as *const (),
             memory::mn_d3d_memory_hooks as *const (),
             memory::mn_d3d_memory_begin as *const (),
@@ -59,6 +70,15 @@ pub fn keep_ffi_exports() {
             dispatch::mn_d3d_current_ctx as *const (),
             core::ptr::from_ref(&dispatch::mn_vm_hooks).cast(),
             core::ptr::from_ref(&dispatch::mn_not_impl).cast(),
+            native::mn_d3d_native_release as *const (),
+            native::mn_d3d_native_query as *const (),
+            native::mn_d3d_native_blob as *const (),
+            native::mn_d3d_identity_of as *const (),
+            native::mn_d3d_identity_add as *const (),
+            native::mn_d3d_identity_drop as *const (),
+            native::mn_d3d_answers as *const (),
+            native::mn_d3d_objects_out as *const (),
+            native::mn_d3d_fence_completed as *const (),
         ];
         std::hint::black_box(exports);
         mn_d3d_guest::keep_ffi_exports();

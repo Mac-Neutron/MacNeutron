@@ -12,7 +12,10 @@ mn_d3d_root=${MN_D3D_ROOT:-/opt/mn-wine/lib/wine/mn-d3d}
 mn_d3d_dir=$mn_d3d_root/x86_64-windows
 mn_d3d_link() {
   [ -f "$1" ] || echo "mn-d3d: $1 is missing: Wine's builtin $(basename "$1") runs instead" >&2
-  ln -sf "$1" "$2"
+  case "$1" in
+    /mnt/share/*) rm -f "$2" && cp -f "$1" "$2" ;;
+    *) ln -sf "$1" "$2" ;;
+  esac
 }
 mn_d3d_o="d3d12,dxgi,d3d11,d3d10core=b" mn_d3d_32= mn_d3d_nvapi=
 if [ "${MACNEUTRON_VM_D3D:-guest}" = forward ] && [ -f "$mn_d3d_dir/mnd3d.dll" ]; then

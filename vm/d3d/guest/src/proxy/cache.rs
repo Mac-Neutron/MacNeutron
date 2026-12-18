@@ -393,7 +393,7 @@ pub unsafe extern "C" fn mn_proxy_mirror_load(proxy: *mut MnProxy, out_value: *m
     // SAFETY: [Category 3/4 — Dereference] `p` is an aligned `AtomicU64` slot in the shared mirror.
     let atomic_slot = unsafe { &*p.cast::<AtomicU64>() };
     // SAFETY: [Category 3/6 — Dereference] `out_value` is writable.
-    unsafe { *out_value = atomic_slot.load(Ordering::SeqCst) };
+    unsafe { *out_value = atomic_slot.load(Ordering::Acquire) };
     1
 }
 
@@ -412,7 +412,7 @@ pub unsafe extern "C" fn mn_proxy_mirror_store(proxy: *mut MnProxy, value: u64) 
     if !p.is_null() {
         // SAFETY: [Category 3/4 — Dereference] `p` is an aligned `AtomicU64` slot in the shared mirror.
         let atomic_slot = unsafe { &*p.cast::<AtomicU64>() };
-        atomic_slot.store(value, Ordering::SeqCst);
+        atomic_slot.store(value, Ordering::Release);
     }
 }
 
@@ -458,8 +458,7 @@ pub unsafe extern "C" fn mn_proxy_set_pace(proxy: *mut MnProxy, pace: *mut c_voi
     }
     // SAFETY: [Category 3/4 — Dereference] `proxy` and `obj` are live.
     let o = unsafe { &*((*proxy).obj.cast::<MnObj>()) };
-    let mut guard = o.inner.lock().unwrap_or_else(|e| e.into_inner());
-    guard.pace = SendPtr(pace);
+    o.pace.store(pace, Ordering::Release);
 }
 
 /// Returns the swapchain's pacing state pointer, or null.
@@ -473,8 +472,21 @@ pub unsafe extern "C" fn mn_proxy_get_pace(proxy: *mut MnProxy) -> *mut c_void {
     }
     // SAFETY: [Category 3/4 — Dereference] `proxy` and `obj` are live.
     let o = unsafe { &*((*proxy).obj.cast::<MnObj>()) };
-    let guard = o.inner.lock().unwrap_or_else(|e| e.into_inner());
-    guard.pace.0
+    o.pace.load(Ordering::Acquire)
+}
+
+/// Atomically takes and clears the swapchain's pacing state pointer, returning the prior pointer.
+///
+/// # Safety
+/// `proxy` must be a valid `MnProxy`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mn_proxy_take_pace(proxy: *mut MnProxy) -> *mut c_void {
+    if proxy.is_null() {
+        return ptr::null_mut();
+    }
+    // SAFETY: [Category 3/4 — Dereference] `proxy` and `obj` are live.
+    let o = unsafe { &*((*proxy).obj.cast::<MnObj>()) };
+    o.pace.swap(ptr::null_mut(), Ordering::AcqRel)
 }
 
 /// Binds an `HWND` onto a swapchain `MnObj`.
@@ -1482,5 +1494,23 @@ mod tests {
         mn_proxy_record_present_latency(12_000, 1, 1, 1, 0, 0);
         assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 1);
         assert_eq!(mn_proxy_max_unshown_drawables(2, 1, 1), 0);
+    }
+
+    #[test]
+    fn pace_accessors_read_write_and_take_lock_free() {
+        let _guard = test_lock();
+        install_mock_callbacks();
+        let mut ifaces = [0u64; 9];
+        ifaces[0] = 1 << 0;
+        let sc = unsafe { mn_proxy_out(777, 0, ptr::null(), ifaces.as_ptr()) }.cast::<MnProxy>();
+        let fake_pace = 0x1234_usize as *mut c_void;
+        unsafe {
+            assert!(mn_proxy_get_pace(sc).is_null());
+            mn_proxy_set_pace(sc, fake_pace);
+            assert_eq!(mn_proxy_get_pace(sc), fake_pace);
+            assert_eq!(mn_proxy_take_pace(sc), fake_pace);
+            assert!(mn_proxy_get_pace(sc).is_null());
+            assert_eq!(mn_proxy_release(sc), 0);
+        }
     }
 }

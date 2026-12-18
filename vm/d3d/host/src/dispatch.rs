@@ -53,7 +53,7 @@ use crate::window::{
     mn_d3d_actions_take, mn_d3d_displays_set, mn_d3d_window_set, mn_d3d_windows_end,
 };
 
-mod tables;
+pub(crate) mod tables;
 #[cfg(not(test))]
 use tables::mn_d3d_iface_of;
 use tables::{calls_slice, cstr_opt, ensure_tables, lock_mu, stubs_ptr, D3D11_WAIT_IDLE, DIR_PATH};
@@ -80,6 +80,8 @@ extern "C" {
 struct CurCall {
     c: *mut MnWmCtx,
     call: *const MnWmCall,
+    #[cfg_attr(test, expect(dead_code))]
+    id: u32,
     sync: bool,
 }
 
@@ -88,10 +90,17 @@ thread_local! {
         Cell::new(CurCall {
             c: ptr::null_mut(),
             call: ptr::null(),
+            id: 0,
             sync: false,
         })
     };
     static HOOKED: Cell<bool> = const { Cell::new(false) };
+}
+
+#[cfg(not(test))]
+#[inline]
+pub(crate) fn current_call_id() -> u32 {
+    CUR.with(|cur| cur.get().id)
 }
 
 static PRESENTER: AtomicU32 = AtomicU32::new(0);
@@ -268,13 +277,14 @@ fn load_once() {
 /// Records a stub's `HRESULT` for device-removal tracking and async failure logging.
 #[cfg_attr(not(test), unsafe(no_mangle))]
 pub extern "C" fn mn_d3d_result(hr: i32) {
+    if hr >= 0 {
+        return;
+    }
     let cur = CUR.get();
     if cur.c.is_null() {
         return;
     }
     let u = hr as u32;
-    // SAFETY: `cur.c` and `cur.call` are live while a call is active on this thread.
-    let call_name = unsafe { cstr_opt((*cur.call).name) }.unwrap_or("<unknown>");
     if matches!(
         u,
         x if x == MN_D3D_DEVICE_REMOVED as u32 || x == DXGI_ERROR_DEVICE_HUNG || x == DXGI_ERROR_DEVICE_RESET
@@ -286,9 +296,13 @@ pub extern "C" fn mn_d3d_result(hr: i32) {
                 .compare_exchange(0, u, Ordering::SeqCst, Ordering::SeqCst)
         };
         if prev.is_ok() {
+            // SAFETY: `cur.call` is live while a call is active on this thread.
+            let call_name = unsafe { cstr_opt((*cur.call).name) }.unwrap_or("<unknown>");
             eprintln!("mn-d3d: error: the device was removed (0x{u:08x}), first by {call_name}");
         }
-    } else if hr < 0 && !cur.sync {
+    } else if !cur.sync {
+        // SAFETY: `cur.call` is live while a call is active on this thread.
+        let call_name = unsafe { cstr_opt((*cur.call).name) }.unwrap_or("<unknown>");
         eprintln!("mn-d3d: error: {call_name} 0x{u:08x}");
     }
 }
@@ -555,6 +569,111 @@ unsafe fn d3d(ctx_id: u32, ring: *mut c_void, id: u32, io: CallIo) -> i32 {
     if unsafe { (*c).d3d_removed.load(Ordering::Relaxed) } != 0 {
         return MN_D3D_DEVICE_REMOVED;
     }
+    let fc = t.fast_d3d[idx];
+    let psz = (call.params_size + 7) & !7;
+    if fc.ok && len >= psz && (reply.is_null() || cap >= psz) {
+        // SAFETY: `idx < calls.len()`.
+        if let Some(stub) = unsafe { *stubs_ptr().add(idx) } {
+            let mut buf = AlignedBuf([0u8; 64]);
+            if call.params_size > 0 {
+                // SAFETY: `call.params_size <= 64` and `p` has at least `len >= call.params_size` bytes.
+                unsafe {
+                    ptr::copy_nonoverlapping(
+                        p.cast::<u8>(),
+                        buf.0.as_mut_ptr(),
+                        call.params_size as usize,
+                    );
+                }
+            }
+            let mut fast_ok = true;
+            for (j, &off) in fc.offs[..fc.nfields as usize].iter().enumerate() {
+                // SAFETY: `off` is within `buf` (64 bytes).
+                let h = unsafe {
+                    ptr::read_unaligned(buf.0.as_ptr().add(off as usize).cast::<MnHandle>())
+                };
+                if h == 0 {
+                    // `fc.ok` excludes `::Export`s, so `fc.offs[0]` is always the COM `self` handle.
+                    if j == 0 {
+                        return MN_STATUS_INVALID_HANDLE as i32;
+                    }
+                    continue;
+                }
+                let mut ok: c_int = 0;
+                // SAFETY: `(*c).ht` is valid.
+                let obj = unsafe { mn_ht_get((*c).ht, h, MN_HK_D3D, &raw mut ok) };
+                if ok == 0 {
+                    fast_ok = false;
+                    break;
+                }
+                // SAFETY: `off + size_of::<*mut c_void>() <= 64`.
+                unsafe {
+                    ptr::write_unaligned(
+                        buf.0.as_mut_ptr().add(off as usize).cast::<*mut c_void>(),
+                        obj,
+                    )
+                };
+            }
+            if fast_ok {
+                // SAFETY: `n` is non-null.
+                unsafe { *n = 0 };
+                let need_pool = mn_wm_in_batch_pool() == 0;
+                let pool = if need_pool {
+                    mn_wm_autorelease_push()
+                } else {
+                    ptr::null_mut()
+                };
+                let outer = CUR.get();
+                CUR.set(CurCall {
+                    c,
+                    call: call as *const MnWmCall,
+                    id,
+                    sync: !reply.is_null(),
+                });
+                let slow_on = SLOW_LOG.load(Ordering::Relaxed);
+                let t0 = if slow_on { now_us() } else { 0 };
+                // SAFETY: `buf.0` contains translated params matching `call.params_size`.
+                let s = unsafe { stub(buf.0.as_mut_ptr().cast::<c_void>()) } as i32;
+                mark_metal_device_active();
+                if slow_on {
+                    record_slow(idx, now_us().wrapping_sub(t0));
+                }
+                CUR.set(outer);
+                if need_pool {
+                    // SAFETY: `pool` was just pushed on this thread.
+                    unsafe { mn_wm_autorelease_pop(pool) };
+                }
+                if s != 0 {
+                    if reply.is_null() {
+                        // SAFETY: `c` is valid.
+                        unsafe { (*c).failures.fetch_add(1, Ordering::SeqCst) };
+                    }
+                    return s;
+                }
+                if !reply.is_null() {
+                    // SAFETY: `cap >= psz >= call.params_size` and `reply` is non-null.
+                    unsafe {
+                        if call.params_size > 0 {
+                            ptr::copy_nonoverlapping(
+                                buf.0.as_ptr(),
+                                reply.cast::<u8>(),
+                                call.params_size as usize,
+                            );
+                        }
+                        for &off in &fc.offs[..fc.nfields as usize] {
+                            ptr::copy_nonoverlapping(
+                                p.cast::<u8>().add(off as usize),
+                                reply.cast::<u8>().add(off as usize),
+                                size_of::<MnHandle>(),
+                            );
+                        }
+                        *n = psz;
+                    }
+                }
+                return 0;
+            }
+        }
+    }
+
     // SAFETY: `call.name` was verified non-null above and points to a valid NUL-terminated static C string.
     if unsafe { *call.name.cast::<u8>() != b':' } && call.nfields > 0 && !call.fields.is_null() {
         // SAFETY: `call.fields` has at least 1 entry when `call.nfields > 0`.
@@ -580,108 +699,13 @@ unsafe fn d3d(ctx_id: u32, ring: *mut c_void, id: u32, io: CallIo) -> i32 {
         return MN_D3D_E_NOTIMPL;
     };
 
-    let fc = t.fast_d3d[idx];
-    let psz = (call.params_size + 7) & !7;
-    if fc.ok && len >= psz && (reply.is_null() || cap >= psz) {
-        let mut buf = AlignedBuf([0u8; 64]);
-        if call.params_size > 0 {
-            // SAFETY: `call.params_size <= 64` and `p` has at least `len >= call.params_size` bytes.
-            unsafe {
-                ptr::copy_nonoverlapping(
-                    p.cast::<u8>(),
-                    buf.0.as_mut_ptr(),
-                    call.params_size as usize,
-                );
-            }
-        }
-        let mut fast_ok = true;
-        for &off in &fc.offs[..fc.nfields as usize] {
-            // SAFETY: `off` is within `buf` (64 bytes).
-            let h =
-                unsafe { ptr::read_unaligned(buf.0.as_ptr().add(off as usize).cast::<MnHandle>()) };
-            if h == 0 {
-                continue;
-            }
-            let mut ok: c_int = 0;
-            // SAFETY: `(*c).ht` is valid.
-            let obj = unsafe { mn_ht_get((*c).ht, h, MN_HK_D3D, &raw mut ok) };
-            if ok == 0 {
-                fast_ok = false;
-                break;
-            }
-            // SAFETY: `off + size_of::<*mut c_void>() <= 64`.
-            unsafe {
-                ptr::write_unaligned(
-                    buf.0.as_mut_ptr().add(off as usize).cast::<*mut c_void>(),
-                    obj,
-                )
-            };
-        }
-        if fast_ok {
-            // SAFETY: `n` is non-null.
-            unsafe { *n = 0 };
-            let need_pool = mn_wm_in_batch_pool() == 0;
-            let pool = if need_pool {
-                mn_wm_autorelease_push()
-            } else {
-                ptr::null_mut()
-            };
-            let outer = CUR.get();
-            CUR.set(CurCall {
-                c,
-                call: call as *const MnWmCall,
-                sync: !reply.is_null(),
-            });
-            let slow_on = SLOW_LOG.load(Ordering::Relaxed);
-            let t0 = if slow_on { now_us() } else { 0 };
-            // SAFETY: `buf.0` contains translated params matching `call.params_size`.
-            let s = unsafe { stub(buf.0.as_mut_ptr().cast::<c_void>()) } as i32;
-            mark_metal_device_active();
-            if slow_on {
-                record_slow(idx, now_us().wrapping_sub(t0));
-            }
-            CUR.set(outer);
-            if need_pool {
-                // SAFETY: `pool` was just pushed on this thread.
-                unsafe { mn_wm_autorelease_pop(pool) };
-            }
-            if s != 0 {
-                if reply.is_null() {
-                    // SAFETY: `c` is valid.
-                    unsafe { (*c).failures.fetch_add(1, Ordering::SeqCst) };
-                }
-                return s;
-            }
-            if !reply.is_null() {
-                // SAFETY: `cap >= psz >= call.params_size` and `reply` is non-null.
-                unsafe {
-                    if call.params_size > 0 {
-                        ptr::copy_nonoverlapping(
-                            buf.0.as_ptr(),
-                            reply.cast::<u8>(),
-                            call.params_size as usize,
-                        );
-                    }
-                    for &off in &fc.offs[..fc.nfields as usize] {
-                        ptr::copy_nonoverlapping(
-                            p.cast::<u8>().add(off as usize),
-                            reply.cast::<u8>().add(off as usize),
-                            size_of::<MnHandle>(),
-                        );
-                    }
-                    *n = psz;
-                }
-            }
-            return 0;
-        }
-    }
-
     let handle_out = t.has_handle_out[idx];
     let arena_backed = t.arena_create[idx];
     let outer = CUR.get();
     CUR.set(CurCall {
         c,
         call: call as *const MnWmCall,
+        id,
         sync: !reply.is_null(),
     });
     let presenting = id == t.present_ids[0] || id == t.present_ids[1];
@@ -786,6 +810,11 @@ pub unsafe extern "C" fn mn_vm_dispatch(
     cap: u32,
     reply_len: *mut u32,
 ) -> i32 {
+    #[cfg(all(not(test), feature = "d3d-loopback"))]
+    {
+        static KEEP: Once = Once::new();
+        KEEP.call_once(crate::keep_ffi_exports);
+    }
     if op < MN_OP_D3D {
         // SAFETY: Delegates to `mn_wm_dispatch`.
         unsafe { mn_wm_dispatch(ctx_id, ring_state, op, p, len, reply, cap, reply_len) }
@@ -940,6 +969,7 @@ pub(crate) fn with_test_ctx<R>(ctx_id: u32, f: impl FnOnce() -> R) -> R {
     CUR.set(CurCall {
         c: &raw mut ctx,
         call: ptr::null(),
+        id: 0,
         sync: true,
     });
     let r = f();

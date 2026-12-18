@@ -148,19 +148,19 @@ class ClassifyTest(unittest.TestCase):
         out, _ = gen.emit_proxies(self.m, rules, calls)
         wid = next(i for i, c in calls.items() if c.name == "ID3D12Device::GetNodeCount")
         self.assertEqual(calls[wid].mode, "sync")
-        self.assertIn(f'mn_d3d_special("ID3D12Device::GetNodeCount", (const void *)px_{wid})', out)
+        self.assertIn(f'mn_d3d_special(c"ID3D12Device::GetNodeCount".as_ptr(), px_{wid} as *const c_void)', out)
         start = out.index(f"px_{wid}(")
         self.assertIn("mn_d3d_call(", out[start:out.index("\n}", start)])
-        self.assertNotIn('mn_d3d_special("ID3D12Device::GetAdapterLuid"', out)
+        self.assertNotIn('mn_d3d_special(c"ID3D12Device::GetAdapterLuid"', out)
 
     def test_wrap_an_export(self):
-        # an export's wrap (M3): the generated proxy is mn_px_<name>, which guest/proxy.cpp's export calls
+        # an export's wrap (M3): the generated proxy is mn_px_<name>, which hooks.rs's export calls
         rules = gen.parse_rules(gen.read(RULES) + "\n::DXGIGetDebugInterface1 wrap\n", self.m)
         calls = gen.classify(self.m, rules)
         out, _ = gen.emit_proxies(self.m, rules, calls)
-        self.assertIn('extern "C" HRESULT WINAPI mn_px_DXGIGetDebugInterface1(', out)
-        self.assertNotIn('extern "C" HRESULT WINAPI DXGIGetDebugInterface1(', out)
-        self.assertIn('extern "C" HRESULT WINAPI CreateDXGIFactory1(', out)
+        self.assertIn('pub unsafe extern "system" fn mn_px_DXGIGetDebugInterface1(', out)
+        self.assertNotIn('pub unsafe extern "system" fn DXGIGetDebugInterface1(', out)
+        self.assertIn('pub unsafe extern "system" fn CreateDXGIFactory1(', out)
 
     def test_a_list_records(self):
         # a command list's method (M3 Task 10, SMITE 2's) goes through mn_d3d_record, which keeps a list handed between
@@ -272,9 +272,9 @@ class ClassifyTest(unittest.TestCase):
             mid = next(i for i, c in self.calls.items() if c.name == name)
             start = out.index(f"mn_d3d_stub_{mid}(")
             return out[start:out.index("\n}", start)]
-        self.assertIn("RegisterOcclusionStatusEvent(nullptr, ", body("IDXGIFactory2::RegisterOcclusionStatusEvent"))
-        self.assertIn("EnqueueSetEvent(nullptr)", body("IDXGIDevice2::EnqueueSetEvent"))
-        self.assertIn("any_ptr{a->window}", body("IDXGIFactory::MakeWindowAssociation"))  # a window is the host's id
+        self.assertIn("func(a.self_ as usize as *mut c_void, core::ptr::null_mut(),", body("IDXGIFactory2::RegisterOcclusionStatusEvent"))
+        self.assertIn("func(a.self_ as usize as *mut c_void, core::ptr::null_mut())", body("IDXGIDevice2::EnqueueSetEvent"))
+        self.assertIn("a.window as usize as *mut c_void", body("IDXGIFactory::MakeWindowAssociation"))  # a window is the host's id
         for name in ("ID3D11Fence::SetEventOnCompletion", "ID3D11DeviceContext3::Flush1",
                      "ID3D12Fence::SetEventOnCompletion"):
             self.assertIn(name, rules.own)
@@ -289,11 +289,10 @@ class ClassifyTest(unittest.TestCase):
         mid = next(i for i, c in self.calls.items() if c.name == "ID3D11DeviceContext::PSGetShaderResources")
         start = out.index(f"mn_d3d_stub_{mid}(")
         body = out[start:out.index("\n}", start)]
-        self.assertIn("void *mn_o_ppShaderResourceViews[MN_D3D_MAX_OBJECTS]", body)
-        self.assertIn("PSGetShaderResources(a->StartSlot, a->NumViews, any_ptr{(uintptr_t)mn_o_ppShaderResourceViews})", body)
-        self.assertIn("mn_d3d_objects_out(mn_o_ppShaderResourceViews, a->NumViews, "
-                      "(uint64_t *)(uintptr_t)a->ppShaderResourceViews)", body)
-        self.assertIn("a->NumViews > MN_D3D_MAX_OBJECTS", body)
+        self.assertIn("let mut mn_o_ppShaderResourceViews: [*mut c_void; MN_D3D_MAX_OBJECTS]", body)
+        self.assertIn("func(a.self_ as usize as *mut c_void, a.StartSlot, a.NumViews, mn_o_ppShaderResourceViews.as_mut_ptr())", body)
+        self.assertIn("mn_d3d_objects_out(mn_o_ppShaderResourceViews.as_ptr(), a.NumViews, a.ppShaderResourceViews as usize as *mut u64)", body)
+        self.assertIn("a.NumViews > MN_D3D_MAX_OBJECTS as u32", body)
 
     def test_arena(self):
         # M4 Task 7: a call whose allocations come from the guest's arenas, as a creation's (a map's renames)

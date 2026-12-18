@@ -2,10 +2,11 @@
 
 use core::cell::Cell;
 use core::ffi::{c_char, c_void, CStr};
+use core::hash::{BuildHasherDefault, Hasher};
 use core::ptr;
 use core::sync::atomic::{AtomicI32, AtomicI8, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::collections::HashMap;
-use std::sync::{Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::ThreadId;
 
 use crate::formats::MnRes;
@@ -34,7 +35,6 @@ pub(crate) struct MnObjInner {
     pub background: [f32; 4],
     pub source_width: u32,
     pub source_height: u32,
-    pub pace: SendPtr<c_void>,
     pub companions: Vec<(i32, SendPtr<MnObj>)>,
     pub res: MnRes,
     pub idle: SendPtr<c_void>,
@@ -43,7 +43,6 @@ pub(crate) struct MnObjInner {
     pub pieces: i8,
     pub immediate: i8,
     pub ext2: SendPtr<MnProxy>,
-    pub heap_start: u64,
     pub frequency: u64,
     pub desc12: [u8; 56],
     pub desc12_known: bool,
@@ -71,7 +70,6 @@ impl MnObjInner {
             background: [0.0, 0.0, 0.0, 1.0],
             source_width: 0,
             source_height: 0,
-            pace: SendPtr(ptr::null_mut()),
             companions: Vec::new(),
             res: MnRes::default(),
             idle: SendPtr(ptr::null_mut()),
@@ -80,7 +78,6 @@ impl MnObjInner {
             pieces: 0,
             immediate: 0,
             ext2: SendPtr(ptr::null_mut()),
-            heap_start: 0,
             frequency: 0,
             desc12: [0; 56],
             desc12_known: false,
@@ -107,21 +104,85 @@ pub struct MnObj {
     pub(crate) answers: [u64; MN_D3D_MASK_WORDS],
     pub(crate) moved: [u64; MN_D3D_MASK_WORDS],
     pub(crate) root: AtomicU64,
+    pub(crate) primary_proxy: AtomicPtr<MnProxy>,
     pub(crate) alloc: AtomicU64,
+    pub(crate) heap_start: AtomicU64,
+    pub(crate) span_idx: AtomicU32,
+    pub(crate) pace: AtomicPtr<c_void>,
     pub(crate) mirror: AtomicPtr<u64>,
     pub(crate) latency: AtomicU32,
     pub(crate) recorder: AtomicU64,
+    pub(crate) shared_recorder: OnceLock<Arc<AtomicU64>>,
+    pub(crate) recorder_ptr: AtomicPtr<AtomicU64>,
     pub(crate) covered: AtomicI8,
     pub(crate) blob: OnceLock<Vec<u8>>,
     pub(crate) inner: Mutex<MnObjInner>,
 }
 
-static OBJS: OnceLock<Mutex<HashMap<u64, SendPtr<MnObj>>>> = OnceLock::new();
+impl MnObj {
+    fn ensure_shared_recorder(&self) -> Arc<AtomicU64> {
+        let arc = self
+            .shared_recorder
+            .get_or_init(|| Arc::new(AtomicU64::new(self.recorder.load(Ordering::Relaxed))))
+            .clone();
+        self.recorder_ptr
+            .store(Arc::as_ptr(&arc).cast_mut(), Ordering::Release);
+        arc
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct FxHasher(u64);
+
+impl FxHasher {
+    const K: u64 = 0x517c_c1b7_2722_0a95;
+
+    #[inline]
+    fn mix(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(Self::K);
+    }
+}
+
+impl Hasher for FxHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut i = 0;
+        while i + 8 <= bytes.len() {
+            let w = u64::from_ne_bytes(bytes[i..i + 8].try_into().unwrap());
+            self.mix(w);
+            i += 8;
+        }
+        if i < bytes.len() {
+            let mut tail = [0u8; 8];
+            tail[..bytes.len() - i].copy_from_slice(&bytes[i..]);
+            self.mix(u64::from_ne_bytes(tail));
+        }
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.mix(i);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.mix(i as u64);
+    }
+}
+
+type FxBuildHasher = BuildHasherDefault<FxHasher>;
+
+static OBJS: OnceLock<Mutex<HashMap<u64, SendPtr<MnObj>, FxBuildHasher>>> = OnceLock::new();
 static LOGGED_NO_IFACE: AtomicI32 = AtomicI32::new(0);
 
 #[inline]
-pub(crate) fn objs_map() -> &'static Mutex<HashMap<u64, SendPtr<MnObj>>> {
-    OBJS.get_or_init(|| Mutex::new(HashMap::new()))
+pub(crate) fn objs_map() -> &'static Mutex<HashMap<u64, SendPtr<MnObj>, FxBuildHasher>> {
+    OBJS.get_or_init(|| Mutex::new(HashMap::with_hasher(FxBuildHasher::default())))
 }
 
 struct RecursiveMutexState {
@@ -188,12 +249,22 @@ impl Drop for RecursiveMutexGuard<'_> {
 static MULTITHREAD: RecursiveMutex = RecursiveMutex::new();
 static ENTERED: AtomicI32 = AtomicI32::new(0);
 
+#[inline]
 fn next_thread_token() -> u64 {
     static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
     thread_local! {
-        static TOKEN: u64 = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
+        static TOKEN: Cell<u64> = const { Cell::new(0) };
     }
-    TOKEN.with(|&t| t)
+    TOKEN.with(|cell| {
+        let t = cell.get();
+        if t != 0 {
+            t
+        } else {
+            let fresh = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
+            cell.set(fresh);
+            fresh
+        }
+    })
 }
 
 /// Computes the widest derived interface index that `o` answers at its own pointer for `k`.
@@ -230,12 +301,18 @@ pub(crate) unsafe fn proxy_of(o: *mut MnObj, k: i32) -> *mut MnProxy {
     let idx = k as usize;
     // SAFETY: [Category 3/4 — Dereference] Caller guarantees `o` is a live `MnObj`.
     let obj = unsafe { &*o };
-    let vtbl = cb_vtable_of(widest(obj, k));
+    if k == obj.created {
+        let primary = obj.primary_proxy.load(Ordering::Acquire);
+        if !primary.is_null() {
+            return primary;
+        }
+    }
     let mut guard = obj.inner.lock().unwrap_or_else(|e| e.into_inner());
     if guard.proxies.len() <= idx {
         guard.proxies.resize(idx + 1, SendPtr(ptr::null_mut()));
     }
     if guard.proxies[idx].0.is_null() {
+        let vtbl = cb_vtable_of(widest(obj, k));
         let px = Box::into_raw(Box::new(MnProxy {
             vtbl,
             magic: MN_PROXY_MAGIC,
@@ -244,6 +321,9 @@ pub(crate) unsafe fn proxy_of(o: *mut MnObj, k: i32) -> *mut MnProxy {
             obj: o.cast(),
         }));
         guard.proxies[idx] = SendPtr(px);
+        if k == obj.created {
+            obj.primary_proxy.store(px, Ordering::Release);
+        }
     }
     guard.proxies[idx].0
 }
@@ -279,10 +359,16 @@ fn create_object(
         answers,
         moved,
         root: AtomicU64::new(0),
+        primary_proxy: AtomicPtr::new(ptr::null_mut()),
         alloc: AtomicU64::new(0),
+        heap_start: AtomicU64::new(0),
+        span_idx: AtomicU32::new(u32::MAX),
+        pace: AtomicPtr::new(ptr::null_mut()),
         mirror: AtomicPtr::new(ptr::null_mut()),
         latency: AtomicU32::new(0),
         recorder: AtomicU64::new(0),
+        shared_recorder: OnceLock::new(),
+        recorder_ptr: AtomicPtr::new(ptr::null_mut()),
         covered: AtomicI8::new(0),
         blob: OnceLock::new(),
         inner: Mutex::new(MnObjInner::new()),
@@ -350,7 +436,13 @@ pub(crate) unsafe fn release_obj(o: *mut MnObj) -> u32 {
         h
     };
 
-    let (release_list, companions, pace, wsi_saved, proxies) = {
+    // SAFETY: [Category 3/4 — Dereference] `o` is exclusively owned by this teardown path.
+    let span_idx = unsafe { (*o).span_idx.swap(u32::MAX, Ordering::AcqRel) };
+    super::descriptors::release_heap_span(span_idx);
+    // SAFETY: [Category 3/4 — Dereference] `o` is exclusively owned by this teardown path.
+    let pace = unsafe { (*o).pace.swap(ptr::null_mut(), Ordering::AcqRel) };
+
+    let (release_list, companions, wsi_saved, proxies) = {
         // SAFETY: [Category 3/4 — Dereference] `o` is exclusively owned by this teardown path.
         let mut guard = unsafe { (*o).inner.lock().unwrap_or_else(|e| e.into_inner()) };
         let mut rel: Vec<SendPtr<c_void>> = Vec::new();
@@ -369,12 +461,10 @@ pub(crate) unsafe fn release_obj(o: *mut MnObj) -> u32 {
             guard.idle = SendPtr(ptr::null_mut());
         }
         let comps = core::mem::take(&mut guard.companions);
-        let pace = guard.pace.0;
-        guard.pace = SendPtr(ptr::null_mut());
         let wsi_saved = guard.wsi_saved.0;
         guard.wsi_saved = SendPtr(ptr::null_mut());
         let proxies = core::mem::take(&mut guard.proxies);
-        (rel, comps, pace, wsi_saved, proxies)
+        (rel, comps, wsi_saved, proxies)
     };
 
     // Invoke all external callbacks strictly outside all locks.
@@ -389,6 +479,8 @@ pub(crate) unsafe fn release_obj(o: *mut MnObj) -> u32 {
         // SAFETY: [Category 3/4 — Dereference] Each companion has one reference held by `o`.
         unsafe { release_obj(comp_obj.0) };
     }
+    // `primary_proxy` aliases `proxies[created]`; cleared to avoid any dangling alias before drop.
+    unsafe { (*o).primary_proxy.store(ptr::null_mut(), Ordering::Relaxed) };
     for p in proxies {
         if !p.0.is_null() {
             // SAFETY: [Category 7 — Allocation] Each proxy was allocated via `Box::into_raw`.
@@ -477,7 +569,9 @@ pub(crate) unsafe fn query_interface_by_index(
         return S_OK;
     }
     let parent_root = o.root.load(Ordering::Acquire);
-    // SAFETY: [Category 3/4 — Dereference] Set companion root to ancestor handle.
+    let arc = o.ensure_shared_recorder();
+    let rec_ptr = Arc::as_ptr(&arc).cast_mut();
+    // SAFETY: [Category 3/4 — Dereference] Set companion root and shared recorder slot.
     unsafe {
         (*p_obj).root.store(
             if parent_root != 0 {
@@ -487,6 +581,9 @@ pub(crate) unsafe fn query_interface_by_index(
             },
             Ordering::Release,
         );
+        if (*p_obj).shared_recorder.set(arc).is_ok() {
+            (*p_obj).recorder_ptr.store(rec_ptr, Ordering::Release);
+        }
     }
     let mut guard = o.inner.lock().unwrap_or_else(|e| e.into_inner());
     // SAFETY: [Category 3/4 — Dereference] `o` holds one companion reference for its lifetime.
@@ -507,6 +604,8 @@ pub unsafe extern "C" fn mn_proxy_out(
     riid: *const c_void,
     ifaces: *const u64,
 ) -> *mut c_void {
+    #[cfg(all(not(test), feature = "proxy"))]
+    super::hooks::init_proxy_core();
     if ifaces.is_null() {
         return ptr::null_mut();
     }
@@ -559,6 +658,8 @@ pub unsafe extern "C" fn mn_proxy_out(
 /// Returns a referenced proxy for an existing guest object by `handle` (`mn_proxy_known`).
 #[unsafe(no_mangle)]
 pub extern "C" fn mn_proxy_known(handle: u64, iface: i32) -> *mut c_void {
+    #[cfg(all(not(test), feature = "proxy"))]
+    super::hooks::init_proxy_core();
     if handle == 0 {
         return ptr::null_mut();
     }
@@ -772,21 +873,19 @@ pub unsafe extern "C" fn mn_proxy_record(
 
     let me = next_thread_token();
     // SAFETY: [Category 3/4 — Dereference] `this` and its `MnObj` are live.
-    let o_ptr = unsafe { (*this).obj.cast::<MnObj>() };
-    // SAFETY: [Category 3/4 — Dereference] `o_ptr` is live.
-    let root_handle = unsafe { (*o_ptr).root.load(Ordering::Acquire) };
-    let handoff = if root_handle != 0 {
-        let map = objs_map().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(&SendPtr(rec_ptr)) = map.get(&root_handle) {
-            // SAFETY: [Category 3/4 — Dereference] `rec_ptr` is protected by `OBJS`.
-            unsafe { (*rec_ptr).recorder.swap(me, Ordering::Relaxed) != me }
-        } else {
-            // SAFETY: [Category 3/4 — Dereference] Fallback to `o_ptr`.
-            unsafe { (*o_ptr).recorder.swap(me, Ordering::Relaxed) != me }
-        }
+    let o = unsafe { &*(*this).obj.cast::<MnObj>() };
+    let shared = o.recorder_ptr.load(Ordering::Acquire);
+    let rec: &AtomicU64 = if !shared.is_null() {
+        // SAFETY: `o.shared_recorder` owns a strong `Arc<AtomicU64>` to `shared` for `o`'s entire lifetime.
+        unsafe { &*shared }
     } else {
-        // SAFETY: [Category 3/4 — Dereference] `o_ptr` is live.
-        unsafe { (*o_ptr).recorder.swap(me, Ordering::Relaxed) != me }
+        &o.recorder
+    };
+    let prev = rec.load(Ordering::Relaxed);
+    let handoff = if prev == me {
+        false
+    } else {
+        rec.swap(me, Ordering::Relaxed) != me
     };
 
     let flags = if handoff { MN_D3D_ARG_HANDOFF } else { 0 } | extra_record_flags();
@@ -1169,8 +1268,8 @@ mod tests {
         // Attach pacing & wsi_saved to verify teardown invokes callbacks outside locks.
         unsafe {
             let o = &*((*p).obj.cast::<MnObj>());
+            o.pace.store(0x1234usize as *mut c_void, Ordering::Release);
             let mut g = o.inner.lock().unwrap();
-            g.pace = SendPtr(0x1234usize as *mut c_void);
             g.wsi_saved = SendPtr(0x5678usize as *mut c_void);
         }
 
@@ -1226,5 +1325,64 @@ mod tests {
         unsafe {
             assert_eq!(mn_proxy_release(p), 0);
         }
+    }
+
+    #[test]
+    fn companion_recording_tracks_root_and_survives_root_release() {
+        let _guard = test_lock();
+        install_mock_callbacks();
+
+        let mut ifaces = [0u64; 9];
+        ifaces[0] = (1 << 0) | (1 << 3);
+        ifaces[4] = 1 << 3;
+        let root_px =
+            unsafe { mn_proxy_out(400, 0, ptr::null(), ifaces.as_ptr()) }.cast::<MnProxy>();
+
+        let mut comp_out: *mut c_void = ptr::null_mut();
+        assert_eq!(
+            unsafe {
+                mn_proxy_query_interface(
+                    root_px,
+                    (&raw const IID_COMPANION).cast(),
+                    &raw mut comp_out,
+                )
+            },
+            S_OK
+        );
+        let comp_px = comp_out.cast::<MnProxy>();
+        unsafe {
+            let root_obj = (*root_px).obj.cast::<MnObj>();
+            let comp_obj = (*comp_px).obj.cast::<MnObj>();
+            let root_rec = (*root_obj).recorder_ptr.load(Ordering::Acquire);
+            assert!(!root_rec.is_null());
+            assert_eq!((*comp_obj).recorder_ptr.load(Ordering::Acquire), root_rec);
+        }
+
+        // First record on root_px claims recorder for this thread; subsequent record on companion
+        // shares the same Arc<AtomicU64> recorder without triggering a false handoff.
+        assert_eq!(unsafe { mn_proxy_record(root_px, 42, ptr::null_mut(), None) }, 0);
+        assert_eq!(LAST_CALL_FLAGS.load(Ordering::Relaxed), MN_D3D_ARG_HANDOFF);
+        assert_eq!(unsafe { mn_proxy_record(comp_px, 43, ptr::null_mut(), None) }, 0);
+        assert_eq!(LAST_CALL_FLAGS.load(Ordering::Relaxed), 0);
+
+        // Releasing root_px tears down root_obj; comp_obj keeps its own strong Arc<AtomicU64> safely.
+        assert_eq!(unsafe { mn_proxy_release(root_px) }, 0);
+        unsafe {
+            let comp_obj = (*comp_px).obj.cast::<MnObj>();
+            assert!(!(*comp_obj).recorder_ptr.load(Ordering::Acquire).is_null());
+        }
+        assert_eq!(unsafe { mn_proxy_record(comp_px, 44, ptr::null_mut(), None) }, 0);
+        assert_eq!(LAST_CALL_FLAGS.load(Ordering::Relaxed), 0);
+
+        let comp_addr = comp_px as usize;
+        std::thread::spawn(move || {
+            let px = comp_addr as *mut MnProxy;
+            unsafe { mn_proxy_record(px, 45, ptr::null_mut(), None) };
+        })
+        .join()
+        .unwrap();
+        assert_eq!(LAST_CALL_FLAGS.load(Ordering::Relaxed), MN_D3D_ARG_HANDOFF);
+
+        assert_eq!(unsafe { mn_proxy_release(comp_px) }, 0);
     }
 }

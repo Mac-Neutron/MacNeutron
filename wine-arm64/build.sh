@@ -160,7 +160,9 @@ lsc_series=$(tree_series lsteamclient)
 stamp=$(stamp_of "$ROOT/wine-arm64/pins" "$ROOT/wine-arm64/build.sh" \
   "$ROOT/wine-arm64/lib.sh" "$ROOT/wine-arm64/bundle.sh" "$ROOT/wine-arm64/wine.entitlements" \
   "$ROOT/wine-arm64/Info.plist" "$ROOT/dxmt/pins" "$ROOT/dxmt/tools.sh" \
-  "$ROOT/dxmt/tools/dxil-probe.cpp" "$ROOT/dxmt/tools/dxil-translate.mm" "$ROOT/wine-arm64/licenses/NOTICES.md" \
+  "$ROOT/dxmt/tools/Cargo.toml" "$ROOT/dxmt/tools/Cargo.lock" "$ROOT/dxmt/tools/build.rs" \
+  "$ROOT/dxmt/tools/src/lib.rs" "$ROOT/dxmt/tools/src/bin/dxil-probe.rs" \
+  "$ROOT/dxmt/tools/src/bin/dxil-translate.rs" "$ROOT/dxmt/tools/src/bin/air15.rs" "$ROOT/wine-arm64/licenses/NOTICES.md" \
   "$ROOT/wine-arm64/licenses/README" "$ROOT/wine-arm64/tests/licences_test.sh" "$ROOT/wine-arm64/deps.pins" \
   "$ROOT/dxmt/fetch.sh" "$ROOT/wine-arm64/x18-allow.txt" "$ROOT/wine-arm64/tools/x18scan.sh" \
   "$ROOT/presenter/present.m" "$ROOT/presenter/cmaa2.metal" "$ROOT/presenter/sharpen.metal" \

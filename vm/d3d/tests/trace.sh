@@ -12,7 +12,7 @@ id=$(/usr/bin/grep -o "\[[0-9]*\] = {\"$name\"" "${BUILD_DIR:-$ROOT/build}/vm-wo
 MACNEUTRON_VM_D3D_TRACE=1 MN_D3D_LOOPBACK_TRACE=$T/guest.txt DXMT_LOG_PATH=none python3 -I - "$LIB" "$id" "$name" <<'EOF'
 import ctypes, sys
 lib = ctypes.CDLL(sys.argv[1])
-unhandled = lib._Z16mn_d3d_unhandledjPKci  # proxy.h's mn_d3d_unhandled(uint32_t id, const char *name, int refused)
+unhandled = lib.mn_d3d_unhandled  # hooks.rs's mn_d3d_unhandled(uint32_t id, const char *name, int refused)
 unhandled.argtypes = [ctypes.c_uint32, ctypes.c_char_p, ctypes.c_int]
 for _ in range(2):
     unhandled(int(sys.argv[2]), sys.argv[3].encode(), 1)

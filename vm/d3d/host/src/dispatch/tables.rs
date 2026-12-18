@@ -26,55 +26,39 @@ use crate::types::MN_D3D_FIRST;
 use crate::window::mn_d3d_wsi_hooks;
 
 #[cfg(not(test))]
+use crate::native::{
+    mn_d3d_adapter_desc1_stub, mn_d3d_adapter_desc2_stub, mn_d3d_adapter_desc3_stub,
+    mn_d3d_adapter_desc_stub, mn_d3d_check_feature_stub, mn_d3d_context_signal_stub,
+    mn_d3d_create_buffer10_stub, mn_d3d_create_buffer11_stub, mn_d3d_create_fence11_stub,
+    mn_d3d_create_fence_stub, mn_d3d_create_tex1d10_stub, mn_d3d_create_tex1d11_stub,
+    mn_d3d_create_tex2d10_stub, mn_d3d_create_tex2d11_stub, mn_d3d_create_tex2d1_11_stub,
+    mn_d3d_create_tex3d10_stub, mn_d3d_create_tex3d11_stub, mn_d3d_create_tex3d1_11_stub,
+    mn_d3d_enqueue_resident_stub, mn_d3d_fence_signal_stub, mn_d3d_flush1_stub,
+    mn_d3d_get_pieces_stub, mn_d3d_install_fast_stubs, mn_d3d_map10_buffer_stub,
+    mn_d3d_map10_tex1d_stub, mn_d3d_map10_tex2d_stub, mn_d3d_map10_tex3d_stub, mn_d3d_map11_stub,
+    mn_d3d_map_stub, mn_d3d_output_desc1_stub, mn_d3d_output_desc_stub, mn_d3d_queue_signal_stub,
+    mn_d3d_set_event11_stub, mn_d3d_set_event_multi_stub, mn_d3d_set_event_stub,
+    mn_d3d_update10_stub, mn_d3d_update11_stub, mn_d3d_update1_11_stub,
+};
+#[cfg(all(not(test), has_stubs))]
+use crate::stubs::{
+    mn_d3d_export_names, mn_d3d_exports, mn_d3d_exports_count, mn_d3d_stubs,
+};
+
+#[cfg(not(test))]
 extern "C" {
     static mn_d3d_calls: [MnWmCall; 0];
     static mn_d3d_calls_count: u32;
     static mn_d3d_arena_call: [u8; 0];
+    pub(super) fn mn_d3d_iface_of(iid: *const c_void) -> c_int;
+}
+
+#[cfg(all(not(test), not(has_stubs)))]
+extern "C" {
     static mut mn_d3d_stubs: [Option<TableInvokeFn>; 0];
     static mn_d3d_export_names: [MnD3dExport; 0];
     static mut mn_d3d_exports: [*mut c_void; 0];
     static mn_d3d_exports_count: u32;
-
-    pub(super) fn mn_d3d_iface_of(iid: *const c_void) -> c_int;
-    fn mn_d3d_install_fast_stubs(stubs: *mut Option<TableInvokeFn>);
-
-    fn mn_d3d_map_stub(params: *mut c_void) -> u32;
-    fn mn_d3d_create_buffer11_stub(params: *mut c_void) -> u32;
-    fn mn_d3d_create_tex1d11_stub(params: *mut c_void) -> u32;
-    fn mn_d3d_create_tex2d11_stub(params: *mut c_void) -> u32;
-    fn mn_d3d_create_tex3d11_stub(params: *mut c_void) -> u32;
-    fn mn_d3d_create_tex2d1_11_stub(params: *mut c_void) -> u32;
-    fn mn_d3d_create_tex3d1_11_stub(params: *mut c_void) -> u32;
-    fn mn_d3d_create_buffer10_stub(params: *mut c_void) -> u32;
-    fn mn_d3d_create_tex1d10_stub(params: *mut c_void) -> u32;
-    fn mn_d3d_create_tex2d10_stub(params: *mut c_void) -> u32;
-    fn mn_d3d_create_tex3d10_stub(params: *mut c_void) -> u32;
-    fn mn_d3d_update11_stub(params: *mut c_void) -> u32;
-    fn mn_d3d_update1_11_stub(params: *mut c_void) -> u32;
-    fn mn_d3d_update10_stub(params: *mut c_void) -> u32;
-    fn mn_d3d_map11_stub(params: *mut c_void) -> u32;
-    fn mn_d3d_map10_buffer_stub(params: *mut c_void) -> u32;
-    fn mn_d3d_map10_tex1d_stub(params: *mut c_void) -> u32;
-    fn mn_d3d_map10_tex2d_stub(params: *mut c_void) -> u32;
-    fn mn_d3d_map10_tex3d_stub(params: *mut c_void) -> u32;
-    fn mn_d3d_create_fence_stub(params: *mut c_void) -> u32;
-    fn mn_d3d_create_fence11_stub(params: *mut c_void) -> u32;
-    fn mn_d3d_context_signal_stub(params: *mut c_void) -> u32;
-    fn mn_d3d_set_event11_stub(params: *mut c_void) -> u32;
-    fn mn_d3d_flush1_stub(params: *mut c_void) -> u32;
-    fn mn_d3d_get_pieces_stub(params: *mut c_void) -> u32;
-    fn mn_d3d_fence_signal_stub(params: *mut c_void) -> u32;
-    fn mn_d3d_queue_signal_stub(params: *mut c_void) -> u32;
-    fn mn_d3d_set_event_stub(params: *mut c_void) -> u32;
-    fn mn_d3d_set_event_multi_stub(params: *mut c_void) -> u32;
-    fn mn_d3d_enqueue_resident_stub(params: *mut c_void) -> u32;
-    fn mn_d3d_check_feature_stub(params: *mut c_void) -> u32;
-    fn mn_d3d_adapter_desc_stub(params: *mut c_void) -> u32;
-    fn mn_d3d_adapter_desc1_stub(params: *mut c_void) -> u32;
-    fn mn_d3d_adapter_desc2_stub(params: *mut c_void) -> u32;
-    fn mn_d3d_adapter_desc3_stub(params: *mut c_void) -> u32;
-    fn mn_d3d_output_desc_stub(params: *mut c_void) -> u32;
-    fn mn_d3d_output_desc1_stub(params: *mut c_void) -> u32;
 }
 
 /// Native winemetal `MTLD3DNotImplemented` function pointer, populated by `mn_d3d_load`.
@@ -258,6 +242,7 @@ impl DispatchTables {
 
             if (call.mode == MN_WM_QUEUED || call.mode == MN_WM_SYNC)
                 && call.special == MN_SP_NONE
+                && name.is_some_and(|s| !s.starts_with(':'))
                 && call.params_size <= 64
                 && !t.arena_create[i]
                 && !t.has_handle_out[i]
@@ -463,7 +448,8 @@ pub unsafe extern "C" fn mn_d3d_load(d: *const c_char) -> c_int {
 
         let calls = calls_slice();
         // SAFETY: Generated export arrays have `mn_d3d_exports_count` entries.
-        let exports_count = unsafe { mn_d3d_exports_count as usize };
+        #[allow(unused_unsafe)]
+        let exports_count = unsafe { mn_d3d_exports_count } as usize;
         // SAFETY: `mn_d3d_export_names` has `exports_count` entries.
         let export_names = unsafe {
             slice::from_raw_parts(

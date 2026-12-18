@@ -24,23 +24,17 @@ done
 python3 -I "$D3D/gen.py" --headers "$I" --rules "$D3D/rules.txt" --out "$G" calls
 rm -rf "$O"; mkdir -p "$O/x86_64-windows" "$O/i386-windows"
 # A 32-bit process's (M4b): gen.py's i386 layouts against llvm-mingw's i686 headers, and its converters' roundtrip.
-i686-w64-mingw32-clang++ -std=c++17 -fsyntax-only "$G/layout32.cpp"
+i686-w64-mingw32-clang -std=gnu17 -fsyntax-only -DCINTERFACE -DCOBJMACROS "$G/layout32.c"
 cc -O1 -Wall -I"$D3D/guest" -I"$G" -o "$O/convert32-test" "$D3D/tests/convert32-test.c" "$G/convert32.c"
 "$O/convert32-test" > /dev/null || { "$O/convert32-test"; exit 1; }
-CXF="-std=c++17 -O2 -Wall -Werror -Wno-extern-c-compat -DWIDL_EXPLICIT_AGGREGATE_RETURNS -I$I/d3d12 -I$DXMT/d3d12 -I$DXMT/util -I$G -I$D3D
-  -I$D3D/guest -I$D3D/guest/wsi"
 # <arch dir> <compiler prefix> <rust target> <rust cpu> <winemetal.dll's import library> <DllMain's symbol>
 for a in "x86_64-windows x86_64-w64-mingw32 x86_64-pc-windows-msvc x86-64-v2 $W/dxmt-guest-build DllMain" \
          "i386-windows i686-w64-mingw32 i686-pc-windows-msvc pentium4 $W/dxmt-guest-build32 DllMain@12"; do
   set -- $a
   dir=$1 cc=$2 rust_target=$3 rust_cpu=$4 WMLIB=$5/src/winemetal/winemetal.dll.a entry=$6 obj=$O/obj-$1
   mkdir -p "$obj"
-  # shellcheck disable=SC2086  # the flags, one word each
-  for f in "$G/proxies.cpp" "$D3D/guest/proxy.cpp"; do
-    "$cc-clang++" $CXF -c -o "$obj/$(basename "$f").o" "$f"
-  done
   "$cc-clang" -O2 -Wall -Werror -I"$G" -c -o "$obj/ifaces.o" "$G/ifaces.c"
-  cargo "+$MTLD3D_RUST" rustc --offline --locked --release --manifest-path "$ROOT/Cargo.toml" \
+  MN_D3D_GEN_DIR="$G" cargo "+$MTLD3D_RUST" rustc --offline --locked --release --manifest-path "$ROOT/Cargo.toml" \
     --target "$rust_target" --target-dir "$W/cargo-target-d3d-guest-win" -p mn-d3d-guest \
     --features proxy --crate-type staticlib \
     --config "target.'cfg(all())'.rustflags=[\"--remap-path-prefix=$HOME=~\"]" \
@@ -49,9 +43,9 @@ for a in "x86_64-windows x86_64-w64-mingw32 x86_64-pc-windows-msvc x86-64-v2 $W/
   WINE_NTDLL=
   [ "$dir" != i386-windows ] || [ ! -f "$W/guest-wine-sdk/lib/wine/i386-windows/libntdll.a" ] || \
     WINE_NTDLL="$W/guest-wine-sdk/lib/wine/i386-windows/libntdll.a"
-  # Stripped: the static CRT's and libc++'s debug info names this Mac's llvm-mingw build folder (release.sh refuses it)
-  "$cc-clang++" -shared -static -s -o "$O/$dir/mnd3d.dll" "$obj"/*.o "$D3D/guest/mnd3d.def" "$GUESTLIB" "$WMLIB" \
-    ${WINE_NTDLL:+"$WINE_NTDLL"} -lgdi32 -luser32 -lntdll -lsynchronization \
+  # Stripped: the static CRT's debug info names this Mac's llvm-mingw build folder (release.sh refuses it)
+  "$cc-clang" -shared -static -s -o "$O/$dir/mnd3d.dll" "$obj"/*.o "$D3D/guest/mnd3d.def" "$GUESTLIB" "$WMLIB" \
+    ${WINE_NTDLL:+"$WINE_NTDLL"} -lgdi32 -luser32 -ladvapi32 -lntdll -lsynchronization \
     -Wl,--no-insert-timestamp -Wl,--out-implib,"$obj/mnd3d.dll.a"
   echo 'int __stdcall DllMain(void *h, unsigned r, void *p) { (void)h, (void)r, (void)p; return 1; }' > "$O/forward.c"
   # Each export is code, a jump through the import of mnd3d's, not a forwarder: NVIDIA Streamline's sl.interposer.dll

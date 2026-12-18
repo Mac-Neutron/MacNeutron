@@ -7,14 +7,133 @@
 use core::ffi::{c_char, c_void, CStr};
 use core::mem::{align_of, offset_of, size_of};
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{OnceLock, RwLock};
+use std::sync::OnceLock;
+#[cfg(any(not(feature = "proxy"), test))]
+use std::sync::RwLock;
 use std::time::Instant;
 
+pub mod barriers;
 pub mod cache;
 pub mod descriptors;
+#[cfg(all(not(test), feature = "proxy"))]
+#[allow(non_snake_case)]
+pub mod hooks;
+#[cfg(all(not(test), feature = "proxy"))]
+pub mod pacing;
 pub mod pieces;
 pub mod private_data;
+#[cfg(all(not(test), feature = "proxy", has_proxies))]
+#[allow(
+    non_camel_case_types,
+    non_upper_case_globals,
+    non_snake_case,
+    dead_code,
+    unused_imports,
+    unused_variables
+)]
+pub mod proxies {
+    include!(env!("MN_D3D_PROXIES_RS"));
+}
 pub mod registry;
+#[cfg(all(not(test), feature = "proxy"))]
+pub mod shared_fence;
+#[cfg(all(not(test), feature = "proxy"))]
+pub mod win32;
+#[cfg(all(not(test), feature = "proxy"))]
+pub mod wsi_bridge;
+
+#[cfg(all(not(test), feature = "proxy"))]
+pub use hooks::{
+    mn_d3d_call, mn_d3d_hr, mn_d3d_record, mn_d3d_special, mn_d3d_unhandled, mn_in,
+    mn_px_AddRef, mn_px_QueryInterface, mn_px_Release,
+};
+#[cfg(all(not(test), feature = "proxy"))]
+pub use registry::{mn_proxy_known, mn_proxy_out};
+
+#[cfg(all(not(test), feature = "proxy", not(has_proxies)))]
+#[allow(non_camel_case_types, non_snake_case, dead_code)]
+pub(crate) mod proxies_fallback {
+    use core::ffi::c_void;
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct MnCpuDescriptorHandle {
+        pub ptr: usize,
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct MnGpuDescriptorHandle {
+        pub ptr: u64,
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct MnAligned8<const N: usize>(pub [u8; N]);
+    macro_rules! p_struct {
+        ($name:ident { $($f:ident : $t:ty),* $(,)? }) => {
+            #[repr(C)]
+            pub struct $name {
+                pub self_: u64,
+                pub ret: u64,
+                $(pub $f: $t,)*
+                pub aux: [u64; 2],
+            }
+        };
+    }
+    p_struct!(mn_d3d_p_ID3D12Resource_Map { sub_resource: u32, read_range: u64, data: u64 });
+    p_struct!(mn_d3d_p_ID3D12Device_CreateFence { initial_value: u64, flags: u32, riid: u64, fence: u64, fence_ifaces: [u64; 9] });
+    p_struct!(mn_d3d_p_ID3D12Fence_GetCompletedValue {});
+    p_struct!(mn_d3d_p_ID3D12Fence_Signal { value: u64 });
+    p_struct!(mn_d3d_p_ID3D12Fence_SetEventOnCompletion { value: u64, event: u64 });
+    p_struct!(mn_d3d_p_ID3D12Device1_SetEventOnMultipleFenceCompletion { fences: u64, values: u64, fence_count: u32, flags: u32, event: u64 });
+    p_struct!(mn_d3d_p_ID3D11Device5_CreateFence { initial_value: u64, flags: u32, iid: u64, fence: u64, fence_ifaces: [u64; 9] });
+    p_struct!(mn_d3d_p_ID3D11Fence_GetCompletedValue {});
+    p_struct!(mn_d3d_p_ID3D11Fence_SetEventOnCompletion { value: u64, event: u64 });
+    p_struct!(mn_d3d_p_ID3D11DeviceContext3_Flush1 { r#type: u32, event: u64 });
+    p_struct!(mn_d3d_p_ID3D11Device_CreateBuffer { pDesc: u64, pInitialData: u64, ppBuffer: u64, ppBuffer_ifaces: [u64; 9] });
+    p_struct!(mn_d3d_p_ID3D11Device_CreateTexture1D { pDesc: u64, pInitialData: u64, ppTexture1D: u64, ppTexture1D_ifaces: [u64; 9] });
+    p_struct!(mn_d3d_p_ID3D11Device_CreateTexture2D { pDesc: u64, pInitialData: u64, ppTexture2D: u64, ppTexture2D_ifaces: [u64; 9] });
+    p_struct!(mn_d3d_p_ID3D11Device_CreateTexture3D { pDesc: u64, pInitialData: u64, ppTexture3D: u64, ppTexture3D_ifaces: [u64; 9] });
+    p_struct!(mn_d3d_p_ID3D11Device3_CreateTexture2D1 { desc: u64, initial_data: u64, texture: u64, texture_ifaces: [u64; 9] });
+    p_struct!(mn_d3d_p_ID3D11Device3_CreateTexture3D1 { desc: u64, initial_data: u64, texture: u64, texture_ifaces: [u64; 9] });
+    p_struct!(mn_d3d_p_ID3D10Device_CreateBuffer { pDesc: u64, pInitialData: u64, ppBuffer: u64, ppBuffer_ifaces: [u64; 9] });
+    p_struct!(mn_d3d_p_ID3D10Device_CreateTexture1D { pDesc: u64, pInitialData: u64, ppTexture1D: u64, ppTexture1D_ifaces: [u64; 9] });
+    p_struct!(mn_d3d_p_ID3D10Device_CreateTexture2D { pDesc: u64, pInitialData: u64, ppTexture2D: u64, ppTexture2D_ifaces: [u64; 9] });
+    p_struct!(mn_d3d_p_ID3D10Device_CreateTexture3D { pDesc: u64, pInitialData: u64, ppTexture3D: u64, ppTexture3D_ifaces: [u64; 9] });
+    p_struct!(mn_d3d_p_ID3D11DeviceContext_UpdateSubresource { pDstResource: u64, DstSubresource: u32, pDstBox: u64, pSrcData: u64, SrcRowPitch: u32, SrcDepthPitch: u32 });
+    p_struct!(mn_d3d_p_ID3D11DeviceContext1_UpdateSubresource1 { pDstResource: u64, DstSubresource: u32, pDstBox: u64, pSrcData: u64, SrcRowPitch: u32, SrcDepthPitch: u32, CopyFlags: u32 });
+    p_struct!(mn_d3d_p_ID3D10Device_UpdateSubresource { pDstResource: u64, DstSubresource: u32, pDstBox: u64, pSrcData: u64, SrcRowPitch: u32, SrcDepthPitch: u32 });
+    p_struct!(mn_d3d_p_ID3D11DeviceContext_Map { pResource: u64, Subresource: u32, MapType: u32, MapFlags: u32, pMappedResource: u64 });
+    p_struct!(mn_d3d_p_ID3D10Buffer_Map { MapType: u32, MapFlags: u32, ppData: u64 });
+    p_struct!(mn_d3d_p_ID3D10Texture1D_Map { Subresource: u32, MapType: u32, MapFlags: u32, ppData: u64 });
+    p_struct!(mn_d3d_p_ID3D10Texture2D_Map { Subresource: u32, MapType: u32, MapFlags: u32, pMappedTex2D: u64 });
+    p_struct!(mn_d3d_p_ID3D10Texture3D_Map { Subresource: u32, MapType: u32, MapFlags: u32, pMappedTex3D: u64 });
+    p_struct!(mn_d3d_p_ID3D12Device_CreateConstantBufferView { desc: u64, descriptor: MnAligned8<8> });
+    p_struct!(mn_d3d_p_ID3D12Device_CreateShaderResourceView { resource: u64, desc: u64, descriptor: MnAligned8<8> });
+    p_struct!(mn_d3d_p_ID3D12Device_CreateUnorderedAccessView { resource: u64, counter_resource: u64, desc: u64, descriptor: MnAligned8<8> });
+    p_struct!(mn_d3d_p_ID3D12Device_CreateSampler { desc: u64, descriptor: MnAligned8<8> });
+    pub unsafe extern "system" fn mn_px_DXGIGetDebugInterface1(
+        _flags: u32,
+        _iid: *const c_void,
+        _debug: *mut *mut c_void,
+    ) -> i32 {
+        super::E_NOTIMPL
+    }
+    pub unsafe extern "system" fn mn_px_D3D11CreateDeviceAndSwapChain(
+        _adapter: *mut c_void,
+        _driver_type: u32,
+        _swrast: *mut c_void,
+        _flags: u32,
+        _feature_levels: *mut u32,
+        _levels: u32,
+        _sdk_version: u32,
+        _swapchain_desc: *mut c_void,
+        _swapchain: *mut *mut c_void,
+        _device: *mut *mut c_void,
+        _obtained_feature_level: *mut u32,
+        _immediate_context: *mut *mut c_void,
+    ) -> i32 {
+        super::E_NOTIMPL
+    }
+}
 
 pub const MN_PROXY_MAGIC: u32 = 0x4433_444e;
 pub const MN_D3D_MASK_WORDS: usize = 4;
@@ -27,9 +146,12 @@ pub const MN_D3D_OP_RELEASE: u32 = 0;
 pub const MN_D3D_OP_TRACE: u32 = 3;
 pub const MN_D3D_OP_QUERY: u32 = 4;
 pub const MN_D3D_OP_BLOB: u32 = 5;
+pub const MN_D3D_OP_LISTEN: u32 = 6;
 pub const MN_D3D_OP_WINDOW: u32 = 7;
 pub const MN_D3D_OP_DISPLAYS: u32 = 8;
 pub const MN_D3D_OP_ACTIONS: u32 = 9;
+pub const MN_D3D_OP_DRAWABLES: u32 = 10;
+pub const MN_D3D_OP_SHOWN: u32 = 11;
 
 pub const MN_D3D_ACTION_SAVE: u32 = 1;
 pub const MN_D3D_ACTION_SET_MODE: u32 = 2;
@@ -344,6 +466,7 @@ unsafe impl<T> Send for SendPtr<T> {}
 // SAFETY: Shared access only occurs under synchronization or immutable lifetime invariants.
 unsafe impl<T> Sync for SendPtr<T> {}
 
+#[cfg(any(not(feature = "proxy"), test))]
 static CALLBACKS: RwLock<MnProxyCallbacks> = RwLock::new(MnProxyCallbacks {
     iface_count: None,
     iface_base: None,
@@ -362,6 +485,7 @@ static DEVICE_REMOVED: AtomicBool = AtomicBool::new(false);
 const SAID_WORDS: usize = 32; // Covers 2048 call IDs (`MN_D3D_CALLS` is 944).
 static SAID: [AtomicU64; SAID_WORDS] = [const { AtomicU64::new(0) }; SAID_WORDS];
 
+#[cfg(any(not(feature = "proxy"), test))]
 #[inline]
 pub(crate) fn callbacks() -> MnProxyCallbacks {
     *CALLBACKS.read().unwrap_or_else(|e| e.into_inner())
@@ -404,6 +528,13 @@ pub(crate) fn clear_bit(mask: &mut [u64; MN_D3D_MASK_WORDS], k: i32) {
     }
 }
 
+#[cfg(all(feature = "proxy", not(test)))]
+#[inline(always)]
+pub(crate) fn cb_iface_count() -> i32 {
+    hooks::cb_iface_count()
+}
+
+#[cfg(any(not(feature = "proxy"), test))]
 #[inline]
 pub(crate) fn cb_iface_count() -> i32 {
     let Some(f) = callbacks().iface_count else {
@@ -413,6 +544,13 @@ pub(crate) fn cb_iface_count() -> i32 {
     unsafe { f() }
 }
 
+#[cfg(all(feature = "proxy", not(test)))]
+#[inline(always)]
+pub(crate) fn cb_iface_base(iface: i32) -> i32 {
+    hooks::cb_iface_base(iface)
+}
+
+#[cfg(any(not(feature = "proxy"), test))]
 #[inline]
 pub(crate) fn cb_iface_base(iface: i32) -> i32 {
     let Some(f) = callbacks().iface_base else {
@@ -422,6 +560,17 @@ pub(crate) fn cb_iface_base(iface: i32) -> i32 {
     unsafe { f(iface) }
 }
 
+#[cfg(all(feature = "proxy", not(test)))]
+#[inline(always)]
+pub(crate) fn cb_iface_of_iid(iid: *const c_void) -> i32 {
+    if iid.is_null() {
+        return -1;
+    }
+    // SAFETY: [Category 8 — FFI] `iid` is non-null 16-byte IID pointer.
+    unsafe { hooks::cb_iface_of_iid(iid) }
+}
+
+#[cfg(any(not(feature = "proxy"), test))]
 #[inline]
 pub(crate) fn cb_iface_of_iid(iid: *const c_void) -> i32 {
     if iid.is_null() {
@@ -434,6 +583,18 @@ pub(crate) fn cb_iface_of_iid(iid: *const c_void) -> i32 {
     unsafe { f(iid) }
 }
 
+#[cfg(all(feature = "proxy", not(test)))]
+#[inline(always)]
+pub(crate) fn cb_iface_name(iface: i32) -> &'static str {
+    let p = hooks::cb_iface_name(iface);
+    if p.is_null() {
+        return "?";
+    }
+    // SAFETY: [Category 10 — Bounds] `hooks::cb_iface_name` returns static NUL-terminated C string.
+    unsafe { CStr::from_ptr(p) }.to_str().unwrap_or("?")
+}
+
+#[cfg(any(not(feature = "proxy"), test))]
 #[inline]
 pub(crate) fn cb_iface_name(iface: i32) -> &'static str {
     let Some(f) = callbacks().iface_name else {
@@ -453,6 +614,13 @@ pub(crate) fn find_iface_by_name(target: &str) -> Option<i32> {
     (0..count).find(|&i| cb_iface_name(i) == target)
 }
 
+#[cfg(all(feature = "proxy", not(test)))]
+#[inline(always)]
+pub(crate) fn cb_vtable_of(derived_iface: i32) -> *const *const c_void {
+    hooks::cb_vtable_of(derived_iface)
+}
+
+#[cfg(any(not(feature = "proxy"), test))]
 #[inline]
 pub(crate) fn cb_vtable_of(derived_iface: i32) -> *const *const c_void {
     let Some(f) = callbacks().vtable_of else {
@@ -462,6 +630,18 @@ pub(crate) fn cb_vtable_of(derived_iface: i32) -> *const *const c_void {
     unsafe { f(derived_iface) }
 }
 
+#[cfg(all(feature = "proxy", not(test)))]
+#[inline(always)]
+pub(crate) fn cb_d3d_call(id: u32, flags: u32, params: *mut c_void) -> i32 {
+    // SAFETY: [Category 8 — FFI] External transport invoked with NO proxy/registry locks held.
+    let s = unsafe { hooks::call_raw(id, flags, params) };
+    if s == DXGI_ERROR_DEVICE_REMOVED {
+        DEVICE_REMOVED.store(true, Ordering::Relaxed);
+    }
+    s
+}
+
+#[cfg(any(not(feature = "proxy"), test))]
 #[inline]
 pub(crate) fn cb_d3d_call(id: u32, flags: u32, params: *mut c_void) -> i32 {
     let Some(f) = callbacks().d3d_call else {
@@ -475,6 +655,17 @@ pub(crate) fn cb_d3d_call(id: u32, flags: u32, params: *mut c_void) -> i32 {
     s
 }
 
+#[cfg(all(feature = "proxy", not(test)))]
+#[inline(always)]
+pub(crate) fn cb_com_addref(iface_ptr: *mut c_void) -> u32 {
+    if iface_ptr.is_null() {
+        return 0;
+    }
+    // SAFETY: [Category 8 — FFI] External COM AddRef invoked outside all locks.
+    unsafe { hooks::cb_com_addref(iface_ptr) }
+}
+
+#[cfg(any(not(feature = "proxy"), test))]
 #[inline]
 pub(crate) fn cb_com_addref(iface_ptr: *mut c_void) -> u32 {
     if iface_ptr.is_null() {
@@ -487,6 +678,17 @@ pub(crate) fn cb_com_addref(iface_ptr: *mut c_void) -> u32 {
     unsafe { f(iface_ptr) }
 }
 
+#[cfg(all(feature = "proxy", not(test)))]
+#[inline(always)]
+pub(crate) fn cb_com_release(iface_ptr: *mut c_void) -> u32 {
+    if iface_ptr.is_null() {
+        return 0;
+    }
+    // SAFETY: [Category 8 — FFI] External COM Release invoked outside all locks.
+    unsafe { hooks::cb_com_release(iface_ptr) }
+}
+
+#[cfg(any(not(feature = "proxy"), test))]
 #[inline]
 pub(crate) fn cb_com_release(iface_ptr: *mut c_void) -> u32 {
     if iface_ptr.is_null() {
@@ -499,6 +701,17 @@ pub(crate) fn cb_com_release(iface_ptr: *mut c_void) -> u32 {
     unsafe { f(iface_ptr) }
 }
 
+#[cfg(all(feature = "proxy", not(test)))]
+#[inline(always)]
+pub(crate) fn cb_end_pacing(pacing: *mut c_void) {
+    if pacing.is_null() {
+        return;
+    }
+    // SAFETY: [Category 8 — FFI] `end_pacing` invoked outside all locks during teardown.
+    unsafe { hooks::cb_end_pacing(pacing) };
+}
+
+#[cfg(any(not(feature = "proxy"), test))]
 #[inline]
 pub(crate) fn cb_end_pacing(pacing: *mut c_void) {
     if pacing.is_null() {
@@ -510,6 +723,16 @@ pub(crate) fn cb_end_pacing(pacing: *mut c_void) {
     }
 }
 
+#[cfg(all(feature = "proxy", not(test)))]
+#[inline(always)]
+pub(crate) fn cb_free_wsi_saved(wsi_saved: *mut c_void) {
+    if wsi_saved.is_null() {
+        return;
+    }
+    hooks::cb_free_wsi_saved(wsi_saved);
+}
+
+#[cfg(any(not(feature = "proxy"), test))]
 #[inline]
 pub(crate) fn cb_free_wsi_saved(wsi_saved: *mut c_void) {
     if wsi_saved.is_null() {
@@ -573,11 +796,14 @@ pub(crate) fn reset_said_for_test() {
 /// If `cb` is non-null, it must point to an initialized `MnProxyCallbacks` struct.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mn_proxy_init_callbacks(cb: *const MnProxyCallbacks) {
+    #[cfg(any(not(feature = "proxy"), test))]
     // SAFETY: [Category 3/4 — Dereference] Caller guarantees `cb` points to a valid `MnProxyCallbacks`.
     if let Some(src) = unsafe { cb.as_ref() } {
         let mut guard = CALLBACKS.write().unwrap_or_else(|e| e.into_inner());
         *guard = *src;
     }
+    #[cfg(all(feature = "proxy", not(test)))]
+    let _ = cb;
 }
 
 /// C ABI wrapper for [`d3d_hr`].
@@ -601,6 +827,8 @@ pub unsafe extern "C" fn mn_proxy_call(id: u32, flags: u32, params: *mut c_void)
 /// If `name` is non-null, it must point to a valid NUL-terminated C string.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mn_proxy_unhandled(id: u32, name: *const c_char, refused: i32) {
+    #[cfg(all(not(test), feature = "proxy"))]
+    hooks::init_proxy_core();
     let word = (id as usize) / 64;
     let bit = 1u64 << (id % 64);
     if word < SAID_WORDS && (SAID[word].fetch_or(bit, Ordering::SeqCst) & bit) != 0 {
@@ -729,7 +957,7 @@ pub fn keep_ffi_exports() {
         cache::mn_proxy_mirror_load as *const (),
     ];
     core::hint::black_box(exports);
-    let cache_exports: [*const (); 29] = [
+    let cache_exports: [*const (); 30] = [
         cache::mn_proxy_max_unshown_drawables as *const (),
         cache::mn_proxy_record_present_latency as *const (),
         cache::mn_proxy_mirror_store as *const (),
@@ -737,6 +965,7 @@ pub fn keep_ffi_exports() {
         cache::mn_proxy_get_latency as *const (),
         cache::mn_proxy_set_pace as *const (),
         cache::mn_proxy_get_pace as *const (),
+        cache::mn_proxy_take_pace as *const (),
         cache::mn_proxy_bind_window as *const (),
         cache::mn_proxy_window_of as *const (),
         cache::mn_proxy_push_window as *const (),
@@ -767,6 +996,8 @@ pub fn keep_ffi_exports() {
         cache::mn_proxy_update_fullscreen_cache as *const (),
     ];
     core::hint::black_box(fs_exports);
+    #[cfg(all(not(test), feature = "proxy"))]
+    hooks::keep_hook_exports();
 }
 
 #[cfg(test)]

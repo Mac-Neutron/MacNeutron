@@ -12,7 +12,7 @@ LIB=$(sh "$ROOT/vm/d3d/build-loopback.sh")
 DXMT_LOG_PATH=none python3 -I - "$LIB" <<'EOF'
 import ctypes, sys
 lib = ctypes.CDLL(sys.argv[1])
-out = lib._Z12mn_proxy_outyiPK4GUIDPKy  # proxy.h's mn_proxy_out(uint64_t, int iface, const IID *, const uint64_t[5])
+out = lib.mn_proxy_out  # registry.rs's mn_proxy_out(uint64_t, int iface, const void *, const uint64_t[9])
 W = 9  # the reply's interfaces block (M4): answers in words 0-3, moved in 4-7, the host's first handle in 8
 out.argtypes = [ctypes.c_uint64, ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint64 * W)]
 out.restype = ctypes.c_void_p

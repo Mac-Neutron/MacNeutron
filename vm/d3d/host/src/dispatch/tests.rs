@@ -49,7 +49,7 @@ unsafe extern "C" fn mn_wm_region_extent(
     u64::MAX
 }
 
-const MOCK_N: usize = 24;
+const MOCK_N: usize = 25;
 
 static MOCK_FIELDS_D3D_IN: [MnWmField; 2] = [
     MnWmField {
@@ -203,6 +203,17 @@ static MOCK_CALLS: [MnWmCall; MOCK_N] = {
         fields: MOCK_FIELDS_D3D_IN.as_ptr(),
         tables: ptr::null(),
     };
+    // 24: `::Export` entry -> excluded from fast_d3d even when fields are all WMF_HANDLE_IN
+    c[24] = MnWmCall {
+        name: c"::TestExport".as_ptr(),
+        params_size: 32,
+        mode: MN_WM_SYNC,
+        special: MN_SP_NONE,
+        nfields: 2,
+        refuse_status: 0,
+        fields: MOCK_FIELDS_D3D_IN.as_ptr(),
+        tables: ptr::null(),
+    };
     c
 };
 
@@ -246,11 +257,12 @@ fn fast_d3d_and_queue_op_classification() {
     assert!(!t.fast_d3d[19].ok);
     assert!(t.queue_op_table[19]);
 
-    // 20 (WMF_HANDLE_OUT), 21 (arena method), 22 (MN_SP_D3D), 23 (> 64 bytes) -> excluded from fast_d3d.
+    // 20 (WMF_HANDLE_OUT), 21 (arena method), 22 (MN_SP_D3D), 23 (> 64 bytes), 24 (::Export) -> excluded from fast_d3d.
     assert!(!t.fast_d3d[20].ok && t.has_handle_out[20]);
     assert!(!t.fast_d3d[21].ok && t.arena_create[21]);
     assert!(!t.fast_d3d[22].ok);
     assert!(!t.fast_d3d[23].ok);
+    assert!(!t.fast_d3d[24].ok);
 
     // Verify hooks expose queue_op & needs_drain_others consistently.
     // SAFETY: `mn_vm_hooks.is_queue_op` and `needs_drain_others` accept any op u32.
@@ -426,9 +438,20 @@ fn result_device_removed_and_not_in_dxmt() {
         nil_present_logs: AtomicU32::new(0),
     };
     let outer = CUR.get();
+    // Non-negative HRESULT returns before touching CUR.call.
+    CUR.set(CurCall {
+        c: &raw mut ctx,
+        call: ptr::null(),
+        id: 16,
+        sync: false,
+    });
+    mn_d3d_result(0);
+    mn_d3d_result(1);
+
     CUR.set(CurCall {
         c: &raw mut ctx,
         call: &raw const MOCK_CALLS[16],
+        id: 16,
         sync: true,
     });
     mn_d3d_result(MN_D3D_E_FAIL);
@@ -451,4 +474,45 @@ fn result_device_removed_and_not_in_dxmt() {
     // SAFETY: `ret` is writable.
     assert_eq!(unsafe { mn_d3d_not_in_dxmt(16, &raw mut ret) }, 0);
     assert_eq!(ret, u64::from(MN_D3D_E_NOTIMPL as u32));
+}
+
+#[test]
+fn fast_path_null_self_handle_returns_invalid_handle() {
+    let _g = crate::test_lock();
+    static STUB_CALLS: AtomicU64 = AtomicU64::new(0);
+    unsafe extern "C" fn count_stub(_params: *mut c_void) -> u32 {
+        STUB_CALLS.fetch_add(1, Ordering::Relaxed);
+        0
+    }
+    STUB_CALLS.store(0, Ordering::Relaxed);
+    unsafe {
+        mn_d3d_set_dir(c"/tmp".as_ptr());
+        MOCK_STUBS[16] = Some(count_stub);
+    }
+
+    let mut ring = [0u64; 8];
+    let mut params = [0u64; 4]; // `self_` at offset 0 is 0
+    params[2] = 0x1234; // second handle non-zero
+    let mut reply_len = 0u32;
+
+    let rc = unsafe {
+        mn_vm_dispatch(
+            43,
+            ring.as_mut_ptr().cast(),
+            MN_OP_D3D + 16,
+            params.as_ptr().cast(),
+            size_of::<[u64; 4]>() as u32,
+            ptr::null_mut(),
+            0,
+            &raw mut reply_len,
+        )
+    };
+    assert_eq!(rc, MN_STATUS_INVALID_HANDLE as i32);
+    assert_eq!(STUB_CALLS.load(Ordering::Relaxed), 0);
+
+    unsafe {
+        MOCK_STUBS[16] = None;
+        mn_vm_hooks.ring_end.unwrap()(43, ring.as_mut_ptr().cast());
+        mn_vm_hooks.context_end.unwrap()(43);
+    }
 }

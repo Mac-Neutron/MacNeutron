@@ -1,0 +1,27 @@
+[package]
+name = "dxmt-tools"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "dxil-probe"
+path = "src/bin/dxil-probe.rs"
+
+[[bin]]
+name = "dxil-translate"
+path = "src/bin/dxil-translate.rs"
+required-features = ["translate"]
+
+[[bin]]
+name = "air15"
+path = "src/bin/air15.rs"
+
+[features]
+translate = []
+
+[profile.release]
+opt-level = 3
+panic = "abort"
