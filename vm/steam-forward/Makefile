@@ -30,16 +30,17 @@ $(OUT)/guest_table.c: $(OUT)/descriptors.c
 
 GUEST_SRCS := guest/Cargo.toml $(wildcard guest/src/*.rs)
 CARGO_TARGET_ROOT := $(abspath $(OUT)/..)
+HOST_RUSTFLAGS := --remap-path-prefix=$(abspath ../..)=. --remap-path-prefix=$(HOME)=~
 LINUX_RUSTFLAGS := -C relocation-model=pic --remap-path-prefix=$(abspath ../..)=. --remap-path-prefix=$(HOME)=~
 
 $(OUT)/libmn_steam_guest_marshal.a: $(GUEST_SRCS) ../../Cargo.toml ../../Cargo.lock
 	mkdir -p $(OUT)
-	$(CARGO) build --offline --locked --release --manifest-path ../../Cargo.toml --target-dir $(CARGO_TARGET_ROOT)/cargo-target-steam-guest-marshal -p mn-steam-guest
+	RUSTFLAGS="$(HOST_RUSTFLAGS)" $(CARGO) build --offline --locked --release --manifest-path ../../Cargo.toml --target-dir $(CARGO_TARGET_ROOT)/cargo-target-steam-guest-marshal -p mn-steam-guest
 	cp $(CARGO_TARGET_ROOT)/cargo-target-steam-guest-marshal/release/libmn_steam_guest.a $@
 
 $(OUT)/libmn_steam_guest_client.a: $(GUEST_SRCS) ../../Cargo.toml ../../Cargo.lock
 	mkdir -p $(OUT)
-	$(CARGO) build --offline --locked --release --manifest-path ../../Cargo.toml --target-dir $(CARGO_TARGET_ROOT)/cargo-target-steam-guest-client -p mn-steam-guest --features client
+	RUSTFLAGS="$(HOST_RUSTFLAGS)" $(CARGO) build --offline --locked --release --manifest-path ../../Cargo.toml --target-dir $(CARGO_TARGET_ROOT)/cargo-target-steam-guest-client -p mn-steam-guest --features client
 	cp $(CARGO_TARGET_ROOT)/cargo-target-steam-guest-client/release/libmn_steam_guest.a $@
 
 $(OUT)/linux-libs/x86_64/libmn_steam_guest_marshal.a: $(GUEST_SRCS) ../../Cargo.toml ../../Cargo.lock
@@ -85,14 +86,14 @@ gen-check:
 # mn-steam-host with its ntdll.so stand-in and a copy of the Mac Unix half, together in $(OUT)/host.
 $(OUT)/host/ntdll.so: ntdll/Cargo.toml ntdll/src/lib.rs
 	mkdir -p $(OUT)/host
-	$(CARGO) rustc --offline --release --manifest-path ../../Cargo.toml --target-dir $(OUT)/cargo-target -p mn-steam-ntdll -- -Clink-arg=-Wl,-install_name,@rpath/ntdll.so
+	RUSTFLAGS="$(HOST_RUSTFLAGS)" $(CARGO) rustc --offline --release --manifest-path ../../Cargo.toml --target-dir $(OUT)/cargo-target -p mn-steam-ntdll -- -Clink-arg=-Wl,-install_name,@rpath/ntdll.so
 	cp $(OUT)/cargo-target/release/libmn_steam_ntdll.dylib $@
 $(OUT)/host/lsteamclient.so: $(MAC_UNIXLIB)
 	mkdir -p $(OUT)/host
 	cp $< $@
 $(OUT)/host/mn-steam-host: host/Cargo.toml host/src/main.rs host/src/lib.rs $(OUT)/descriptors.o $(OUT)/host/ntdll.so $(OUT)/host/lsteamclient.so
 	touch host/src/main.rs
-	$(CARGO) rustc --offline --release --manifest-path ../../Cargo.toml --target-dir $(OUT)/cargo-target -p mn-steam-host --bin mn-steam-host -- -Clink-arg=$(abspath $(OUT)/descriptors.o) -Clink-arg=$(abspath $(OUT)/host/ntdll.so) -Clink-arg=-Wl,-rpath,@executable_path
+	RUSTFLAGS="$(HOST_RUSTFLAGS)" $(CARGO) rustc --offline --release --manifest-path ../../Cargo.toml --target-dir $(OUT)/cargo-target -p mn-steam-host --bin mn-steam-host -- -Clink-arg=$(abspath $(OUT)/descriptors.o) -Clink-arg=$(abspath $(OUT)/host/ntdll.so) -Clink-arg=-Wl,-rpath,@executable_path
 	cp $(OUT)/cargo-target/release/mn-steam-host $@
 $(OUT)/host-client: tests/host-client.c tests/script.c $(OUT)/descriptors.c $(OUT)/libmn_steam_guest_client.a
 	$(CC) $(CFLAGS) $(LSCFLAGS) -o $@ tests/host-client.c tests/script.c $(OUT)/descriptors.c $(OUT)/libmn_steam_guest_client.a

@@ -13,7 +13,7 @@ cd "$ROOT"
 rel() { printf '%s' "${1#"$ROOT"/}"; }
 # The p profile with "host" in its flags (spec 2026-10-19-macneutron-performance-build §5): -O3 for the M5, ThinLTO.
 . "$ROOT/wine-arm64/lib.sh"
-HOPT="-O3 -mcpu=${MACNEUTRON_CPU:-apple-m5} -flto=thin"
+HOPT="-O3 -mcpu=${MACNEUTRON_CPU:-apple-m5} -flto=thin -ffile-prefix-map=$ROOT=. -ffile-prefix-map=$HOME=~"
 # And its PGO (host.profdata, with native DXMT's): instrumented, or built with the profile.
 PGO=$(pgo_cflags host)
 HOPT="$HOPT${PGO:+ $PGO}"
@@ -81,7 +81,7 @@ touch "$ROOT/vm/host/src/main.rs"
 # target/ that make build uses (and BUILD_DIR's p profile keeps its own). Passing --target keeps RUSTFLAGS off
 # build-script-build, and `cargo rustc --bin macneutron-vm -- ...` passes $link_args only to the final binary link.
 HOST_TRIPLE=$(rustc -vV | sed -n 's/^host: //p')
-MN_D3D_GEN_DIR="$G" RUSTFLAGS="-Ctarget-cpu=${MACNEUTRON_CPU:-apple-m5}${RUST_PGO:+ $RUST_PGO}" \
+MN_D3D_GEN_DIR="$G" RUSTFLAGS="-Ctarget-cpu=${MACNEUTRON_CPU:-apple-m5} --remap-path-prefix=$ROOT=. --remap-path-prefix=$HOME=~${RUST_PGO:+ $RUST_PGO}" \
   cargo rustc --release --target "$HOST_TRIPLE" --manifest-path "$ROOT/vm/host/Cargo.toml" \
     --target-dir "$W/cargo-target" --bin macneutron-vm -- $link_args
 rm -rf "$W/macneutron-vm" "$W/macneutron-vm.app"

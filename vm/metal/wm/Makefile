@@ -20,18 +20,19 @@ LIBHOST_CORE := $(W)/cargo-target-metal-wm-core/release/libmn_metal_host.a
 LIBHOST_FULL := $(W)/cargo-target-metal-wm-full/release/libmn_metal_host.a
 HOST_SRCS := $(wildcard ../host/Cargo.toml ../host/src/*.rs ../host/src/wm/*.rs)
 GUEST_SRCS := $(wildcard ../guest/Cargo.toml ../guest/src/*.rs)
+HOST_RUSTFLAGS := --remap-path-prefix=$(ROOT)=. --remap-path-prefix=$(HOME)=~
 
 $(LIBHOST): $(HOST_SRCS) ../../../Cargo.lock
 	mkdir -p $(CARGO_TARGET)
-	$(CARGO) build --offline --locked --release --manifest-path ../../../Cargo.toml --target-dir $(CARGO_TARGET) -p mn-metal-host --no-default-features
+	RUSTFLAGS="$(HOST_RUSTFLAGS)" $(CARGO) build --offline --locked --release --manifest-path ../../../Cargo.toml --target-dir $(CARGO_TARGET) -p mn-metal-host --no-default-features
 
 $(LIBHOST_CORE): $(HOST_SRCS) $(GUEST_SRCS) ../../../Cargo.lock
 	mkdir -p $(W)/cargo-target-metal-wm-core
-	$(CARGO) build --offline --locked --release --manifest-path ../../../Cargo.toml --target-dir $(W)/cargo-target-metal-wm-core -p mn-metal-host --no-default-features --features wm-guest-core
+	RUSTFLAGS="$(HOST_RUSTFLAGS)" $(CARGO) build --offline --locked --release --manifest-path ../../../Cargo.toml --target-dir $(W)/cargo-target-metal-wm-core -p mn-metal-host --no-default-features --features wm-guest-core
 
 $(LIBHOST_FULL): $(HOST_SRCS) $(GUEST_SRCS) ../../../Cargo.lock
 	mkdir -p $(W)/cargo-target-metal-wm-full
-	$(CARGO) build --offline --locked --release --manifest-path ../../../Cargo.toml --target-dir $(W)/cargo-target-metal-wm-full -p mn-metal-host --no-default-features --features wm-guest-winemetal
+	RUSTFLAGS="$(HOST_RUSTFLAGS)" $(CARGO) build --offline --locked --release --manifest-path ../../../Cargo.toml --target-dir $(W)/cargo-target-metal-wm-full -p mn-metal-host --no-default-features --features wm-guest-winemetal
 
 $(OUT)/objc_try_call.o: host/objc_try_call.m host/dispatch.h
 	mkdir -p $(OUT)
@@ -40,11 +41,11 @@ $(OUT)/objc_try_call.o: host/objc_try_call.m host/dispatch.h
 # The shipped winemetal.so beside stand-ins for the Wine libraries it links (its LC_RPATH has @loader_path/).
 $(HOST)/ntdll.so: ../ntdll/Cargo.toml ../ntdll/src/lib.rs ../../../Cargo.lock
 	mkdir -p $(HOST) $(CARGO_TARGET)
-	$(CARGO) rustc --offline --locked --release --manifest-path ../../../Cargo.toml --target-dir $(CARGO_TARGET) -p mn-metal-ntdll -- -Clink-arg=-Wl,-install_name,@rpath/ntdll.so
+	RUSTFLAGS="$(HOST_RUSTFLAGS)" $(CARGO) rustc --offline --locked --release --manifest-path ../../../Cargo.toml --target-dir $(CARGO_TARGET) -p mn-metal-ntdll -- -Clink-arg=-Wl,-install_name,@rpath/ntdll.so
 	cp $(CARGO_TARGET)/release/libmn_metal_ntdll.dylib $@
 $(HOST)/winemac.so: $(wildcard ../winemac/Cargo.toml ../winemac/src/*.rs) ../../../Cargo.lock
 	mkdir -p $(HOST) $(CARGO_TARGET)
-	$(CARGO) rustc --offline --locked --release --manifest-path ../../../Cargo.toml --target-dir $(CARGO_TARGET) -p mn-metal-winemac -- -Clink-arg=-Wl,-install_name,@rpath/winemac.so
+	RUSTFLAGS="$(HOST_RUSTFLAGS)" $(CARGO) rustc --offline --locked --release --manifest-path ../../../Cargo.toml --target-dir $(CARGO_TARGET) -p mn-metal-winemac -- -Clink-arg=-Wl,-install_name,@rpath/winemac.so
 	cp $(CARGO_TARGET)/release/libmn_metal_winemac.dylib $@
 $(HOST)/winemetal.so: $(WINEMETAL)
 	mkdir -p $(HOST)
