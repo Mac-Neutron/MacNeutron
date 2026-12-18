@@ -1,7 +1,7 @@
 //! Guest Unix side of Direct3D forwarding (`vm/d3d/guest/unix.c`).
 
 use core::cell::{Cell, UnsafeCell};
-use core::ffi::{c_int, c_void, CStr};
+use core::ffi::{c_char, c_int, c_void, CStr};
 use core::mem::{offset_of, size_of};
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
@@ -13,14 +13,15 @@ use crate::marshal::{mn_wm_guest_handle, mn_wm_pack_call, mn_wm_unpack_call, mn_
 use crate::types::{
     AlignU64, MnBlob, MnD3dActionsArgs, MnD3dArena, MnD3dArgs, MnD3dBlob, MnD3dBlobArgs,
     MnD3dDisplaysArgs, MnD3dNotify, MnD3dPiece, MnD3dProxyHdr, MnD3dQuery, MnD3dQueryArgs,
-    MnD3dQueryReply, MnD3dWindow, MnHandle, MnNotify, MnNotifyRec, MnRegion, MnWmOut, NtStatus,
-    MN_C32_IN, MN_C32_OUT, MN_C32_STRUCT, MN_D3D_ARENA_BYTES, MN_D3D_ARG_HANDOFF, MN_D3D_ARG_SYNC,
-    MN_D3D_E_NOTIMPL, MN_D3D_E_OUTOFMEMORY, MN_D3D_FIRST, MN_D3D_NEED_ARENA, MN_D3D_OP_ACTIONS,
-    MN_D3D_OP_ARENA, MN_D3D_OP_BLOB, MN_D3D_OP_DISPLAYS, MN_D3D_OP_DRAWABLES, MN_D3D_OP_LISTEN,
-    MN_D3D_OP_NOTIFY, MN_D3D_OP_QUERY, MN_D3D_OP_RELEASE, MN_D3D_OP_SHOWN, MN_D3D_OP_TRACE,
-    MN_D3D_OP_WINDOW, MN_D3D_PROXY_MAGIC, MN_EINVAL, MN_NOTIFY_BYTES, MN_NOTIFY_EVENT,
-    MN_NOTIFY_SET, MN_NOTIFY_SLOTS, MN_OP_D3D, MN_OWN_PLUS1, MN_REC_MAX, MN_REC_SUBMIT,
-    MN_REPLY_BYTES, MN_STATUS_INVALID_HANDLE, MN_STATUS_UNSUCCESSFUL, MN_WM_SUBMIT,
+    MnD3dQueryReply, MnD3dWindow, MnHandle, MnNotify, MnNotifyRec, MnRegion, MnWmCall, MnWmOut,
+    NtStatus, MN_C32_IN, MN_C32_OUT, MN_C32_STRUCT, MN_D3D_ARENA_BYTES, MN_D3D_ARG_HANDOFF,
+    MN_D3D_ARG_SYNC, MN_D3D_E_NOTIMPL, MN_D3D_E_OUTOFMEMORY, MN_D3D_FIRST, MN_D3D_NEED_ARENA,
+    MN_D3D_OP_ACTIONS, MN_D3D_OP_ARENA, MN_D3D_OP_BLOB, MN_D3D_OP_DISPLAYS, MN_D3D_OP_DRAWABLES,
+    MN_D3D_OP_LISTEN, MN_D3D_OP_NOTIFY, MN_D3D_OP_QUERY, MN_D3D_OP_RELEASE, MN_D3D_OP_SHOWN,
+    MN_D3D_OP_TRACE, MN_D3D_OP_WINDOW, MN_D3D_PROXY_MAGIC, MN_EINVAL, MN_HK_D3D, MN_NOTIFY_BYTES,
+    MN_NOTIFY_EVENT, MN_NOTIFY_SET, MN_NOTIFY_SLOTS, MN_OP_D3D, MN_OWN_PLUS1, MN_REC_MAX,
+    MN_REC_SUBMIT, MN_REPLY_BYTES, MN_SP_NONE, MN_STATUS_INVALID_HANDLE, MN_STATUS_UNSUCCESSFUL,
+    MN_WM_QUEUED, MN_WM_SUBMIT, WMF_HANDLE_IN,
 };
 #[cfg(feature = "d3d-loopback")]
 use crate::types::{
@@ -32,10 +33,17 @@ const MIRROR_BYTES: u64 = 1u64 << 20;
 
 #[cfg(all(target_os = "linux", feature = "transport"))]
 mod tr_api {
+    use core::ffi::c_int;
     pub(super) use crate::transport::{
         mn_blob_alloc, mn_blob_alloc_low, mn_call_flush, mn_drained, mn_notify_wait, mn_open,
         mn_queue,
     };
+
+    #[inline]
+    pub(super) unsafe fn mn_queue_fast<F: FnOnce(*mut u8)>(op: u32, len: u32, fill: F) -> c_int {
+        // SAFETY: Caller guarantees `fill` initializes `len` payload bytes in the reserved slot.
+        unsafe { crate::transport::mn_queue_with(op, len, fill) }
+    }
 }
 
 #[cfg(all(not(test), not(all(target_os = "linux", feature = "transport"))))]
@@ -58,17 +66,44 @@ mod tr_api {
         ) -> c_int;
         pub(super) fn mn_notify_wait(blob_id: u64, seen: u64, timeout_ms: c_int) -> c_int;
     }
+
+    #[inline]
+    pub(super) unsafe fn mn_queue_fast<F: FnOnce(*mut u8)>(op: u32, len: u32, fill: F) -> c_int {
+        let mut buf = [core::mem::MaybeUninit::<u8>::uninit(); super::FAST_CALL_MAX_PARAMS as usize];
+        fill(buf.as_mut_ptr().cast::<u8>());
+        // SAFETY: `fill` initialized `len <= FAST_CALL_MAX_PARAMS` bytes in `buf`.
+        unsafe { mn_queue(op, buf.as_ptr().cast(), len) }
+    }
 }
 
 #[cfg(all(test, not(all(target_os = "linux", feature = "transport"))))]
 mod tr_api {
     use crate::types::MnBlob;
+    use core::cell::Cell;
     use core::ffi::{c_int, c_void};
+    use core::ptr;
+
+    #[cfg(feature = "ring")]
+    pub(super) struct TestRingSink {
+        pub v: crate::types::MnRingView,
+        pub head: u64,
+        pub seq: u64,
+        pub on_full: Option<fn(&mut crate::types::MnRingView)>,
+        pub flushes: u32,
+        pub sync_calls: u32,
+        pub last_sync_op: u32,
+    }
+
+    #[cfg(feature = "ring")]
+    thread_local! {
+        pub(super) static TEST_SINK: Cell<*mut TestRingSink> = const { Cell::new(ptr::null_mut()) };
+    }
+
     pub(super) unsafe fn mn_open() -> c_int {
-        -libc::ENOSYS
+        0
     }
     pub(super) unsafe fn mn_drained() -> c_int {
-        -libc::ENOSYS
+        0
     }
     pub(super) unsafe fn mn_blob_alloc(_size: u64, _b: *mut MnBlob) -> c_int {
         -libc::ENOSYS
@@ -76,17 +111,76 @@ mod tr_api {
     pub(super) unsafe fn mn_blob_alloc_low(_size: u64, _b: *mut MnBlob) -> c_int {
         -libc::ENOSYS
     }
-    pub(super) unsafe fn mn_queue(_op: u32, _p: *const c_void, _len: u32) -> c_int {
+    pub(super) unsafe fn mn_queue(op: u32, p: *const c_void, len: u32) -> c_int {
+        // SAFETY: Caller guarantees `p` has `len` readable bytes if `len > 0`.
+        unsafe {
+            mn_queue_fast(op, len, |dst| {
+                if len != 0 {
+                    ptr::copy_nonoverlapping(p.cast::<u8>(), dst, len as usize);
+                }
+            })
+        }
+    }
+    pub(super) unsafe fn mn_queue_fast<F: FnOnce(*mut u8)>(op: u32, len: u32, fill: F) -> c_int {
+        #[cfg(feature = "ring")]
+        {
+            let sink = TEST_SINK.with(Cell::get);
+            if !sink.is_null() {
+                // SAFETY: `sink` points to an active `TestRingSink` for the duration of the test.
+                let s = unsafe { &mut *sink };
+                let mut rec;
+                loop {
+                    // SAFETY: `s.v` and `s.head` are valid.
+                    rec = unsafe { crate::ring::mn_ring_reserve(&raw mut s.v, &raw mut s.head, len) };
+                    if !rec.is_null() {
+                        break;
+                    }
+                    s.flushes += 1;
+                    let Some(on_full) = s.on_full else {
+                        return -libc::ENOSPC;
+                    };
+                    on_full(&mut s.v);
+                }
+                s.seq += 1;
+                // SAFETY: `rec` points to reserved slot of `len` bytes.
+                unsafe {
+                    (*rec).op = op;
+                    (*rec).seq = crate::types::AlignU64(s.seq);
+                    if len != 0 {
+                        fill(rec.add(1).cast::<u8>());
+                    }
+                    crate::ring::mn_ring_publish(&raw mut s.v, s.head, None, ptr::null_mut());
+                }
+                return 0;
+            }
+        }
+        let _ = (op, len, fill);
         -libc::ENOSYS
     }
     pub(super) unsafe fn mn_call_flush(
-        _op: u32,
+        op: u32,
         _p: *const c_void,
         _len: u32,
         _reply: *mut c_void,
         _cap: u32,
-        _reply_len: *mut u32,
+        reply_len: *mut u32,
     ) -> c_int {
+        #[cfg(feature = "ring")]
+        {
+            let sink = TEST_SINK.with(Cell::get);
+            if !sink.is_null() {
+                // SAFETY: `sink` points to an active `TestRingSink`.
+                let s = unsafe { &mut *sink };
+                s.sync_calls += 1;
+                s.last_sync_op = op;
+                if !reply_len.is_null() {
+                    // SAFETY: Caller guarantees `reply_len` is writable.
+                    unsafe { *reply_len = 0 };
+                }
+                return 0;
+            }
+        }
+        let _ = (op, reply_len);
         -libc::ENOSYS
     }
     pub(super) unsafe fn mn_notify_wait(_blob_id: u64, _seen: u64, _timeout_ms: c_int) -> c_int {
@@ -124,18 +218,199 @@ mod d3d_tables {
 
 #[cfg(test)]
 mod d3d_tables {
-    use crate::types::{MnC32Call, MnWmCall, MN_SP_NONE, MN_WM_REFUSED};
+    use crate::types::{
+        MnC32Call, MnWmCall, MnWmField, MnWmTables, MN_D3D_FIRST, MN_HK_D3D, MN_SP_D3D, MN_SP_NONE,
+        MN_WM_QUEUED, MN_WM_REFUSED, MN_WM_SUBMIT, MN_WM_SYNC, WMF_HANDLE_IN, WMF_HANDLE_OUT,
+        WMF_IN,
+    };
     use core::ptr;
 
-    static EMPTY_CALL: MnWmCall = MnWmCall {
-        name: ptr::null(),
-        params_size: 0,
-        mode: MN_WM_REFUSED,
-        special: MN_SP_NONE,
-        nfields: 0,
-        refuse_status: 0,
-        fields: ptr::null(),
-        tables: ptr::null(),
+    const MOCK_N: usize = (MN_D3D_FIRST as usize) + 9;
+
+    pub(super) static MOCK_TABLES: MnWmTables = MnWmTables {
+        nested: ptr::null(),
+        unions: ptr::null(),
+    };
+
+    static MOCK_FIELDS_2_IN: [MnWmField; 2] = [
+        MnWmField {
+            offset: 0,
+            kind: WMF_HANDLE_IN,
+            hkind: MN_HK_D3D as u8,
+            own: 0,
+            flags: 0,
+            size: 0,
+            count_offset: 0,
+            count_width: 0,
+            nested: 0,
+        },
+        MnWmField {
+            offset: 8,
+            kind: WMF_HANDLE_IN,
+            hkind: MN_HK_D3D as u8,
+            own: 0,
+            flags: 0,
+            size: 0,
+            count_offset: 0,
+            count_width: 0,
+            nested: 0,
+        },
+    ];
+
+    static MOCK_FIELDS_1_IN: [MnWmField; 1] = [MnWmField {
+        offset: 0,
+        kind: WMF_HANDLE_IN,
+        hkind: MN_HK_D3D as u8,
+        own: 0,
+        flags: 0,
+        size: 0,
+        count_offset: 0,
+        count_width: 0,
+        nested: 0,
+    }];
+
+    static MOCK_FIELDS_PTR_IN: [MnWmField; 1] = [MnWmField {
+        offset: 8,
+        kind: WMF_IN,
+        hkind: 0,
+        own: 0,
+        flags: 0,
+        size: 16,
+        count_offset: 0,
+        count_width: 0,
+        nested: 0,
+    }];
+
+    static MOCK_FIELDS_OUT: [MnWmField; 1] = [MnWmField {
+        offset: 8,
+        kind: WMF_HANDLE_OUT,
+        hkind: MN_HK_D3D as u8,
+        own: 0,
+        flags: 0,
+        size: 0,
+        count_offset: 0,
+        count_width: 0,
+        nested: 0,
+    }];
+
+    static MOCK_FIELDS_5_IN: [MnWmField; 5] = [MOCK_FIELDS_1_IN[0]; 5];
+
+    const fn empty_call() -> MnWmCall {
+        MnWmCall {
+            name: ptr::null(),
+            params_size: 0,
+            mode: MN_WM_REFUSED,
+            special: MN_SP_NONE,
+            nfields: 0,
+            refuse_status: 0,
+            fields: ptr::null(),
+            tables: ptr::null(),
+        }
+    }
+
+    static MOCK_CALLS: [MnWmCall; MOCK_N] = {
+        let mut c = [empty_call(); MOCK_N];
+        let base = MN_D3D_FIRST as usize;
+        // +0: FastCall eligible (2 WMF_HANDLE_IN, 32B, queued)
+        c[base] = MnWmCall {
+            name: c"ID3D12GraphicsCommandList::DrawInstanced".as_ptr(),
+            params_size: 32,
+            mode: MN_WM_QUEUED,
+            special: MN_SP_NONE,
+            nfields: 2,
+            refuse_status: 0,
+            fields: MOCK_FIELDS_2_IN.as_ptr(),
+            tables: &raw const MOCK_TABLES,
+        };
+        // +1: FastCall eligible with non-8-byte-aligned params_size (28B -> padded 32B)
+        c[base + 1] = MnWmCall {
+            name: c"ID3D12GraphicsCommandList::IASetPrimitiveTopology".as_ptr(),
+            params_size: 28,
+            mode: MN_WM_QUEUED,
+            special: MN_SP_NONE,
+            nfields: 1,
+            refuse_status: 0,
+            fields: MOCK_FIELDS_1_IN.as_ptr(),
+            tables: &raw const MOCK_TABLES,
+        };
+        // +2: excluded (MN_WM_SYNC)
+        c[base + 2] = MnWmCall {
+            name: c"ID3D12Device::SyncCall".as_ptr(),
+            params_size: 16,
+            mode: MN_WM_SYNC,
+            special: MN_SP_NONE,
+            nfields: 1,
+            refuse_status: 0,
+            fields: MOCK_FIELDS_1_IN.as_ptr(),
+            tables: &raw const MOCK_TABLES,
+        };
+        // +3: excluded (WMF_IN pointer)
+        c[base + 3] = MnWmCall {
+            name: c"ID3D12GraphicsCommandList::PtrCall".as_ptr(),
+            params_size: 16,
+            mode: MN_WM_QUEUED,
+            special: MN_SP_NONE,
+            nfields: 1,
+            refuse_status: 0,
+            fields: MOCK_FIELDS_PTR_IN.as_ptr(),
+            tables: &raw const MOCK_TABLES,
+        };
+        // +4: excluded (params_size > 64)
+        c[base + 4] = MnWmCall {
+            name: c"ID3D12GraphicsCommandList::BigCall".as_ptr(),
+            params_size: 72,
+            mode: MN_WM_QUEUED,
+            special: MN_SP_NONE,
+            nfields: 1,
+            refuse_status: 0,
+            fields: MOCK_FIELDS_1_IN.as_ptr(),
+            tables: &raw const MOCK_TABLES,
+        };
+        // +5: excluded (WMF_HANDLE_OUT)
+        c[base + 5] = MnWmCall {
+            name: c"ID3D12Device::OutCall".as_ptr(),
+            params_size: 16,
+            mode: MN_WM_QUEUED,
+            special: MN_SP_NONE,
+            nfields: 1,
+            refuse_status: 0,
+            fields: MOCK_FIELDS_OUT.as_ptr(),
+            tables: &raw const MOCK_TABLES,
+        };
+        // +6: excluded (nfields > 4)
+        c[base + 6] = MnWmCall {
+            name: c"ID3D12GraphicsCommandList::FiveHandles".as_ptr(),
+            params_size: 40,
+            mode: MN_WM_QUEUED,
+            special: MN_SP_NONE,
+            nfields: 5,
+            refuse_status: 0,
+            fields: MOCK_FIELDS_5_IN.as_ptr(),
+            tables: &raw const MOCK_TABLES,
+        };
+        // +7: excluded (MN_WM_SUBMIT + MN_SP_D3D)
+        c[base + 7] = MnWmCall {
+            name: c"ID3D12CommandQueue::SubmitCall".as_ptr(),
+            params_size: 16,
+            mode: MN_WM_SUBMIT,
+            special: MN_SP_D3D,
+            nfields: 1,
+            refuse_status: 0,
+            fields: MOCK_FIELDS_1_IN.as_ptr(),
+            tables: &raw const MOCK_TABLES,
+        };
+        // +8: FastCall eligible with 0 fields (0B)
+        c[base + 8] = MnWmCall {
+            name: c"ID3D12Device::ZeroFields".as_ptr(),
+            params_size: 16,
+            mode: MN_WM_QUEUED,
+            special: MN_SP_NONE,
+            nfields: 0,
+            refuse_status: 0,
+            fields: ptr::null(),
+            tables: &raw const MOCK_TABLES,
+        };
+        c
     };
     static EMPTY_C32: MnC32Call = MnC32Call {
         refuse: 0,
@@ -145,11 +420,11 @@ mod d3d_tables {
 
     #[inline]
     pub(super) fn calls_count() -> usize {
-        0
+        MOCK_N
     }
     #[inline]
-    pub(super) unsafe fn call_at(_id: usize) -> &'static MnWmCall {
-        &EMPTY_CALL
+    pub(super) unsafe fn call_at(id: usize) -> &'static MnWmCall {
+        &MOCK_CALLS[id]
     }
     #[inline]
     pub(super) unsafe fn c32_at(_id: usize) -> &'static MnC32Call {
@@ -692,9 +967,122 @@ fn lookup_special_ids() -> SpecialIds {
     ids
 }
 
+const FAST_CALL_MAX_PARAMS: u32 = 64;
+const FAST_CALL_MAX_FIELDS: usize = 4;
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+struct FastCall {
+    ok: bool,
+    nfields: u8,
+    params_size: u8,
+    padded_size: u8,
+    offs: [u16; FAST_CALL_MAX_FIELDS],
+}
+
+fn classify_fast_call(c: &MnWmCall) -> FastCall {
+    if c.name.is_null()
+        || c.mode != MN_WM_QUEUED
+        || c.special != MN_SP_NONE
+        || c.params_size > FAST_CALL_MAX_PARAMS
+        || usize::from(c.nfields) > FAST_CALL_MAX_FIELDS
+    {
+        return FastCall::default();
+    }
+    // SAFETY: `c.name` is a valid non-null static C string.
+    if unsafe { *c.name as u8 } == b':' {
+        return FastCall::default();
+    }
+    let nfields = usize::from(c.nfields);
+    if nfields != 0 && (c.fields.is_null() || c.tables.is_null()) {
+        return FastCall::default();
+    }
+    let mut offs = [0u16; FAST_CALL_MAX_FIELDS];
+    if nfields != 0 {
+        // SAFETY: `c.fields` is non-null and holds `c.nfields` static descriptor entries.
+        let fields = unsafe { core::slice::from_raw_parts(c.fields, nfields) };
+        for (j, f) in fields.iter().enumerate() {
+            if f.kind != WMF_HANDLE_IN
+                || u32::from(f.hkind) != MN_HK_D3D
+                || usize::from(f.offset) + size_of::<MnHandle>() > c.params_size as usize
+            {
+                return FastCall::default();
+            }
+            offs[j] = f.offset;
+        }
+    }
+    FastCall {
+        ok: true,
+        nfields: c.nfields as u8,
+        params_size: c.params_size as u8,
+        padded_size: ((c.params_size + 7) & !7) as u8,
+        offs,
+    }
+}
+
+static FAST_CALLS: OnceLock<Vec<FastCall>> = OnceLock::new();
+
+fn build_fast_calls() -> Vec<FastCall> {
+    let n = d3d_tables::calls_count();
+    let mut v = vec![FastCall::default(); n];
+    for (i, slot) in v.iter_mut().enumerate().skip(MN_D3D_FIRST as usize) {
+        // SAFETY: `i < d3d_tables::calls_count()`.
+        let c = unsafe { d3d_tables::call_at(i) };
+        *slot = classify_fast_call(c);
+    }
+    v
+}
+
+unsafe fn report_foreign(id: u32, name_ptr: *const c_char) {
+    let said = foreign_said_vec();
+    let word = (id as usize) / 64;
+    let bit = 1u64 << (id % 64);
+    if (said[word].fetch_or(bit, Ordering::Relaxed) & bit) == 0 {
+        // SAFETY: `name_ptr` is a static C string from `MnWmCall`.
+        let name = unsafe { CStr::from_ptr(name_ptr) }.to_str().unwrap_or("?");
+        eprintln!("mn-d3d: {name}: an object argument isn't a forwarded one");
+    }
+}
+
+#[inline]
+unsafe fn fast_queued_call(id: u32, c: &MnWmCall, fc: &FastCall, params: *mut c_void) -> i32 {
+    let pbytes = params.cast::<u8>();
+    let mut handles = [0u64; FAST_CALL_MAX_FIELDS];
+    // SAFETY: `fc.ok` guarantees every `fc.offs[j] + 8 <= fc.params_size` and `params` is valid for `fc.params_size` bytes.
+    unsafe {
+        for (j, &off) in fc.offs[..usize::from(fc.nfields)].iter().enumerate() {
+            let mut v = 0u64;
+            ptr::copy_nonoverlapping(pbytes.add(usize::from(off)), (&raw mut v).cast::<u8>(), 8);
+            if proxy_handle(v, &raw mut handles[j]) != 0 {
+                if FOREIGN.with(|f| f.replace(false)) {
+                    report_foreign(id, c.name);
+                }
+                return MN_STATUS_INVALID_HANDLE as i32;
+            }
+        }
+        tr_api::mn_queue_fast(MN_OP_D3D + id, u32::from(fc.padded_size), |dst| {
+            let n = usize::from(fc.params_size);
+            if n != 0 {
+                ptr::copy_nonoverlapping(pbytes, dst, n);
+            }
+            let pad = usize::from(fc.padded_size) - n;
+            if pad != 0 {
+                ptr::write_bytes(dst.add(n), 0, pad);
+            }
+            for (j, &off) in fc.offs[..usize::from(fc.nfields)].iter().enumerate() {
+                ptr::copy_nonoverlapping(
+                    (&raw const handles[j]).cast::<u8>(),
+                    dst.add(usize::from(off)),
+                    size_of::<MnHandle>(),
+                );
+            }
+        })
+    }
+}
+
 fn ensure_init() {
     ONCE.call_once(|| {
         let _ = SPECIAL_IDS.get_or_init(lookup_special_ids);
+        let _ = FAST_CALLS.get_or_init(build_fast_calls);
         // SAFETY: `getenv`, `pthread_key_create`, `atexit`, and transport init.
         unsafe {
             let t = libc::getenv(c"MACNEUTRON_VM_D3D_TRACE".as_ptr());
@@ -929,13 +1317,13 @@ pub unsafe extern "C" fn mn_d3d_unix_call(args: *mut c_void) -> i32 {
     }
     // SAFETY: Caller passes valid `MnD3dArgs` and per-method `params`.
     unsafe {
-        if buffers() != 0 {
-            return -libc::ENOMEM;
-        }
-        let (rec, reply) = BUFS.with(Cell::get);
         let a = &*args.cast::<MnD3dArgs>();
         let params = (a.params.0 as usize) as *mut c_void;
         if a.id < MN_D3D_FIRST {
+            if buffers() != 0 {
+                return -libc::ENOMEM;
+            }
+            let (_, reply) = BUFS.with(Cell::get);
             return family(a.id, params, reply);
         }
         let call_count = d3d_tables::calls_count();
@@ -949,21 +1337,25 @@ pub unsafe extern "C" fn mn_d3d_unix_call(args: *mut c_void) -> i32 {
         if let Some(tr) = TRACE_STATE.get() {
             tr.counts[a.id as usize].fetch_add(1, Ordering::Relaxed);
         }
+        let fc = FAST_CALLS
+            .get_or_init(build_fast_calls)
+            .get(a.id as usize)
+            .copied()
+            .unwrap_or_default();
+        if fc.ok && (a.flags & (MN_D3D_ARG_HANDOFF | MN_D3D_ARG_SYNC)) == 0 {
+            return fast_queued_call(a.id, c, &fc, params);
+        }
+        if buffers() != 0 {
+            return -libc::ENOMEM;
+        }
+        let (rec, reply) = BUFS.with(Cell::get);
         let ids = SPECIAL_IDS.get().unwrap();
         let mut tries = 0i32;
         loop {
-            let mut o = core::mem::zeroed::<MnWmOut>();
-            o.buf = rec;
-            o.cap = MN_REC_MAX;
+            let mut o = MnWmOut::new(rec, MN_REC_MAX);
             let mut s: NtStatus = mn_wm_pack_call(c, params, &raw mut o);
             if FOREIGN.with(|f| f.replace(false)) {
-                let said = foreign_said_vec();
-                let word = (a.id as usize) / 64;
-                let bit = 1u64 << (a.id % 64);
-                if (said[word].fetch_or(bit, Ordering::Relaxed) & bit) == 0 {
-                    let name = CStr::from_ptr(c.name).to_str().unwrap_or("?");
-                    eprintln!("mn-d3d: {name}: an object argument isn't a forwarded one");
-                }
+                report_foreign(a.id, c.name);
             }
             if s != 0 {
                 return s as i32;
@@ -1222,5 +1614,386 @@ pub unsafe extern "C" fn mn_d3d_unix_call32(args: *mut c_void) -> i32 {
             libc::free(copies[i].cast());
         }
         s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{
+        MnWmField, MN_SP_D3D, MN_WM_REFUSED, MN_WM_SYNC, WMF_HANDLE_OUT, WMF_IN,
+    };
+
+    #[test]
+    fn fast_call_classification_enforces_all_preconditions() {
+        let base = MN_D3D_FIRST as usize;
+        let fast = build_fast_calls();
+        assert_eq!(
+            fast[base],
+            FastCall {
+                ok: true,
+                nfields: 2,
+                params_size: 32,
+                padded_size: 32,
+                offs: [0, 8, 0, 0],
+            }
+        );
+        assert_eq!(
+            fast[base + 1],
+            FastCall {
+                ok: true,
+                nfields: 1,
+                params_size: 28,
+                padded_size: 32,
+                offs: [0, 0, 0, 0],
+            }
+        );
+        assert!(!fast[base + 2].ok, "MN_WM_SYNC must be excluded");
+        assert!(!fast[base + 3].ok, "WMF_IN must be excluded");
+        assert!(!fast[base + 4].ok, "params_size > 64 must be excluded");
+        assert!(!fast[base + 5].ok, "WMF_HANDLE_OUT must be excluded");
+        assert!(!fast[base + 6].ok, "nfields > 4 must be excluded");
+        assert!(!fast[base + 7].ok, "MN_WM_SUBMIT / special must be excluded");
+        assert_eq!(
+            fast[base + 8],
+            FastCall {
+                ok: true,
+                nfields: 0,
+                params_size: 16,
+                padded_size: 16,
+                offs: [0, 0, 0, 0],
+            }
+        );
+
+        let f_other_hkind = MnWmField {
+            offset: 0,
+            kind: WMF_HANDLE_IN,
+            hkind: 1,
+            own: 0,
+            flags: 0,
+            size: 0,
+            count_offset: 0,
+            count_width: 0,
+            nested: 0,
+        };
+        let mut c = MnWmCall {
+            name: c"::ExportedQueued".as_ptr(),
+            params_size: 16,
+            mode: MN_WM_QUEUED,
+            special: MN_SP_NONE,
+            nfields: 1,
+            refuse_status: 0,
+            fields: &raw const f_other_hkind,
+            tables: &raw const d3d_tables::MOCK_TABLES,
+        };
+        assert!(!classify_fast_call(&c).ok, "::Export must be excluded");
+        c.name = c"ID3D12Device::NonD3dHandle".as_ptr();
+        assert!(!classify_fast_call(&c).ok, "non-MN_HK_D3D must be excluded");
+
+        let f_d3d = MnWmField {
+            hkind: MN_HK_D3D as u8,
+            ..f_other_hkind
+        };
+        c.fields = &raw const f_d3d;
+        c.tables = ptr::null();
+        assert!(
+            !classify_fast_call(&c).ok,
+            "null tables with WMF_HANDLE_IN must be excluded"
+        );
+        c.tables = &raw const d3d_tables::MOCK_TABLES;
+        c.mode = MN_WM_REFUSED;
+        assert!(!classify_fast_call(&c).ok, "MN_WM_REFUSED must be excluded");
+        c.mode = MN_WM_SYNC;
+        assert!(!classify_fast_call(&c).ok, "MN_WM_SYNC must be excluded");
+        c.mode = MN_WM_QUEUED;
+        c.special = MN_SP_D3D;
+        assert!(!classify_fast_call(&c).ok, "MN_SP_D3D must be excluded");
+        c.special = MN_SP_NONE;
+        c.params_size = 4;
+        assert!(
+            !classify_fast_call(&c).ok,
+            "handle offset + 8 > params_size must be excluded"
+        );
+        let _ = (WMF_HANDLE_OUT, WMF_IN);
+    }
+
+    #[cfg(feature = "ring")]
+    #[test]
+    fn fast_call_ring_matches_mn_wm_pack_call_and_handles_wrap_and_full_flush() {
+        use crate::ring::{mn_ring_done, mn_ring_next, mn_ring_try_park, mn_ring_view_init};
+        use crate::types::{MN_OP_WRAP, MN_RING_BLOB_BYTES, MN_RING_BYTES};
+
+        #[repr(C)]
+        struct TwoHandleParams {
+            self_proxy: u64,
+            arg_proxy: u64,
+            count: u32,
+            instance_count: u32,
+            start_vertex: u32,
+            start_instance: u32,
+        }
+
+        #[repr(C)]
+        struct UnalignedParams {
+            self_proxy: u64,
+            topology: u32,
+            flag: u32,
+            val0: u64,
+            val1: u32,
+            trailing_garbage: u32,
+        }
+
+        #[repr(C)]
+        struct ZeroFieldParams {
+            a: u64,
+            b: u64,
+        }
+
+        #[repr(C)]
+        struct FakeProxy {
+            vtbl: *const c_void,
+            magic: u32,
+            iface: i32,
+            handle: u64,
+            obj: *mut c_void,
+        }
+
+        let proxy_a = FakeProxy {
+            vtbl: ptr::null(),
+            magic: MN_D3D_PROXY_MAGIC,
+            iface: 1,
+            handle: 0x1111_2222_3333_4444,
+            obj: ptr::null_mut(),
+        };
+        let proxy_b = FakeProxy {
+            vtbl: ptr::null(),
+            magic: MN_D3D_PROXY_MAGIC,
+            iface: 2,
+            handle: 0x5555_6666_7777_8888,
+            obj: ptr::null_mut(),
+        };
+
+        let layout = std::alloc::Layout::from_size_align(MN_RING_BLOB_BYTES, 64).unwrap();
+        // SAFETY: Aligned ring blob freed at end of test.
+        unsafe {
+            let raw = std::alloc::alloc_zeroed(layout);
+            assert!(!raw.is_null());
+
+            let mut sink = tr_api::TestRingSink {
+                v: core::mem::zeroed(),
+                head: 0,
+                seq: 0,
+                on_full: None,
+                flushes: 0,
+                sync_calls: 0,
+                last_sync_op: 0,
+            };
+            mn_ring_view_init(&raw mut sink.v, raw.cast());
+            // Dirty the ring data region so unwritten tail padding bytes are caught immediately.
+            ptr::write_bytes(sink.v.data, 0xCC, MN_RING_BYTES);
+            let mut cons = core::mem::zeroed::<crate::types::MnRingView>();
+            mn_ring_view_init(&raw mut cons, raw.cast());
+            let mut cons_tail = 0u64;
+
+            assert_eq!(mn_ring_try_park(&raw mut cons, cons_tail), 1);
+
+            struct SinkGuard;
+            impl Drop for SinkGuard {
+                fn drop(&mut self) {
+                    tr_api::TEST_SINK.with(|c| c.set(ptr::null_mut()));
+                }
+            }
+            tr_api::TEST_SINK.with(|c| c.set(&raw mut sink));
+            let _guard = SinkGuard;
+
+            // 1. Two-handle queued FastCall vs mn_wm_pack_call byte-for-byte comparison.
+            let mut p1 = TwoHandleParams {
+                self_proxy: (&raw const proxy_a).expose_provenance() as u64,
+                arg_proxy: (&raw const proxy_b).expose_provenance() as u64,
+                count: 36,
+                instance_count: 4,
+                start_vertex: 12,
+                start_instance: 1,
+            };
+            let p1_ptr = &raw mut p1;
+            let mut args1 = MnD3dArgs {
+                id: MN_D3D_FIRST,
+                flags: 0,
+                params: AlignU64(p1_ptr.expose_provenance() as u64),
+            };
+            assert_eq!(mn_d3d_unix_call((&raw mut args1).cast()), 0);
+
+            let mut slow_buf1 = [0xAAu8; 64];
+            let mut slow_out1 = MnWmOut::new(slow_buf1.as_mut_ptr(), 64);
+            assert_eq!(
+                mn_wm_pack_call(
+                    d3d_tables::call_at(MN_D3D_FIRST as usize),
+                    p1_ptr.cast(),
+                    &raw mut slow_out1,
+                ),
+                0
+            );
+            assert_eq!(slow_out1.len, 32);
+
+            let got1 = mn_ring_next(&raw mut cons, &raw mut cons_tail);
+            assert!(!got1.is_null());
+            assert_eq!((*got1).op, MN_OP_D3D + MN_D3D_FIRST);
+            assert_eq!((*got1).len, slow_out1.len);
+            assert_eq!((*got1).seq.0, 1);
+            assert_eq!(
+                core::slice::from_raw_parts(cons.payload, (*got1).len as usize),
+                &slow_buf1[..slow_out1.len as usize]
+            );
+            assert_eq!(
+                (*sink.v.hdr).parked.0.load(Ordering::Relaxed),
+                1,
+                "drained publish must not touch parked"
+            );
+            mn_ring_done(&raw mut cons, &raw mut cons_tail);
+
+            // 2. Unaligned 28-byte params_size + null optional handle + zero-padded tail.
+            let mut p2 = UnalignedParams {
+                self_proxy: (&raw const proxy_a).expose_provenance() as u64,
+                topology: 4,
+                flag: 1,
+                val0: 0xDEAD_BEEF_CAFE_BABE,
+                val1: 77,
+                trailing_garbage: 0xFFFF_FFFF,
+            };
+            let p2_ptr = &raw mut p2;
+            let mut args2 = MnD3dArgs {
+                id: MN_D3D_FIRST + 1,
+                flags: 0,
+                params: AlignU64(p2_ptr.expose_provenance() as u64),
+            };
+            assert_eq!(mn_d3d_unix_call((&raw mut args2).cast()), 0);
+
+            let mut slow_buf2 = [0xAAu8; 64];
+            let mut slow_out2 = MnWmOut::new(slow_buf2.as_mut_ptr(), 64);
+            assert_eq!(
+                mn_wm_pack_call(
+                    d3d_tables::call_at((MN_D3D_FIRST + 1) as usize),
+                    p2_ptr.cast(),
+                    &raw mut slow_out2,
+                ),
+                0
+            );
+            assert_eq!(slow_out2.len, 32);
+
+            let got2 = mn_ring_next(&raw mut cons, &raw mut cons_tail);
+            assert!(!got2.is_null());
+            assert_eq!((*got2).op, MN_OP_D3D + MN_D3D_FIRST + 1);
+            assert_eq!((*got2).len, 32);
+            assert_eq!((*got2).seq.0, 2);
+            let wire2 = core::slice::from_raw_parts(cons.payload, 32);
+            assert_eq!(wire2, &slow_buf2[..32]);
+            assert_eq!(&wire2[28..32], &[0, 0, 0, 0]);
+            mn_ring_done(&raw mut cons, &raw mut cons_tail);
+
+            // 3. Null handle in optional arg + zero-field FastCall.
+            (*p1_ptr).arg_proxy = 0;
+            assert_eq!(mn_d3d_unix_call((&raw mut args1).cast()), 0);
+            let got3 = mn_ring_next(&raw mut cons, &raw mut cons_tail);
+            assert!(!got3.is_null());
+            assert_eq!((*got3).seq.0, 3);
+            let mut translated_null = 1u64;
+            ptr::copy_nonoverlapping(cons.payload.add(8), (&raw mut translated_null).cast::<u8>(), 8);
+            assert_eq!(translated_null, 0);
+            mn_ring_done(&raw mut cons, &raw mut cons_tail);
+
+            let mut p8 = ZeroFieldParams { a: 42, b: 99 };
+            let mut args8 = MnD3dArgs {
+                id: MN_D3D_FIRST + 8,
+                flags: 0,
+                params: AlignU64((&raw mut p8).expose_provenance() as u64),
+            };
+            assert_eq!(mn_d3d_unix_call((&raw mut args8).cast()), 0);
+            let got4 = mn_ring_next(&raw mut cons, &raw mut cons_tail);
+            assert!(!got4.is_null());
+            assert_eq!((*got4).seq.0, 4);
+            assert_eq!((*got4).len, 16);
+            mn_ring_done(&raw mut cons, &raw mut cons_tail);
+
+            // 4. Ring wrap: advance head/tail to 32 bytes before MN_RING_BYTES so 32-byte payload (48B rec) wraps.
+            let near_end = (MN_RING_BYTES as u64) - 32;
+            sink.head = near_end;
+            cons_tail = near_end;
+            (*sink.v.hdr).tail.0.store(near_end, Ordering::Release);
+            (*sink.v.hdr).head.0.store(near_end, Ordering::Release);
+            sink.v.seen.0 = near_end;
+            cons.seen.0 = near_end;
+
+            (*p1_ptr).arg_proxy = (&raw const proxy_b).expose_provenance() as u64;
+            assert_eq!(mn_d3d_unix_call((&raw mut args1).cast()), 0);
+            let wrap_hdr = &*sink.v.data.add(near_end as usize).cast::<crate::types::MnRec>();
+            assert_eq!(wrap_hdr.op, MN_OP_WRAP);
+
+            let got_wrap = mn_ring_next(&raw mut cons, &raw mut cons_tail);
+            assert!(!got_wrap.is_null());
+            assert_eq!((*got_wrap).op, MN_OP_D3D + MN_D3D_FIRST);
+            assert_eq!((*got_wrap).seq.0, 5);
+            assert_eq!(
+                core::slice::from_raw_parts(cons.payload, 32),
+                &slow_buf1[..32]
+            );
+            mn_ring_done(&raw mut cons, &raw mut cons_tail);
+
+            // 5. Ring full -> flush fallback advances tail and retries without dropping/reordering.
+            fn drain_on_full(v: &mut crate::types::MnRingView) {
+                // SAFETY: `v.hdr` is valid; test helper advances consumer tail to current head.
+                unsafe {
+                    let h = (*v.hdr).head.0.load(Ordering::Acquire);
+                    (*v.hdr).tail.0.store(h, Ordering::Release);
+                }
+            }
+            sink.on_full = Some(drain_on_full);
+            let full_head = cons_tail + (MN_RING_BYTES as u64) - 16;
+            sink.head = full_head;
+            sink.v.seen.0 = cons_tail;
+            (*sink.v.hdr).tail.0.store(cons_tail, Ordering::Release);
+            (*sink.v.hdr).head.0.store(full_head, Ordering::Release);
+
+            assert_eq!(mn_d3d_unix_call((&raw mut args1).cast()), 0);
+            assert_eq!(sink.flushes, 1);
+            assert_eq!(sink.seq, 6);
+
+            // Advance consumer past the simulated full gap to read seq 6.
+            cons_tail = full_head;
+            cons.seen.0 = full_head;
+            let got_after_flush = mn_ring_next(&raw mut cons, &raw mut cons_tail);
+            assert!(!got_after_flush.is_null());
+            assert_eq!((*got_after_flush).seq.0, 6);
+            assert_eq!(
+                core::slice::from_raw_parts(cons.payload, 32),
+                &slow_buf1[..32]
+            );
+            mn_ring_done(&raw mut cons, &raw mut cons_tail);
+
+            // 6. MN_D3D_ARG_SYNC / MN_D3D_ARG_HANDOFF bypass FastCall to slow path.
+            args1.flags = MN_D3D_ARG_SYNC;
+            assert_eq!(mn_d3d_unix_call((&raw mut args1).cast()), 0);
+            assert_eq!(sink.sync_calls, 1);
+            assert_eq!(sink.last_sync_op, MN_OP_D3D + MN_D3D_FIRST);
+
+            args1.flags = MN_D3D_ARG_HANDOFF;
+            assert_eq!(mn_d3d_unix_call((&raw mut args1).cast()), 0);
+            assert_eq!(sink.sync_calls, 2);
+            assert_eq!(sink.last_sync_op, (MN_OP_D3D + MN_D3D_FIRST) | MN_REC_SUBMIT);
+
+            // 7. Foreign (non-proxy) handle returns MN_STATUS_INVALID_HANDLE without advancing head/seq.
+            let head_before = sink.head;
+            let seq_before = sink.seq;
+            let mut foreign = 0xDEAD_BEEFu64;
+            (*p1_ptr).self_proxy = (&raw mut foreign).expose_provenance() as u64;
+            args1.flags = 0;
+            assert_eq!(
+                mn_d3d_unix_call((&raw mut args1).cast()),
+                MN_STATUS_INVALID_HANDLE as i32
+            );
+            assert_eq!(sink.head, head_before);
+            assert_eq!(sink.seq, seq_before);
+
+            std::alloc::dealloc(raw, layout);
+        }
     }
 }

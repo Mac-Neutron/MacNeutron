@@ -550,12 +550,12 @@ unsafe fn emit_data_at(
             }
             let idx = o_ref.nregions as usize;
             o_ref.nregions += 1;
-            o_ref.regions[idx] = MnWmRegion {
+            o_ref.regions[idx].write(MnWmRegion {
                 ptr: ptr.cast_mut(),
                 scratch: src,
                 len: len as u32,
                 kind,
-            };
+            });
         }
         0
     }
@@ -726,7 +726,7 @@ unsafe fn emit_hold(o: *mut MnWmOut, len: u64, blob: u64, off: u64, region: u64)
         mn_ghold(region);
         let idx = o_ref.nholds as usize;
         o_ref.nholds += 1;
-        o_ref.holds[idx] = AlignU64(region);
+        o_ref.holds[idx].write(AlignU64(region));
         0
     }
 }
@@ -885,7 +885,10 @@ unsafe fn guest_special(slot: u32, params: *mut u8, o: *mut MnWmOut) -> NtStatus
                 if mn_galloc(info.length.0, &raw mut r) != 0 {
                     return MN_STATUS_UNSUCCESSFUL;
                 }
-                mn_gh_attach((*o).outs[0].0, MN_GH_REGION | r.id.0);
+                if (*o).nouts == 0 {
+                    return MN_STATUS_UNSUCCESSFUL;
+                }
+                mn_gh_attach((*o).outs[0].assume_init().0, MN_GH_REGION | r.id.0);
                 info.memory.set_ptr(r.ptr);
                 0
             }
@@ -909,7 +912,10 @@ unsafe fn guest_special(slot: u32, params: *mut u8, o: *mut MnWmOut) -> NtStatus
                 {
                     return MN_STATUS_UNSUCCESSFUL;
                 }
-                mn_gh_attach((*o).outs[0].0, MN_GH_REGION | r.id.0);
+                if (*o).nouts == 0 {
+                    return MN_STATUS_UNSUCCESSFUL;
+                }
+                mn_gh_attach((*o).outs[0].assume_init().0, MN_GH_REGION | r.id.0);
                 emit_hold(o, r.len.0, blob, off, r.id.0)
             }
             141 | 142 => {
@@ -949,7 +955,13 @@ unsafe fn guest_special(slot: u32, params: *mut u8, o: *mut MnWmOut) -> NtStatus
                 ptr::write_bytes(l.blob.ptr.cast::<u8>(), 0, MN_NOTIFY_BYTES);
                 let id = l.blob.blob_id.0;
                 let raw_l = Box::into_raw(l);
-                mn_gh_attach((*o).outs[0].0, MN_GH_PTR | (raw_l as usize as u64));
+                if (*o).nouts == 0 {
+                    return MN_STATUS_UNSUCCESSFUL;
+                }
+                mn_gh_attach(
+                    (*o).outs[0].assume_init().0,
+                    MN_GH_PTR | (raw_l as usize as u64),
+                );
                 mn_wm_emit_data(o, (&raw const id).cast(), size_of::<u64>() as u64, WMF_IN)
             }
             98 => mn_wm_constants_emit(params.cast(), o),
@@ -1020,16 +1032,19 @@ pub unsafe extern "C" fn mn_wm_unwind(out: *const MnWmOut, reached_host: c_int) 
     // SAFETY: Caller guarantees `out` is valid.
     unsafe {
         let out = &*out;
-        for i in 0..(out.nouts as usize) {
-            mn_gh_drop(out.outs[i].0);
-            if !out.out_at[i].is_null() {
-                ptr::write_bytes(out.out_at[i].cast::<u8>(), 0, size_of::<MnHandle>());
+        let nouts = (out.nouts as usize).min(crate::types::MN_WM_MAX_OUTS);
+        for i in 0..nouts {
+            mn_gh_drop(out.outs[i].assume_init().0);
+            let out_at = out.out_at[i].assume_init();
+            if !out_at.is_null() {
+                ptr::write_bytes(out_at.cast::<u8>(), 0, size_of::<MnHandle>());
             }
         }
         mn_wm_enumerate_unwind();
         if reached_host == 0 {
-            for &hold in out.holds.iter().take(out.nholds as usize) {
-                mn_gunhold(hold.0);
+            let nholds = (out.nholds as usize).min(crate::types::MN_WM_MAX_HOLDS);
+            for hold in out.holds.iter().take(nholds) {
+                mn_gunhold(hold.assume_init().0);
             }
         }
         mn_wm_scratch_done();
@@ -1094,8 +1109,8 @@ unsafe fn pack_inner(
             let idx = out_ref.nouts as usize;
             out_ref.nouts += 1;
             let dst = params.cast::<u8>().add(f.offset as usize);
-            out_ref.out_at[idx] = dst.cast();
-            out_ref.outs[idx] = AlignU64(h);
+            out_ref.out_at[idx].write(dst.cast());
+            out_ref.outs[idx].write(AlignU64(h));
             ptr::copy_nonoverlapping((&raw const h).cast::<u8>(), dst, size_of::<MnHandle>());
         }
         let at = out_ref.len;
@@ -1162,7 +1177,9 @@ pub unsafe extern "C" fn mn_wm_copy_back(
     // SAFETY: Caller guarantees `out` and `r` are valid.
     unsafe {
         let out = &*out;
-        for reg in out.regions.iter().take(out.nregions as usize) {
+        let nregions = (out.nregions as usize).min(crate::types::MN_WM_MAX_REGIONS);
+        for reg in out.regions.iter().take(nregions) {
+            let reg = reg.assume_init_ref();
             if (len as u64) < pos || (len as u64) - pos < size_of::<MnWmRhdr>() as u64 {
                 return MN_STATUS_UNSUCCESSFUL;
             }
@@ -1216,14 +1233,15 @@ pub unsafe extern "C" fn mn_wm_unpack_call(
         }
         let mut first = 0u64;
         let mut k = 0usize;
+        let nouts = (out_ref.nouts as usize).min(crate::types::MN_WM_MAX_OUTS);
         for i in 0..(c.nfields as usize) {
             let f = &*c.fields.add(i);
             if f.kind != WMF_HANDLE_OUT {
                 continue;
             }
             let h = ptr_read::<MnHandle>(params.cast::<u8>().add(f.offset as usize));
-            if h == 0 {
-                mn_gh_drop(out_ref.outs[k].0);
+            if h == 0 && k < nouts {
+                mn_gh_drop(out_ref.outs[k].assume_init().0);
             }
             if k == 0 {
                 first = h;
@@ -1336,9 +1354,7 @@ mod tests {
         };
 
         let mut rec = [0u8; 256];
-        let mut out = unsafe { core::mem::zeroed::<MnWmOut>() };
-        out.buf = rec.as_mut_ptr();
-        out.cap = rec.len() as u32;
+        let mut out = MnWmOut::new(rec.as_mut_ptr(), rec.len() as u32);
 
         // SAFETY: Valid descriptors and buffers.
         unsafe {

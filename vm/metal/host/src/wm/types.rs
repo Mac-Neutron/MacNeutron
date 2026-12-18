@@ -399,6 +399,14 @@ pub struct UnixcallGenericObjObjRet {
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
+pub struct UnixcallGenericObjUint64ObjRet {
+    pub handle: ObjHandle,
+    pub arg: u64,
+    pub ret: ObjHandle,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
 pub struct UnixcallGenericObjUint64Ret {
     pub handle: ObjHandle,
     pub ret: u64,
@@ -1102,6 +1110,7 @@ mod tests {
         assert_eq!(size_of::<UnixcallGenericObjRet>(), 8);
         assert_eq!(size_of::<UnixcallGenericObjNoret>(), 8);
         assert_eq!(size_of::<UnixcallGenericObjObjRet>(), 16);
+        assert_eq!(size_of::<UnixcallGenericObjUint64ObjRet>(), 24);
         assert_eq!(size_of::<UnixcallGenericObjUint64Ret>(), 16);
         assert_eq!(size_of::<UnixcallGenericObjUint64Noret>(), 16);
         assert_eq!(size_of::<UnixcallGenericObjPtrNoret>(), 16);

@@ -7,7 +7,7 @@
 #![allow(dead_code)]
 
 use core::ffi::{c_char, c_int, c_void};
-use core::mem::{align_of, offset_of, size_of};
+use core::mem::{align_of, offset_of, size_of, MaybeUninit};
 use core::ptr;
 use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU64};
 
@@ -576,21 +576,59 @@ impl Default for MnWmRegion {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct MnWmOut {
     pub buf: *mut u8,
     pub cap: u32,
     pub len: u32,
     pub sync: c_int,
     pub nouts: u32,
-    pub outs: [AlignU64; MN_WM_MAX_OUTS],
+    pub outs: [MaybeUninit<AlignU64>; MN_WM_MAX_OUTS],
     pub nregions: u32,
-    pub regions: [MnWmRegion; MN_WM_MAX_REGIONS],
+    pub regions: [MaybeUninit<MnWmRegion>; MN_WM_MAX_REGIONS],
     pub nholds: u32,
-    pub holds: [AlignU64; MN_WM_MAX_HOLDS],
+    pub holds: [MaybeUninit<AlignU64>; MN_WM_MAX_HOLDS],
     pub fix: *mut c_void,
     pub fix_value: AlignU64,
-    pub out_at: [*mut c_void; MN_WM_MAX_OUTS],
+    pub out_at: [MaybeUninit<*mut c_void>; MN_WM_MAX_OUTS],
+}
+
+impl MnWmOut {
+    /// Initializes only the record buffer and header counters, leaving `outs`,
+    /// `regions`, `holds`, and `out_at` uninitialized until populated up to
+    /// `nouts`, `nregions`, and `nholds`.
+    #[inline]
+    pub const fn new(buf: *mut u8, cap: u32) -> Self {
+        Self {
+            buf,
+            cap,
+            len: 0,
+            sync: 0,
+            nouts: 0,
+            outs: [const { MaybeUninit::uninit() }; MN_WM_MAX_OUTS],
+            nregions: 0,
+            regions: [const { MaybeUninit::uninit() }; MN_WM_MAX_REGIONS],
+            nholds: 0,
+            holds: [const { MaybeUninit::uninit() }; MN_WM_MAX_HOLDS],
+            fix: ptr::null_mut(),
+            fix_value: AlignU64(0),
+            out_at: [const { MaybeUninit::uninit() }; MN_WM_MAX_OUTS],
+        }
+    }
+}
+
+impl core::fmt::Debug for MnWmOut {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("MnWmOut")
+            .field("buf", &self.buf)
+            .field("cap", &self.cap)
+            .field("len", &self.len)
+            .field("sync", &self.sync)
+            .field("nouts", &self.nouts)
+            .field("nregions", &self.nregions)
+            .field("nholds", &self.nholds)
+            .finish()
+    }
 }
 
 // ---- winemetal.h & winemetal_thunks.h ----

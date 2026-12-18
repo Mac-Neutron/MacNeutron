@@ -109,15 +109,15 @@ pub unsafe extern "C" fn mn_ring_publish(
     unsafe {
         let hdr = &*(*v).hdr;
         hdr.head.0.store(head, Ordering::Release);
-        fence(Ordering::SeqCst);
-        if hdr.parked.0.load(Ordering::Relaxed) == 1
-            && hdr
-                .parked
-                .0
-                .compare_exchange(1, 2, Ordering::SeqCst, Ordering::Relaxed)
-                .is_ok()
-        {
-            if let Some(wake_fn) = wake {
+        if let Some(wake_fn) = wake {
+            fence(Ordering::SeqCst);
+            if hdr.parked.0.load(Ordering::Relaxed) == 1
+                && hdr
+                    .parked
+                    .0
+                    .compare_exchange(1, 2, Ordering::SeqCst, Ordering::Relaxed)
+                    .is_ok()
+            {
                 wake_fn(ctx);
             }
         }
@@ -326,6 +326,37 @@ mod tests {
 
             mn_ring_unpark(&raw mut cons);
             assert_eq!(mn_ring_try_park(&raw mut cons, tail), 0);
+            std::alloc::dealloc(raw, layout);
+        }
+    }
+
+    #[test]
+    fn publish_without_wake_skips_parked_transition() {
+        let layout = std::alloc::Layout::from_size_align(MN_RING_BLOB_BYTES, 64).unwrap();
+        // SAFETY: Aligned heap allocation freed at end of test.
+        unsafe {
+            let raw = std::alloc::alloc_zeroed(layout);
+            let mut prod = core::mem::zeroed::<MnRingView>();
+            let mut cons = core::mem::zeroed::<MnRingView>();
+            mn_ring_view_init(&raw mut prod, raw.cast());
+            mn_ring_view_init(&raw mut cons, raw.cast());
+
+            let mut head = 0u64;
+            let tail = 0u64;
+            assert_eq!(mn_ring_try_park(&raw mut cons, tail), 1);
+
+            let rec = mn_ring_reserve(&raw mut prod, &raw mut head, 8);
+            assert!(!rec.is_null());
+            (*rec).op = MN_OP_NOP;
+            (*rec).seq = AlignU64(1);
+            mn_ring_publish(&raw mut prod, head, None, ptr::null_mut());
+
+            assert_eq!((*prod.hdr).head.0.load(AtOrd::Acquire), head);
+            assert_eq!((*prod.hdr).parked.0.load(AtOrd::Relaxed), 1);
+
+            let got = mn_ring_next(&raw mut cons, &mut { tail });
+            assert!(!got.is_null());
+            assert_eq!((*got).seq.0, 1);
             std::alloc::dealloc(raw, layout);
         }
     }

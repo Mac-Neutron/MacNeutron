@@ -301,8 +301,8 @@ unsafe fn pick(o: &mut MnWmOut, at: *mut c_void) -> MnHandle {
     if h != 0 {
         let idx = o.nouts as usize;
         o.nouts += 1;
-        o.out_at[idx] = at;
-        o.outs[idx] = AlignU64(h);
+        o.out_at[idx].write(at);
+        o.outs[idx].write(AlignU64(h));
     }
     h
 }
@@ -545,13 +545,18 @@ pub unsafe extern "C" fn mn_wm_sm50_pack(
 unsafe fn give_outs(o: &MnWmOut, reply: *const u8, offs: &[usize]) {
     // SAFETY: Caller guarantees `reply` and `o.out_at` are valid.
     unsafe {
-        for (i, &off) in offs.iter().take(o.nouts as usize).enumerate() {
+        let n = offs.len().min(o.nouts as usize).min(MN_WM_MAX_OUTS);
+        for (i, &off) in offs.iter().take(n).enumerate() {
             let mut h = 0u64;
             ptr::copy_nonoverlapping(reply.add(off), (&raw mut h).cast::<u8>(), 8);
             if h == 0 {
-                mn_gh_drop(o.outs[i].0);
+                mn_gh_drop(o.outs[i].assume_init().0);
             }
-            ptr::copy_nonoverlapping((&raw const h).cast::<u8>(), o.out_at[i].cast::<u8>(), 8);
+            ptr::copy_nonoverlapping(
+                (&raw const h).cast::<u8>(),
+                o.out_at[i].assume_init().cast::<u8>(),
+                8,
+            );
         }
     }
 }
@@ -615,9 +620,7 @@ pub unsafe extern "C" fn mn_wm_sm50_unpack(
                 s = BITCODE_SCRATCH.with(|cell| {
                     let mut scratch = cell.borrow_mut();
                     let (ref mut rec2, ref mut reply2) = *scratch;
-                    let mut o2 = core::mem::zeroed::<MnWmOut>();
-                    o2.buf = rec2.as_mut_ptr();
-                    o2.cap = rec2.len() as u32;
+                    let mut o2 = MnWmOut::new(rec2.as_mut_ptr(), rec2.len() as u32);
                     let q = MnSm50GetCompiledBitcode {
                         bitcode: a.bitcode,
                         data_out: AlignU64(size),

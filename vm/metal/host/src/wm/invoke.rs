@@ -4,10 +4,11 @@ use core::ffi::{c_int, c_void};
 use core::mem::transmute;
 use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
+use std::sync::LazyLock;
 
 use dispatch2::DispatchQueue;
 use objc2::rc::autoreleasepool;
-use objc2::runtime::{AnyClass, AnyObject, Bool};
+use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
 use objc2::{class, msg_send};
 
 use super::events::mn_wm_listener_release;
@@ -15,11 +16,12 @@ use super::loader::{mn_wm_is_real, wm_func};
 use super::present::mn_desired_max_drawables;
 use super::types::{
     MnHkind, NtStatus, UnixcallGenericObjNoret, UnixcallGenericObjObjRet,
-    UnixcallGenericObjUint64Noret, UnixcallGenericObjUint64Ret, UnixcallMtlDeviceNewRenderPso,
-    UnixcallMtlDeviceNewRenderPsoVertex, UnixcallWmtAttachMetalView, WmUnixFn,
-    WmtRenderPipelineInfo, MN_HK_ATTACHED_VIEW, MN_HK_D3D, MN_HK_HEAP_EMU, MN_HK_LISTENER,
-    MN_HK_OBJC, MN_HK_POOL, MN_HK_SM50_BITCODE, MN_HK_SM50_ERROR, MN_HK_SM50_SHADER, MN_HK_VIEW,
-    MN_STATUS_INVALID_PARAMETER, MN_STATUS_NOT_IMPLEMENTED, WMT_COMMAND_BUFFER_STATUS_COMMITTED,
+    UnixcallGenericObjUint64Noret, UnixcallGenericObjUint64ObjRet, UnixcallGenericObjUint64Ret,
+    UnixcallMtlDeviceNewRenderPso, UnixcallMtlDeviceNewRenderPsoVertex, UnixcallWmtAttachMetalView,
+    WmUnixFn, WmtRenderPipelineInfo, MN_HK_ATTACHED_VIEW, MN_HK_D3D, MN_HK_HEAP_EMU,
+    MN_HK_LISTENER, MN_HK_OBJC, MN_HK_POOL, MN_HK_SM50_BITCODE, MN_HK_SM50_ERROR,
+    MN_HK_SM50_SHADER, MN_HK_VIEW, MN_STATUS_INVALID_PARAMETER, MN_STATUS_NOT_IMPLEMENTED,
+    WMT_COMMAND_BUFFER_STATUS_COMMITTED,
 };
 
 #[link(name = "Foundation", kind = "framework")]
@@ -62,6 +64,37 @@ unsafe fn mn_objc_try_call(
 pub static mn_wm_d3d_release: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 
 static METAL_DEVICE_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+const GPU_PRIORITY_HIGH: usize = 0;
+
+static HIGH_PRIORITY_QUEUE: LazyLock<bool> = LazyLock::new(|| {
+    std::env::var_os("DXMT_HIGH_PRIORITY_QUEUE").as_deref() != Some(std::ffi::OsStr::new("0"))
+});
+
+/// Promotes an `MTLCommandQueue` to `MTLGPUQueuePriorityHigh` (`0`) when `enabled` is true.
+///
+/// # Safety
+/// `obj` must be null or point to a live Objective-C object.
+unsafe fn promote_queue_priority(obj: *mut AnyObject, enabled: bool) -> bool {
+    type SetGpuPriorityFn = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, usize) -> Bool;
+    if !enabled || obj.is_null() {
+        return false;
+    }
+    if core::mem::size_of::<SetGpuPriorityFn>() != core::mem::size_of::<Imp>() {
+        return false;
+    }
+    // SAFETY: Caller guarantees `obj` is non-null and points to a live Objective-C object.
+    let any = unsafe { &*obj };
+    let sel = Sel::register(c"setGPUPriority:");
+    let Some(method) = any.class().instance_method(sel) else {
+        return false;
+    };
+    let imp = method.implementation();
+    // SAFETY: `SetGpuPriorityFn` has `Imp`'s size and matches `-[MTLCommandQueue setGPUPriority:]`.
+    let func = unsafe { core::mem::transmute_copy::<Imp, SetGpuPriorityFn>(&imp) };
+    // SAFETY: `obj` implements `setGPUPriority:` taking `NSUInteger` and returning `BOOL`.
+    unsafe { func(obj, sel, GPU_PRIORITY_HIGH) }.as_bool()
+}
 
 /// Marks that guest Metal/Direct3D initialization has passed shader-cache path selection.
 #[inline]
@@ -189,6 +222,16 @@ pub unsafe extern "C" fn mn_wm_invoke(slot: u32, params: *mut c_void) -> NtStatu
 
     if s == 0 && slot == 4 && is_real {
         mark_metal_device_active();
+    }
+
+    if s == 0 && slot == 9 && is_real {
+        // SAFETY: `params` is `UnixcallGenericObjUint64ObjRet` for slot 9 (`_MTLDevice_newCommandQueue`).
+        let q = unsafe { &*(params.cast::<UnixcallGenericObjUint64ObjRet>()) };
+        if q.ret != 0 {
+            let queue_ptr = q.ret as usize as *mut AnyObject;
+            // SAFETY: `queue_ptr` is a live ObjC object returned by `_MTLDevice_newCommandQueue`.
+            unsafe { promote_queue_priority(queue_ptr, *HIGH_PRIORITY_QUEUE) };
+        }
     }
 
     if s == 0 && slot == 159 && is_real {
@@ -440,6 +483,105 @@ mod tests {
         let p = mn_wm_autorelease_push();
         // SAFETY: `p` was just pushed on this thread.
         unsafe { mn_wm_autorelease_pop(p) };
+
+        super::super::loader::mn_wm_funcs.store(prev_funcs, Ordering::Release);
+        mn_wm_is_real.store(prev_real, Ordering::Release);
+    }
+
+    #[link(name = "Metal", kind = "framework")]
+    extern "C" {
+        fn MTLCreateSystemDefaultDevice() -> *mut AnyObject;
+    }
+
+    fn query_gpu_priority(obj: *mut AnyObject) -> usize {
+        type GetGpuPriorityFn = unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> usize;
+        assert!(!obj.is_null());
+        // SAFETY: `obj` is a live `MTLCommandQueue`.
+        let any = unsafe { &*obj };
+        let sel = Sel::register(c"getGPUPriority");
+        let method = any
+            .class()
+            .instance_method(sel)
+            .expect("MTLCommandQueue must expose getGPUPriority");
+        let imp = method.implementation();
+        assert_eq!(
+            core::mem::size_of::<GetGpuPriorityFn>(),
+            core::mem::size_of::<Imp>()
+        );
+        // SAFETY: `GetGpuPriorityFn` matches `-[MTLCommandQueue getGPUPriority]`.
+        let func = unsafe { core::mem::transmute_copy::<Imp, GetGpuPriorityFn>(&imp) };
+        // SAFETY: `obj` responds to `getGPUPriority`.
+        unsafe { func(obj, sel) }
+    }
+
+    unsafe extern "C-unwind" fn mock_slot_9(params: *mut c_void) -> NtStatus {
+        // SAFETY: `params` is `UnixcallGenericObjUint64ObjRet`.
+        let p = unsafe { &mut *(params.cast::<UnixcallGenericObjUint64ObjRet>()) };
+        let obj: *mut AnyObject = if p.arg == 0 {
+            // SAFETY: Allocates and initializes a plain `NSObject` stand-in.
+            unsafe {
+                let alloc: *mut AnyObject = msg_send![class!(NSObject), alloc];
+                msg_send![alloc, init]
+            }
+        } else {
+            let dev = p.handle as usize as *mut AnyObject;
+            // SAFETY: `dev` is a live `MTLDevice` and `p.arg` is `maxCommandBufferCount`.
+            unsafe { msg_send![dev, newCommandQueueWithMaxCommandBufferCount: p.arg as usize] }
+        };
+        p.ret = obj as usize as u64;
+        0
+    }
+
+    #[test]
+    fn slot_9_promotes_real_command_queue_and_ignores_plain_nsobject() {
+        let _guard = super::super::tests::test_lock();
+        let prev_funcs = super::super::loader::mn_wm_funcs.load(Ordering::Acquire);
+        let prev_real = mn_wm_is_real.load(Ordering::Acquire);
+
+        let mut table: [Option<WmUnixFn>; super::super::types::MN_WM_SLOTS] =
+            [None; super::super::types::MN_WM_SLOTS];
+        table[9] = Some(mock_slot_9);
+        super::super::loader::mn_wm_funcs.store(table.as_mut_ptr(), Ordering::Release);
+        mn_wm_is_real.store(1, Ordering::Release);
+
+        // Plain NSObject stand-in returned from slot 9 is safely ignored.
+        let mut plain_params = UnixcallGenericObjUint64ObjRet {
+            handle: 1,
+            arg: 0,
+            ret: 0,
+        };
+        // SAFETY: `plain_params` is a valid `UnixcallGenericObjUint64ObjRet`.
+        let plain_res = unsafe { mn_wm_invoke(9, (&raw mut plain_params).cast::<c_void>()) };
+        assert_eq!(plain_res, 0);
+        assert_ne!(plain_params.ret, 0);
+        let plain_ptr = plain_params.ret as usize as *mut AnyObject;
+        // SAFETY: `plain_ptr` is a +1 retained `NSObject`.
+        unsafe {
+            let _: () = msg_send![plain_ptr, release];
+        }
+
+        // Real MTLCommandQueue returned from slot 9 is promoted to GPUPriority = 0.
+        // SAFETY: `MTLCreateSystemDefaultDevice` returns a +1 retained `id<MTLDevice>` or null.
+        let dev = unsafe { MTLCreateSystemDefaultDevice() };
+        if !dev.is_null() {
+            let mut q_params = UnixcallGenericObjUint64ObjRet {
+                handle: dev as usize as u64,
+                arg: 64,
+                ret: 0,
+            };
+            // SAFETY: `q_params` is a valid `UnixcallGenericObjUint64ObjRet` with a live `MTLDevice`.
+            let q_res = unsafe { mn_wm_invoke(9, (&raw mut q_params).cast::<c_void>()) };
+            assert_eq!(q_res, 0);
+            assert_ne!(q_params.ret, 0);
+            let q_ptr = q_params.ret as usize as *mut AnyObject;
+            let prio = query_gpu_priority(q_ptr);
+            // SAFETY: `q_ptr` and `dev` are +1 retained Metal objects.
+            unsafe {
+                let _: () = msg_send![q_ptr, release];
+                let _: () = msg_send![dev, release];
+            }
+            assert_eq!(prio, 0);
+        }
 
         super::super::loader::mn_wm_funcs.store(prev_funcs, Ordering::Release);
         mn_wm_is_real.store(prev_real, Ordering::Release);

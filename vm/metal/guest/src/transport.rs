@@ -334,7 +334,8 @@ unsafe extern "C" fn wake_cb(ctx: *mut c_void) {
     }
 }
 
-unsafe fn put(t: &mut ThreadRing, op: u32, p: *const c_void, len: u32) -> u64 {
+#[inline]
+unsafe fn put_with<F: FnOnce(*mut u8)>(t: &mut ThreadRing, op: u32, len: u32, fill: F) -> u64 {
     let mut r;
     loop {
         // SAFETY: `t.v` and `t.head` are valid.
@@ -356,16 +357,26 @@ unsafe fn put(t: &mut ThreadRing, op: u32, p: *const c_void, len: u32) -> u64 {
         (*r).op = op;
         (*r).seq = AlignU64(t.seq);
         if len != 0 {
-            ptr::copy_nonoverlapping(p.cast::<u8>(), r.add(1).cast::<u8>(), len as usize);
+            fill(r.add(1).cast::<u8>());
         }
         mn_ring_publish(
             &raw mut t.v,
             t.head,
-            Some(wake_cb),
+            if t.drained { None } else { Some(wake_cb) },
             (t as *mut ThreadRing).cast(),
         );
     }
     t.seq
+}
+
+#[inline]
+unsafe fn put(t: &mut ThreadRing, op: u32, p: *const c_void, len: u32) -> u64 {
+    // SAFETY: Caller guarantees `p` has `len` readable bytes if `len > 0`.
+    unsafe {
+        put_with(t, op, len, |dst| {
+            ptr::copy_nonoverlapping(p.cast::<u8>(), dst, len as usize);
+        })
+    }
 }
 
 unsafe fn wait_done(t: &ThreadRing, seq: u64, budget_us: u32) {
@@ -759,6 +770,26 @@ pub extern "C" fn mn_notify_wait(blob_id: u64, seen: u64, timeout_ms: c_int) -> 
 #[inline]
 const fn bad_op(op: u32) -> bool {
     op == MN_OP_WRAP || (op & (MN_REC_SYNC | MN_REC_SUBMIT)) != 0
+}
+
+#[cfg(feature = "d3d-unix")]
+#[inline]
+pub(crate) unsafe fn mn_queue_with<F: FnOnce(*mut u8)>(op: u32, len: u32, fill: F) -> c_int {
+    if bad_op(op) {
+        return -libc::EINVAL;
+    }
+    // SAFETY: `ring()` returns null or a valid thread-local `ThreadRing`; `fill` initializes `len` payload bytes.
+    unsafe {
+        let t = ring();
+        if t.is_null() {
+            return -libc::ENODEV;
+        }
+        if len > MN_REC_MAX {
+            return -libc::E2BIG;
+        }
+        put_with(&mut *t, op, len, fill);
+    }
+    0
 }
 
 unsafe fn queue_inner(op: u32, p: *const c_void, len: u32, flush_now: bool) -> c_int {

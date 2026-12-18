@@ -319,9 +319,7 @@ unsafe fn forward(slot: u32, params: *mut c_void) -> NtStatus {
             return MN_STATUS_UNSUCCESSFUL;
         }
         let b = &mut *b;
-        let mut out = core::mem::zeroed::<crate::types::MnWmOut>();
-        out.buf = b.rec.as_mut_ptr();
-        out.cap = b.rec.len() as u32;
+        let mut out = crate::types::MnWmOut::new(b.rec.as_mut_ptr(), b.rec.len() as u32);
         let s = mn_wm_pack(slot, params, &raw mut out);
         if s != 0 {
             let desc = wm_call_desc(slot as usize);
