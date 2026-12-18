@@ -45,18 +45,11 @@ done
 G=$W/d3d-gen
 D3D=$ROOT/vm/d3d
 I=${BUILD_DIR:-$ROOT/build}/dxmt-native/install/include-native
-NT=$ROOT/vm/dxmt-native/tests
 [ -f "${BUILD_DIR:-$ROOT/build}/dxmt-native/install/lib/d3d12.dylib" ] || { echo "no native DXMT: run vm/dxmt-native/build.sh" >&2; exit 1; }
 python3 -I "$D3D/gen.py" --headers "$I" --rules "$D3D/rules.txt" --out "$G" calls
 for f in "$G/calls.c" "$G/ifaces.c"; do
   o="$W/obj/d3d-$(basename "$f").o"
   clang $HOPT -std=gnu2x -Wall -c -I"$M" -I"$M/wm" -I"$G" -I"$I" -I"$DXMT/winemetal" -o "$o" "$(rel "$f")"
-  objs="$objs $o"
-done
-for f in "$G/stubs.cpp" "$D3D/host/native.cpp"; do  # formats: mn-d3d-guest via mn-d3d-host
-  o="$W/obj/d3d-$(basename "$f").o"
-  clang++ $HOPT -std=c++17 -Wall -Werror -Wno-extern-c-compat -DWIDL_EXPLICIT_AGGREGATE_RETURNS -include "$NT/native-prelude.h" -I"$NT/include" \
-    -I"$I/d3d12" -I"$I/windows" -I"$I/directx" -I"$I" -I"$DXMT/util" -I"$DXMT/d3d12" -I"$DXMT/d3d11" -I"$G" -I"$D3D/host" -I"$D3D/guest" -c -o "$o" "$(rel "$f")"
   objs="$objs $o"
 done
 rm -rf "$W/dxmt"
@@ -80,7 +73,6 @@ link_args="$link_args -Clink-arg=-framework -Clink-arg=AppKit"
 link_args="$link_args -Clink-arg=-framework -Clink-arg=Foundation"
 link_args="$link_args -Clink-arg=-framework -Clink-arg=Metal"
 link_args="$link_args -Clink-arg=-framework -Clink-arg=QuartzCore"
-link_args="$link_args -Clink-arg=-lc++"
 # The host's PGO (RUST_PGO) rides the same $ROOT/pgo/host.profdata as the clang objects. The C objects are LLVM
 # bitcode (-flto=thin) and are passed through -Clink-arg, which cargo does not track: touch the source so the link
 # always reruns (the Swift host relinked on every build too -- swiftc was the link step).
@@ -89,7 +81,7 @@ touch "$ROOT/vm/host/src/main.rs"
 # target/ that make build uses (and BUILD_DIR's p profile keeps its own). Passing --target keeps RUSTFLAGS off
 # build-script-build, and `cargo rustc --bin macneutron-vm -- ...` passes $link_args only to the final binary link.
 HOST_TRIPLE=$(rustc -vV | sed -n 's/^host: //p')
-RUSTFLAGS="-Ctarget-cpu=${MACNEUTRON_CPU:-apple-m5}${RUST_PGO:+ $RUST_PGO}" \
+MN_D3D_GEN_DIR="$G" RUSTFLAGS="-Ctarget-cpu=${MACNEUTRON_CPU:-apple-m5}${RUST_PGO:+ $RUST_PGO}" \
   cargo rustc --release --target "$HOST_TRIPLE" --manifest-path "$ROOT/vm/host/Cargo.toml" \
     --target-dir "$W/cargo-target" --bin macneutron-vm -- $link_args
 rm -rf "$W/macneutron-vm" "$W/macneutron-vm.app"

@@ -35,6 +35,14 @@ fn kstr(s: &str) -> KrunStr {
     }
 }
 
+fn kpath(s: &str) -> KrunPath {
+    let k = kstr(s);
+    KrunPath {
+        data: k.data as *const u8,
+        len: k.len,
+    }
+}
+
 fn cstring(s: &str) -> CString {
     CString::new(s).unwrap_or_else(|_| CString::new("").unwrap())
 }
@@ -785,7 +793,7 @@ fn main() {
         };
         let mut e: *mut KrunError = ptr::null_mut();
         let d = made(
-            unsafe { krun_block_device_new(kstr(id), kstr(&file), KRUN_DISK_FORMAT_RAW, &mut e) },
+            unsafe { krun_block_device_new(kstr(id), kpath(&file), KRUN_DISK_FORMAT_RAW, &mut e) },
             &mut e,
             name,
         );
@@ -848,12 +856,9 @@ fn main() {
         }
     });
     let consoles = unsafe { krun_console_device_builder() };
-    let mut port: u32 = 0;
     let mut e: *mut KrunError = ptr::null_mut();
     check(
-        unsafe {
-            krun_console_builder_add_tty_port(consoles, kstr(""), pty_slave, &mut port, &mut e)
-        },
+        unsafe { krun_console_builder_add_tty_port(consoles, kstr(""), pty_slave, &mut e) },
         "console port",
     );
     let mut clock_fds = [-1 as c_int; 2];
@@ -884,7 +889,6 @@ fn main() {
             fcntl(clock_wr, F_SETFL, flags | O_NONBLOCK);
         }
     }
-    let mut clock_port: u32 = 0;
     let mut e: *mut KrunError = ptr::null_mut();
     let clock_res = unsafe {
         krun_console_builder_add_inout_port(
@@ -893,7 +897,6 @@ fn main() {
             clock_rd,
             devnull_fd,
             ptr::null(),
-            &mut clock_port,
             &mut e,
         )
     };
@@ -943,7 +946,6 @@ fn main() {
                 fcntl(from_guest[0], F_SETFD, FD_CLOEXEC);
                 fcntl(from_guest[1], F_SETFD, FD_CLOEXEC);
             }
-            let mut pad_port: u32 = 0;
             let mut e: *mut KrunError = ptr::null_mut();
             let pad_res = unsafe {
                 krun_console_builder_add_inout_port(
@@ -952,7 +954,6 @@ fn main() {
                     to_guest[0],
                     from_guest[1],
                     ptr::null(),
-                    &mut pad_port,
                     &mut e,
                 )
             };
@@ -989,7 +990,7 @@ fn main() {
 
     let mut e: *mut KrunError = ptr::null_mut();
     let share_dev = made(
-        unsafe { krun_fs_device_new(kstr("share"), kstr(&share), &mut e) },
+        unsafe { krun_fs_device_new(kstr("share"), kpath(&share), &mut e) },
         &mut e,
         "share",
     );
@@ -1000,7 +1001,7 @@ fn main() {
     if unsafe { access(cstring(&games).as_ptr(), R_OK) } == 0 {
         let mut e: *mut KrunError = ptr::null_mut();
         let g = made(
-            unsafe { krun_fs_device_new_read_only(kstr("games"), kstr(&games), &mut e) },
+            unsafe { krun_fs_device_new_read_only(kstr("games"), kpath(&games), &mut e) },
             &mut e,
             "games",
         );
@@ -1022,7 +1023,7 @@ fn main() {
             }
             let mut e: *mut KrunError = ptr::null_mut();
             let d = made(
-                unsafe { krun_fs_device_new_simplified(kstr(tag), kstr(dir), &mut e) },
+                unsafe { krun_fs_device_new_simplified(kstr(tag), kpath(dir), &mut e) },
                 &mut e,
                 tag,
             );
@@ -1045,7 +1046,7 @@ fn main() {
             }
             let mut e: *mut KrunError = ptr::null_mut();
             let d = made(
-                unsafe { krun_fs_device_new_read_only(kstr(tag), kstr(dir), &mut e) },
+                unsafe { krun_fs_device_new_read_only(kstr(tag), kpath(dir), &mut e) },
                 &mut e,
                 tag,
             );
@@ -1217,7 +1218,7 @@ fn main() {
     );
     let audio_sock = temp_dir() + &format!("mn-audio-{}.sock", unsafe { getpid() });
     if audio::listen(&cstring(&audio_sock)) == 0 {
-        unsafe { krun_vsock_device_add_unix_port(vsock, MN_AUDIO_PORT, kstr(&audio_sock), false) };
+        unsafe { krun_vsock_device_add_unix_port(vsock, MN_AUDIO_PORT, kpath(&audio_sock), false) };
     } else {
         let msg = unsafe { CStr::from_ptr(strerror(errno())) };
         eprintln!("macneutron-vm: no sound ({})", msg.to_string_lossy());
@@ -1262,7 +1263,7 @@ fn main() {
             unsafe { usleep(100_000) };
             waited += 1;
         }
-        unsafe { krun_vsock_device_add_unix_port(vsock, STEAM_VSOCK_PORT, kstr(&sock), false) };
+        unsafe { krun_vsock_device_add_unix_port(vsock, STEAM_VSOCK_PORT, kpath(&sock), false) };
     }
     let mut e: *mut KrunError = ptr::null_mut();
     let vsock2 = made(vsock as *mut ffi::KrunAttachDevice, &mut e, "vsock");
@@ -1303,11 +1304,8 @@ fn main() {
         let net = unsafe {
             krun_net_device_new_unixgram_path(
                 kstr("net0"),
-                kstr(&sock),
-                KrunBytes {
-                    data: mac.as_ptr(),
-                    len: 6,
-                },
+                kpath(&sock),
+                mac.as_ptr(),
                 0,
                 KRUN_NET_FLAGS_VFKIT,
                 &mut e,
@@ -1322,9 +1320,9 @@ fn main() {
     let payload = made(
         unsafe {
             krun_payload_load_external(
-                kstr(&path("vmlinuz")),
+                kpath(&path("vmlinuz")),
                 KRUN_KERNEL_FORMAT_PE_GZ,
-                kstr(&path("initramfs.img")),
+                kpath(&path("initramfs.img")),
                 kstr(&cmdline),
                 &mut e,
             )
@@ -1332,23 +1330,23 @@ fn main() {
         &mut e,
         "kernel",
     );
-    let mut builder = unsafe { krun_vmm_builder_new() };
+    let builder = unsafe { krun_vmm_builder_new() };
     let mut e: *mut KrunError = ptr::null_mut();
     check(
-        unsafe { krun_vmm_builder_vcpus(&mut builder, cpus as u8, &mut e) },
+        unsafe { krun_vmm_builder_vcpus(builder, cpus as u8, &mut e) },
         &format!("{} vCPUs", cpus),
     );
     let mut e: *mut KrunError = ptr::null_mut();
     check(
-        unsafe { krun_vmm_builder_ram_mib(&mut builder, ram_mib, &mut e) },
+        unsafe { krun_vmm_builder_ram_mib(builder, ram_mib, &mut e) },
         &format!("{} MiB", ram_mib),
     );
-    unsafe { krun_vmm_builder_payload(&mut builder, payload) };
-    unsafe { krun_vmm_builder_devices(&mut builder, devices as *mut KrunDeviceManager) };
+    unsafe { krun_vmm_builder_payload(builder, payload) };
+    unsafe { krun_vmm_builder_devices(builder, devices as *mut KrunDeviceManager) };
     eprintln!("macneutron-vm: {} vCPUs, {} MiB", cpus, ram_mib);
     let mut e: *mut KrunError = ptr::null_mut();
     let vmm = made(
-        unsafe { krun_vmm_builder_build(&mut builder, &mut e) },
+        unsafe { krun_vmm_builder_build(builder, &mut e) },
         &mut e,
         "build the VM",
     );
@@ -1370,8 +1368,16 @@ fn main() {
         .stack_size(16 << 20)
         .spawn(move || {
             unsafe { pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0) };
-            unsafe { krun_vmm_run(vmm_addr as *mut KrunVmm) };
+            let mut e: *mut KrunError = ptr::null_mut();
+            let r = unsafe { krun_vmm_run_and_exit(vmm_addr as *mut KrunVmm, &mut e) };
             shutdown_gamepad();
+            if r != KRUN_RESULT_SUCCESS {
+                if !e.is_null() {
+                    let er = unsafe { krun_error_result(e) };
+                    check(er, "run the VM");
+                }
+                check(r, "run the VM");
+            }
             // exit, not _exit: atexit runs, which is what flushes an instrumented PGO profile (a training run's whole point)
             // and what the Swift host's exit(0) did.
             unsafe { exit(0) }

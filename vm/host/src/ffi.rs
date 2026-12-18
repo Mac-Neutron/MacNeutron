@@ -21,6 +21,8 @@ pub struct KrunBytes {
     pub len: usize,
 }
 
+pub type KrunPath = KrunBytes;
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct KrunTermSize {
@@ -88,7 +90,7 @@ extern "C" {
 
     pub fn krun_block_device_new(
         id: KrunStr,
-        disk_image_path: KrunStr,
+        disk_image_path: KrunPath,
         format: u32,
         err_out: *mut *mut KrunError,
     ) -> *mut KrunBlockDevice;
@@ -96,17 +98,17 @@ extern "C" {
 
     pub fn krun_fs_device_new(
         tag: KrunStr,
-        host_path: KrunStr,
+        host_path: KrunPath,
         err_out: *mut *mut KrunError,
     ) -> *mut KrunFsDevice;
     pub fn krun_fs_device_new_read_only(
         tag: KrunStr,
-        host_path: KrunStr,
+        host_path: KrunPath,
         err_out: *mut *mut KrunError,
     ) -> *mut KrunFsDevice;
     pub fn krun_fs_device_new_simplified(
         tag: KrunStr,
-        host_path: KrunStr,
+        host_path: KrunPath,
         err_out: *mut *mut KrunError,
     ) -> *mut KrunFsDevice;
 
@@ -115,7 +117,6 @@ extern "C" {
         handle: *mut KrunConsoleBuilder,
         name: KrunStr,
         tty_fd: c_int,
-        result: *mut u32,
         err_out: *mut *mut KrunError,
     ) -> KrunResult;
     pub fn krun_console_builder_add_inout_port(
@@ -124,7 +125,6 @@ extern "C" {
         input_fd: c_int,
         output_fd: c_int,
         term_size: *const KrunTermSize,
-        result: *mut u32,
         err_out: *mut *mut KrunError,
     ) -> KrunResult;
     pub fn krun_console_builder_build(
@@ -162,48 +162,51 @@ extern "C" {
     pub fn krun_vsock_device_add_unix_port(
         handle: *mut KrunVsockDevice,
         port: u32,
-        path: KrunStr,
+        path: KrunPath,
         listen: bool,
     );
 
     pub fn krun_net_device_new_unixgram_path(
         id: KrunStr,
-        path: KrunStr,
-        mac: KrunBytes,
+        path: KrunPath,
+        mac: *const u8,
         features: u32,
         flags: u32,
         err_out: *mut *mut KrunError,
     ) -> *mut KrunNetDevice;
 
     pub fn krun_payload_load_external(
-        kernel_path: KrunStr,
+        kernel_path: KrunPath,
         format: u32,
-        initrd_path: KrunStr,
+        initrd_path: KrunPath,
         cmdline: KrunStr,
         err_out: *mut *mut KrunError,
     ) -> *mut KrunPayload;
 
     pub fn krun_vmm_builder_new() -> *mut KrunVmmBuilder;
     pub fn krun_vmm_builder_vcpus(
-        handle: *mut *mut KrunVmmBuilder,
+        handle: *mut KrunVmmBuilder,
         count: u8,
         err_out: *mut *mut KrunError,
     ) -> KrunResult;
     pub fn krun_vmm_builder_ram_mib(
-        handle: *mut *mut KrunVmmBuilder,
+        handle: *mut KrunVmmBuilder,
         mib: u32,
         err_out: *mut *mut KrunError,
     ) -> KrunResult;
-    pub fn krun_vmm_builder_payload(handle: *mut *mut KrunVmmBuilder, payload: *mut KrunPayload);
+    pub fn krun_vmm_builder_payload(handle: *mut KrunVmmBuilder, payload: *mut KrunPayload);
     pub fn krun_vmm_builder_devices(
-        handle: *mut *mut KrunVmmBuilder,
+        handle: *mut KrunVmmBuilder,
         devices: *mut KrunDeviceManager,
     );
     pub fn krun_vmm_builder_build(
-        handle: *mut *mut KrunVmmBuilder,
+        handle: *mut KrunVmmBuilder,
         err_out: *mut *mut KrunError,
     ) -> *mut KrunVmm;
-    pub fn krun_vmm_run(handle: *mut KrunVmm);
+    pub fn krun_vmm_run_and_exit(
+        handle: *mut KrunVmm,
+        err_out: *mut *mut KrunError,
+    ) -> KrunResult;
 
     pub fn krun_set_trap_handler(fn_: Option<KrunTrapFn>, opaque: *mut c_void) -> i32;
 }

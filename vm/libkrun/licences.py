@@ -16,6 +16,10 @@ tree = subprocess.run([cargo, "tree", "--offline", "-p", "libkrun", "--no-defaul
 registry = os.path.expanduser("~/.cargo/registry/src")
 shutil.rmtree(out, ignore_errors=True)
 os.makedirs(out)
+sysroot = subprocess.run(["rustc", "--print", "sysroot"], cwd=src, env=env, capture_output=True, text=True,
+                         check=True).stdout.strip()
+doc = os.path.join(sysroot, "share", "doc", "rust")
+std_licences = os.path.join(doc, "licenses")
 rows, missing, seen = [], [], set()
 for line in sorted(set(tree.splitlines())):
     if not line.strip():
@@ -47,13 +51,25 @@ for line in sorted(set(tree.splitlines())):
     if not files and root:  # a git crate in a workspace: the repository's
         folder = root
         files = [f for f in sorted(os.listdir(root)) if re.match(r"(LICEN[CS]E|COPYING|NOTICE|COPYRIGHT)", f, re.I)]
-    if not files:
-        missing.append(f"{name} {version}")
     dest = os.path.join(out, f"{name}-{version}")
     os.makedirs(dest, exist_ok=True)
     for f in files:
         shutil.copyfile(os.path.join(folder, f), os.path.join(dest, f))
-    rows.append(f"{name} {version} {licence.strip() or '-'}")
+    note = ""
+    if not files:
+        tokens = licence.replace("(", " ").replace(")", " ").replace("/", " ").split()
+        copied = []
+        if "Apache-2.0" in tokens:
+            shutil.copyfile(os.path.join(std_licences, "Apache-2.0.txt"), os.path.join(dest, "LICENSE-APACHE"))
+            copied.append("Apache-2.0")
+        if "MIT" in tokens:
+            shutil.copyfile(os.path.join(std_licences, "MIT.txt"), os.path.join(dest, "LICENSE-MIT"))
+            copied.append("MIT")
+        if copied:
+            note = f" ({'/'.join(copied)}'s text written here: the crate ships none)"
+        else:
+            missing.append(f"{name} {version}")
+    rows.append(f"{name} {version} {licence.strip() or '-'}{note}")
 # libkrun's own macOS sources carry "Portions Copyright 2017 The Chromium OS Authors" under crosvm's BSD-3-Clause
 # licence, which its repository doesn't hold: the same text as vm-memory's (crosvm's) LICENSE-BSD-3-Clause.
 crosvm = [os.path.join(out, d, "LICENSE-BSD-3-Clause") for d in sorted(os.listdir(out)) if d.startswith("vm-memory-")]
@@ -62,13 +78,10 @@ if not crosvm:
     sys.exit("licences: no vm-memory LICENSE-BSD-3-Clause for libkrun's Chromium OS notice")
 shutil.copyfile(crosvm[0], os.path.join(out, "THIRD-PARTY"))
 # Rust's standard library, linked in statically: the toolchain's own copyright and licences.
-sysroot = subprocess.run(["rustc", "--print", "sysroot"], cwd=src, env=env, capture_output=True, text=True,
-                         check=True).stdout.strip()
-doc = os.path.join(sysroot, "share", "doc", "rust")
 os.makedirs(os.path.join(out, "rust-std"))
 for f in ("COPYRIGHT.html", "COPYRIGHT-library.html"):
     shutil.copyfile(os.path.join(doc, f), os.path.join(out, "rust-std", f))
-shutil.copytree(os.path.join(doc, "licenses"), os.path.join(out, "rust-std", "licenses"))
+shutil.copytree(std_licences, os.path.join(out, "rust-std", "licenses"))
 with open(os.path.join(out, "CRATES.txt"), "w") as f:
     f.write("# crate version licence (each crate's files are in <crate>-<version>/)\n" + "\n".join(rows) + "\n")
 print(f"licences: {len(rows)} crates")

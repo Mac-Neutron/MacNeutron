@@ -2,23 +2,23 @@
 # DXMT_COMMIT is a commit of DXMTRS's main (our DXMT, being ported to Rust) that MacNeutron ships; LGPL: its source is
 # public there. Commits up to 89558c1 are on the frozen fork Mac-Neutron/dxmt too.
 DXMT_REPO=https://github.com/Mac-Neutron/DXMTRS.git
-DXMT_COMMIT=d8c19cf40077e3e22f50d993ba886cdd62185206
+DXMT_COMMIT=694bf263abbd92f56cb4fe11191c795c9f216425
 # 3Shain's Wine 8.16 tree, which DXMT's CI builds against. SHA-256 recorded at first download, 2026-09-28.
 WINE_URL=https://github.com/3Shain/wine/releases/download/v8.16-3shain/wine.tar.gz
 WINE_SHA256=289c7f19e270a3d3d0a6fdb07691b176c70a0795f6811e5255cba82425de4f10
 # Microsoft's DirectXShaderCompiler, Windows build: compiles the test shaders. Development only; never shipped.
-DXC_URL=https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2609/dxc_2026_09_29.zip
-DXC_SHA256=ad31b1fc8443175d204f77a611fdb3ef2ec42759bdc2f1167368de24a4a7e7f1
+DXC_URL=https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.10.2611/dxc_2026_11_26.zip
+DXC_SHA256=c3a3a2ae487b80907671eb2b141749a875fe316f50de228d1bf20eb96374f113
 # Clang-based mingw cross toolchain for every Windows-side binary; the release DXMT's CI pins. SHA-256 recorded at first download.
-LLVM_MINGW_URL=https://github.com/mstorsjo/llvm-mingw/releases/download/20261202/llvm-mingw-20261202-ucrt-macos-universal.tar.xz
-LLVM_MINGW_SHA256=cbf33e0d169989c45f250c01e22f6db85471def1c53474a9b408419de2f2e4fa
+LLVM_MINGW_URL=https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-macos-universal.tar.xz
+LLVM_MINGW_SHA256=b4351e7d29b9b0a706802a29e9006b0c617e06608d8d781d521d463c783bf46c
 # MacNeutron's own llvm-mingw (dxmt/llvm-mingw.sh, the default; MACNEUTRON_TOOLCHAIN=upstream takes the release above):
 # llvm-mingw's build scripts at this commit of its master, and LLVM at this commit of our llvm-project fork's main
 # (LLVM_MINGW_LLVM_REPO): the release llvm-mingw pins, with our changes.
 LLVM_MINGW_REPO=https://github.com/mstorsjo/llvm-mingw.git
-LLVM_MINGW_COMMIT=10242c0ae0aa9b25d29b26065d04165da17d1f90
+LLVM_MINGW_COMMIT=75e3a85a31b8375785d5a8b1656b3c5bf1c5144a
 LLVM_MINGW_LLVM_REPO=https://github.com/Mac-Neutron/llvm-project.git
-LLVM_MINGW_LLVM=3d0f738e2f9c32bdd1adbb00410e94f76aa534b9
+LLVM_MINGW_LLVM=8634d8ed0ff90b3f02ddceefb7d73225d06d761d
 # DXMTRS's Rust toolchain (D3D9 spec): the default of its meson.options:14 (cargo_toolchain), one number in two places.
 MTLD3D_RUST=1.100.1
 # The nightly whose rustfmt DXMTRS's tools/rust-check.sh formats with (a rustup nightly is named by its build date).

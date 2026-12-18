@@ -8,19 +8,19 @@
 # bootstrapped by build.sh. GMP's development trunk (gmp-next) is its own nightly snapshot, configure included: its
 # repository refuses scripted clones. GMP signs no snapshot; the SHA-256 was recorded at download, 2026-10-24.
 FREETYPE_REPO=https://gitlab.freedesktop.org/freetype/freetype.git
-FREETYPE_COMMIT=8b95290f30fea1c9d74d32f6182bfa5de93a0fc6
+FREETYPE_COMMIT=e907734096c3c0d4c6eff8774e71d28338d059b7
 GNUTLS_REPO=https://gitlab.com/gnutls/gnutls.git
-GNUTLS_COMMIT=23e63f7e4d3b60acd02e439236a3711a04ec9916
+GNUTLS_COMMIT=09b0893e9c4c459168a6b05f926e4fc00280311d
 LIBTASN1_REPO=https://gitlab.com/gnutls/libtasn1.git
 LIBTASN1_COMMIT=8dddaa983ac6e4c6e7bb1c1a8ada25500352ae75
 NETTLE_REPO=https://git.lysator.liu.se/nettle/nettle.git
-NETTLE_COMMIT=075f781415cbb8ac5560d543f7436a622c9b29b4
+NETTLE_COMMIT=6dfab69f72516836303851962b12aeb56ed72c88
 GMP_URL=https://gmplib.org/download/snapshot/gmp-next/gmp-6.3.0-20261101102428.tar.zst
 GMP_SHA256=a149bb1336350670828ffc705ca86b6e98859d7791567a3489126607d5a5f7da
 FFMPEG_REPO=https://git.ffmpeg.org/ffmpeg.git
-FFMPEG_COMMIT=e061d2c014da9bb10af4b13179a78c940ec5a70c
+FFMPEG_COMMIT=db69d6d3cbd830f4ef796f4272a99548d7016beb
 # lsteamclient, the Steam bridge (spec §7): the lsteamclient/ folder of our Proton fork's main (Proton's bleeding-edge
 # with our changes) at this commit, a sparse, blob-filtered checkout without the Steamworks SDK folders. Its pin is
 # LSTEAMCLIENT_COMMIT alone: a tarball pin never re-fetches it.
 LSTEAMCLIENT_REPO=https://github.com/Mac-Neutron/Proton.git
-LSTEAMCLIENT_COMMIT=32f627df2e82bf8463ed90f0728d9824020a9923
+LSTEAMCLIENT_COMMIT=6fff03c33d0f74756634b2537e1d6522b5c37277
