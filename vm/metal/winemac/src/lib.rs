@@ -303,11 +303,47 @@ fn post(kind: u16, code: u16, value: i32) {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct GuestPlacement {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    monitor_width: u32,
+    monitor_height: u32,
+}
+
+impl GuestPlacement {
+    fn new(
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+        monitor_width: u32,
+        monitor_height: u32,
+    ) -> Option<Self> {
+        if width == 0 || height == 0 || monitor_width == 0 || monitor_height == 0 {
+            return None;
+        }
+        Some(Self {
+            x,
+            y,
+            width,
+            height,
+            monitor_width,
+            monitor_height,
+        })
+    }
+}
+
 thread_local! {
     static GAME_WANTS_CAPTURE: Cell<bool> = const { Cell::new(false) };
     static WINDOW: RefCell<Option<Retained<NSWindow>>> = const { RefCell::new(None) };
     static AREAS: RefCell<HashMap<u64, Retained<MNWindowArea>>> = RefCell::new(HashMap::new());
-    static PLACES: RefCell<HashMap<u64, CGRect>> = RefCell::new(HashMap::new());
+    static PLACES: RefCell<HashMap<u64, GuestPlacement>> = RefCell::new(HashMap::new());
+    static AREA_ORDER: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+    static LAST_PLACED: Cell<Option<u64>> = const { Cell::new(None) };
+    static APPLIED_RES: Cell<Option<(u32, u32)>> = const { Cell::new(None) };
 }
 
 struct MNInputViewIvars {
@@ -592,14 +628,19 @@ impl MNInputView {
         } else {
             let p = self.convertPoint_fromView(e.locationInWindow(), None);
             let s = self.bounds().size;
-            let x = if s.width > 0.0 { p.x / s.width } else { 0.0 };
-            let y = if s.height > 0.0 {
-                1.0 - p.y / s.height
+            let u = if s.width > 0.0 {
+                (p.x / s.width).clamp(0.0, 1.0)
             } else {
                 0.0
             };
-            let ax = (x.clamp(0.0, 1.0) * ABS_MAX).round() as i32;
-            let ay = (y.clamp(0.0, 1.0) * ABS_MAX).round() as i32;
+            let v = if s.height > 0.0 {
+                (1.0 - p.y / s.height).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let (mx, my) = map_guest_abs(u, v, active_placement(), screen_dims());
+            let ax = (mx.clamp(0.0, 1.0) * ABS_MAX).round() as i32;
+            let ay = (my.clamp(0.0, 1.0) * ABS_MAX).round() as i32;
             post(EV_ABS, ABS_X, ax);
             post(EV_ABS, ABS_Y, ay);
         }
@@ -851,44 +892,162 @@ impl MNWindowArea {
     }
 }
 
-fn fraction_rect(
-    x: i32,
-    y: i32,
-    width: u32,
-    height: u32,
-    monitor_width: u32,
-    monitor_height: u32,
-) -> Option<CGRect> {
-    if monitor_width == 0 || monitor_height == 0 || width == 0 || height == 0 {
-        return None;
+fn screen_dims() -> Option<(u32, u32)> {
+    std::env::var("MN_SCREEN").ok().and_then(|s| parse_wxh(&s))
+}
+
+fn active_placement() -> Option<GuestPlacement> {
+    AREA_ORDER.with(|order| {
+        let order = order.borrow();
+        AREAS.with(|areas| {
+            let areas = areas.borrow();
+            PLACES.with(|places| {
+                let places = places.borrow();
+                for &hwnd in order.iter().rev() {
+                    if let Some(area) = areas.get(&hwnd) {
+                        if !area.subviews().is_empty() {
+                            if let Some(&p) = places.get(&hwnd) {
+                                return Some(p);
+                            }
+                        }
+                    }
+                }
+                LAST_PLACED.get().and_then(|hwnd| places.get(&hwnd).copied())
+            })
+        })
+    })
+}
+
+fn map_guest_abs(
+    u: f64,
+    v: f64,
+    place: Option<GuestPlacement>,
+    screen: Option<(u32, u32)>,
+) -> (f64, f64) {
+    let Some(p) = place else {
+        return (u, v);
+    };
+    if p.monitor_width == 0 || p.monitor_height == 0 {
+        return (u, v);
     }
-    let mw = f64::from(monitor_width);
-    let mh = f64::from(monitor_height);
-    Some(CGRect::new(
-        CGPoint::new(f64::from(x) / mw, f64::from(y) / mh),
-        CGSize::new(f64::from(width) / mw, f64::from(height) / mh),
-    ))
+    let mw = f64::from(p.monitor_width);
+    let mh = f64::from(p.monitor_height);
+    let vx = f64::from(p.x) + u * f64::from(p.width);
+    let vy = f64::from(p.y) + v * f64::from(p.height);
+    let (sw, sh) = match screen {
+        Some((w, h)) if w > 0 && h > 0 => (f64::from(w), f64::from(h)),
+        _ => (mw, mh),
+    };
+    let scale = (sw / mw).min(sh / mh);
+    let rx = (vx - mw * 0.5) * scale + sw * 0.5;
+    let ry = (vy - mh * 0.5) * scale + sh * 0.5;
+    (rx / sw, ry / sh)
 }
 
-fn place_rect(bounds: CGRect, f: CGRect) -> CGRect {
-    CGRect::new(
-        CGPoint::new(
-            bounds.size.width * f.origin.x,
-            bounds.size.height * (1.0 - f.origin.y - f.size.height),
-        ),
-        CGSize::new(
-            bounds.size.width * f.size.width,
-            bounds.size.height * f.size.height,
-        ),
-    )
+fn compute_content_size_for_resolution(
+    gw: u32,
+    gh: u32,
+    size_env: Option<(u32, u32)>,
+    max_content: CGSize,
+    backing_scale: f64,
+) -> CGSize {
+    if gw == 0 || gh == 0 {
+        return CGSize::new(64.0, 64.0);
+    }
+    let aspect = f64::from(gw) / f64::from(gh);
+    let (want_w, want_h) = if let Some((_ew, eh)) = size_env {
+        let h = f64::from(eh);
+        (h * aspect, h)
+    } else {
+        let scale = if backing_scale > 0.0 {
+            backing_scale
+        } else {
+            1.0
+        };
+        (f64::from(gw) / scale, f64::from(gh) / scale)
+    };
+    let max_w = max_content.width.max(64.0);
+    let max_h = max_content.height.max(64.0);
+    if want_w <= max_w && want_h <= max_h {
+        CGSize::new(want_w.round().max(1.0), want_h.round().max(1.0))
+    } else if max_w / want_w <= max_h / want_h {
+        let w = max_w.floor().max(1.0);
+        let h = (w / aspect).round().clamp(1.0, max_h.floor().max(1.0));
+        CGSize::new(w, h)
+    } else {
+        let h = max_h.floor().max(1.0);
+        let w = (h * aspect).round().clamp(1.0, max_w.floor().max(1.0));
+        CGSize::new(w, h)
+    }
 }
 
-fn put(a: &MNWindowArea, f: CGRect) {
-    // SAFETY: `superview` is called on the main thread on a valid `MNWindowArea`.
-    let Some(superview) = (unsafe { a.superview() }) else {
+fn apply_resolution_to_window(
+    win: &NSWindow,
+    gw: u32,
+    gh: u32,
+    center_on_screen: bool,
+    mtm: MainThreadMarker,
+) {
+    if gw < 64 || gh < 64 {
+        return;
+    }
+    let screen = win.screen().or_else(|| NSScreen::mainScreen(mtm));
+    let backing_scale = screen.as_ref().map_or(1.0, |s| s.backingScaleFactor());
+    let visible = screen.as_ref().map_or(
+        CGRect::new(CGPoint::ZERO, CGSize::new(1920.0, 1080.0)),
+        |s| s.visibleFrame(),
+    );
+    let max_content = win.contentRectForFrameRect(visible).size;
+    let size_env = std::env::var("MN_VM_WINDOW")
+        .ok()
+        .and_then(|s| parse_wxh(&s));
+    let content_size =
+        compute_content_size_for_resolution(gw, gh, size_env, max_content, backing_scale);
+    win.setContentAspectRatio(CGSize::new(f64::from(gw), f64::from(gh)));
+    let new_frame_size = win
+        .frameRectForContentRect(CGRect::new(CGPoint::ZERO, content_size))
+        .size;
+    if center_on_screen {
+        win.setContentSize(content_size);
+        win.center();
+    } else {
+        let cur = win.frame();
+        let cx = cur.origin.x + cur.size.width * 0.5;
+        let cy = cur.origin.y + cur.size.height * 0.5;
+        let max_x = (visible.origin.x + visible.size.width - new_frame_size.width)
+            .max(visible.origin.x);
+        let max_y = (visible.origin.y + visible.size.height - new_frame_size.height)
+            .max(visible.origin.y);
+        let x = (cx - new_frame_size.width * 0.5)
+            .round()
+            .clamp(visible.origin.x, max_x);
+        let y = (cy - new_frame_size.height * 0.5)
+            .round()
+            .clamp(visible.origin.y, max_y);
+        win.setFrame_display(CGRect::new(CGPoint::new(x, y), new_frame_size), true);
+    }
+    if let Some(cv) = win.contentView() {
+        let bounds = cv.bounds();
+        AREAS.with(|areas| {
+            for area in areas.borrow().values() {
+                area.setFrame(bounds);
+            }
+        });
+    }
+}
+
+fn sync_window_to_active(mtm: MainThreadMarker) {
+    let win = WINDOW.with(|w| w.borrow().clone());
+    let Some(win) = win else {
         return;
     };
-    a.setFrame(place_rect(superview.bounds(), f));
+    let Some(p) = active_placement() else {
+        return;
+    };
+    if p.width >= 64 && p.height >= 64 && APPLIED_RES.get() != Some((p.width, p.height)) {
+        APPLIED_RES.set(Some((p.width, p.height)));
+        apply_resolution_to_window(&win, p.width, p.height, false, mtm);
+    }
 }
 
 fn area_of(hwnd: u64, mtm: MainThreadMarker) -> Retained<MNWindowArea> {
@@ -901,21 +1060,18 @@ fn area_of(hwnd: u64, mtm: MainThreadMarker) -> Retained<MNWindowArea> {
     };
     let a = MNWindowArea::new(content.bounds(), mtm);
     a.setAutoresizingMask(
-        NSAutoresizingMaskOptions::ViewWidthSizable
-            | NSAutoresizingMaskOptions::ViewHeightSizable
-            | NSAutoresizingMaskOptions::ViewMinXMargin
-            | NSAutoresizingMaskOptions::ViewMaxXMargin
-            | NSAutoresizingMaskOptions::ViewMinYMargin
-            | NSAutoresizingMaskOptions::ViewMaxYMargin,
+        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
     );
     AREAS.with(|areas| {
         areas.borrow_mut().insert(hwnd, a.clone());
     });
+    AREA_ORDER.with(|order| {
+        let mut o = order.borrow_mut();
+        if !o.contains(&hwnd) {
+            o.push(hwnd);
+        }
+    });
     content.addSubview(&a);
-    let place = PLACES.with(|places| places.borrow().get(&hwnd).copied());
-    if let Some(f) = place {
-        put(&a, f);
-    }
     a
 }
 
@@ -929,16 +1085,16 @@ pub extern "C" fn mn_window_place(
     monitor_width: u32,
     monitor_height: u32,
 ) {
-    let Some(f) = fraction_rect(x, y, width, height, monitor_width, monitor_height) else {
+    let Some(p) = GuestPlacement::new(x, y, width, height, monitor_width, monitor_height) else {
         return;
     };
     DispatchQueue::main().exec_async(move || {
         PLACES.with(|places| {
-            places.borrow_mut().insert(hwnd, f);
+            places.borrow_mut().insert(hwnd, p);
         });
-        let area = AREAS.with(|areas| areas.borrow().get(&hwnd).cloned());
-        if let Some(a) = area {
-            put(&a, f);
+        LAST_PLACED.set(Some(hwnd));
+        if let Some(mtm) = MainThreadMarker::new() {
+            sync_window_to_active(mtm);
         }
     });
 }
@@ -1050,6 +1206,13 @@ fn the_window(mtm: MainThreadMarker) -> Retained<NSWindow> {
         *slot.borrow_mut() = Some(win.clone());
     });
 
+    if let Some(p) = active_placement() {
+        if p.width >= 64 && p.height >= 64 {
+            APPLIED_RES.set(Some((p.width, p.height)));
+            apply_resolution_to_window(&win, p.width, p.height, true, mtm);
+        }
+    }
+
     win.makeKeyAndOrderFront(None);
     app.activate();
 
@@ -1158,6 +1321,10 @@ unsafe extern "C" fn create_metal_view(v: *mut c_void, device: *mut c_void) -> *
         let area = unsafe { &*(area_addr as *const NSView) };
         // SAFETY: `dev_addr` is a valid Objective-C `MTLDevice` object.
         let dev = unsafe { &*(dev_addr as *const AnyObject) };
+        // SAFETY: Main-thread AppKit view hierarchy query.
+        if let Some(superview) = unsafe { area.superview() } {
+            area.setFrame(superview.bounds());
+        }
         let view = MNMetalView::new(area.bounds(), dev, mtm);
         let above: NSInteger = 1; // NSWindowAbove
                                   // SAFETY: Main-thread AppKit view hierarchy insertion above siblings.
@@ -1167,6 +1334,24 @@ unsafe extern "C" fn create_metal_view(v: *mut c_void, device: *mut c_void) -> *
                 let _: () = msg_send![&*superview, addSubview: area, positioned: above, relativeTo: ptr::null::<NSView>()];
             }
         }
+        let hwnd = AREAS.with(|areas| {
+            areas
+                .borrow()
+                .iter()
+                .find(|(_, a)| Retained::as_ptr(a) as usize == area_addr)
+                .map(|(&k, _)| k)
+        });
+        if let Some(hwnd) = hwnd {
+            AREA_ORDER.with(|order| {
+                let mut o = order.borrow_mut();
+                if let Some(pos) = o.iter().position(|&k| k == hwnd) {
+                    o.remove(pos);
+                }
+                o.push(hwnd);
+            });
+        }
+        sync_window_to_active(mtm);
+        view.setFrame(area.bounds());
         // Return +1 retained pointer owned by `release_metal_view`.
         Retained::into_raw(view) as usize
     });
@@ -1203,6 +1388,9 @@ unsafe extern "C" fn release_metal_view(v: *mut c_void) {
         let view = unsafe { Retained::from_raw(ptr) };
         if let Some(view) = view {
             view.removeFromSuperview();
+        }
+        if let Some(mtm) = MainThreadMarker::new() {
+            sync_window_to_active(mtm);
         }
     });
 }
@@ -1333,29 +1521,76 @@ mod tests {
     }
 
     #[test]
-    fn fractional_placement_calculation() {
-        // Invalid dimensions return None.
-        assert!(fraction_rect(0, 0, 0, 100, 1920, 1080).is_none());
-        assert!(fraction_rect(0, 0, 100, 0, 1920, 1080).is_none());
-        assert!(fraction_rect(0, 0, 100, 100, 0, 1080).is_none());
-        assert!(fraction_rect(0, 0, 100, 100, 1920, 0).is_none());
+    fn guest_placement_validation() {
+        assert!(GuestPlacement::new(0, 0, 0, 100, 1920, 1080).is_none());
+        assert!(GuestPlacement::new(0, 0, 100, 0, 1920, 1080).is_none());
+        assert!(GuestPlacement::new(0, 0, 100, 100, 0, 1080).is_none());
+        assert!(GuestPlacement::new(0, 0, 100, 100, 1920, 0).is_none());
+        assert!(GuestPlacement::new(-100, 20, 1280, 720, 2560, 1440).is_some());
+    }
 
-        // window-test.m's place() case: (640, 360, 1280, 720) on (2560, 1440)
-        // in a 1280x720 window -> (320, 180, 640, 360) in Cocoa bottom-left coords.
-        let frac = fraction_rect(640, 360, 1280, 720, 2560, 1440).unwrap();
-        let bounds = CGRect::new(CGPoint::ZERO, CGSize::new(1280.0, 720.0));
-        let placed = place_rect(bounds, frac);
-        assert!((placed.origin.x - 320.0).abs() < 1e-9);
-        assert!((placed.origin.y - 180.0).abs() < 1e-9);
-        assert!((placed.size.width - 640.0).abs() < 1e-9);
-        assert!((placed.size.height - 360.0).abs() < 1e-9);
+    #[test]
+    fn content_size_for_resolution_cases() {
+        let s1 = compute_content_size_for_resolution(
+            2560,
+            1440,
+            None,
+            CGSize::new(5120.0, 1387.0),
+            1.0,
+        );
+        assert_eq!((s1.width, s1.height), (2466.0, 1387.0));
 
-        // Top-left quadrant in Win32 (y = 0, height = 360 of 1440) flips to top of Cocoa bounds.
-        let top_frac = fraction_rect(0, 0, 1280, 360, 2560, 1440).unwrap();
-        let top_placed = place_rect(bounds, top_frac);
-        assert!((top_placed.origin.x - 0.0).abs() < 1e-9);
-        assert!((top_placed.origin.y - 540.0).abs() < 1e-9);
-        assert!((top_placed.size.width - 640.0).abs() < 1e-9);
-        assert!((top_placed.size.height - 180.0).abs() < 1e-9);
+        let s2 = compute_content_size_for_resolution(
+            1920,
+            1080,
+            None,
+            CGSize::new(5120.0, 1387.0),
+            1.0,
+        );
+        assert_eq!((s2.width, s2.height), (1920.0, 1080.0));
+
+        let s3 = compute_content_size_for_resolution(
+            2560,
+            1440,
+            None,
+            CGSize::new(1728.0, 1050.0),
+            2.0,
+        );
+        assert_eq!((s3.width, s3.height), (1280.0, 720.0));
+
+        let s4 = compute_content_size_for_resolution(
+            1024,
+            768,
+            Some((1280, 720)),
+            CGSize::new(1728.0, 1050.0),
+            2.0,
+        );
+        assert_eq!((s4.width, s4.height), (960.0, 720.0));
+    }
+
+    #[test]
+    fn map_guest_abs_cases() {
+        let p1 = GuestPlacement::new(1280, 0, 2560, 1440, 5120, 1440);
+        let a0 = map_guest_abs(0.0, 0.5, p1, Some((5120, 1440)));
+        let am = map_guest_abs(0.5, 0.5, p1, Some((5120, 1440)));
+        let a1 = map_guest_abs(1.0, 0.5, p1, Some((5120, 1440)));
+        assert!((a0.0 - 0.25).abs() < 1e-9 && (a0.1 - 0.5).abs() < 1e-9);
+        assert!((am.0 - 0.5).abs() < 1e-9 && (am.1 - 0.5).abs() < 1e-9);
+        assert!((a1.0 - 0.75).abs() < 1e-9 && (a1.1 - 0.5).abs() < 1e-9);
+
+        let p2 = GuestPlacement::new(400, 195, 1920, 1080, 5120, 1440);
+        let b0 = map_guest_abs(0.0, 0.0, p2, Some((5120, 1440)));
+        let b1 = map_guest_abs(1.0, 1.0, p2, Some((5120, 1440)));
+        assert!((b0.0 - 400.0 / 5120.0).abs() < 1e-9 && (b0.1 - 195.0 / 1440.0).abs() < 1e-9);
+        assert!((b1.0 - 2320.0 / 5120.0).abs() < 1e-9 && (b1.1 - 1275.0 / 1440.0).abs() < 1e-9);
+
+        let p3 = GuestPlacement::new(0, 0, 1920, 1080, 1920, 1080);
+        let c0 = map_guest_abs(0.0, 0.0, p3, Some((5120, 1440)));
+        let c1 = map_guest_abs(1.0, 1.0, p3, Some((5120, 1440)));
+        assert!((c0.0 - 0.25).abs() < 1e-9 && (c0.1 - 0.0).abs() < 1e-9);
+        assert!((c1.0 - 0.75).abs() < 1e-9 && (c1.1 - 1.0).abs() < 1e-9);
+
+        let f = map_guest_abs(0.3, 0.7, None, Some((5120, 1440)));
+        assert!((f.0 - 0.3).abs() < 1e-9 && (f.1 - 0.7).abs() < 1e-9);
     }
 }

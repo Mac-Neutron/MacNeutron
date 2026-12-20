@@ -6,8 +6,8 @@
  *              drawable (slots 70, 67, 66) cleared to (0, 0.3, 0), blitted into a Shared buffer and presented (47)
  *              reads (0, 77, 0)
  *   two-views  a second HWND's view goes on top; slot 73 on it leaves the first on top, its layer intact
- *   place      a guest window's view sits where mn_window_place puts its client area on its monitor, and keeps that
- *              place, as fractions of the window, when the window resizes
+ *   place      mn_window_place resizes the window to match the active guest window's resolution and aspect ratio,
+ *              the view fills the window across resizes, and un-captured EV_ABS maps to the guest's virtual monitor
  *   release    slot 73 on the last view leaves no metal view in the window
  *   capture    Control+Option captures the mouse: a move with deltas reaches the input sink as EV_REL; without the
  *              chord, a move is EV_ABS; the chord again lets it go
@@ -210,27 +210,78 @@ static void capture(void) {
     set_sink(NULL);
 }
 
-/* A guest window's view sits where its client area is on its monitor (mn_window_place, the forwarder's window state):
- * 640,360 of a 1280x720 area on 2560x1440 is the window's middle, at half its size, followed when the window shrinks. */
+/* mn_window_place sizes the window to the active guest window's resolution/aspect ratio, the metal view fills
+ * 100% of content bounds across resizes, and un-captured EV_ABS maps through the virtual monitor placement. */
 static void place(void) {
-    void (*place)(uint64_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t, uint32_t) =
+    void (*place_fn)(uint64_t, int32_t, int32_t, uint32_t, uint32_t, uint32_t, uint32_t) =
         dlsym(RTLD_DEFAULT, "mn_window_place");
-    CHECK(place && view1 && content);
-    if (!place || !view1 || !content) return;
-    place(0x1234, 640, 360, 1280, 720, 2560, 1440);
-    __block NSRect got = NSZeroRect, want = NSZeroRect, resized = NSZeroRect;
+    void (*set_sink)(void (*)(uint16_t, uint16_t, int32_t)) = dlsym(RTLD_DEFAULT, "mn_window_set_input_sink");
+    CHECK(place_fn && set_sink && view1 && content);
+    if (!place_fn || !set_sink || !view1 || !content) return;
+    place_fn(0x1234, 640, 360, 1280, 720, 2560, 1440);
+    set_sink(sink);
+    __block NSSize b = NSZeroSize, b2 = NSZeroSize, aspect = NSZeroSize;
+    __block NSRect got = NSZeroRect, resized = NSZeroRect;
+    __block int32_t cx = -1, cy = -1, bl_x = -1, bl_y = -1;
     on_main(^{ /* after the place, which the main queue runs first */
-        NSSize b = content.bounds.size;
-        got = [((NSView *)view1) convertRect:((NSView *)view1).bounds toView:content];
-        want = NSMakeRect(b.width / 4, b.height / 4, b.width / 2, b.height / 2);
         NSWindow *w = content.window;
+        b = content.bounds.size;
+        aspect = w.contentAspectRatio;
+        got = [((NSView *)view1) convertRect:((NSView *)view1).bounds toView:content];
         [w setContentSize:NSMakeSize(b.width / 2, b.height / 2)]; /* never past the screen */
+        b2 = content.bounds.size;
         resized = [((NSView *)view1) convertRect:((NSView *)view1).bounds toView:content];
         [w setContentSize:b];
+
+        NSEvent *(^move_at)(NSPoint) = ^(NSPoint pt) {
+            return [NSEvent mouseEventWithType:NSEventTypeMouseMoved
+                                      location:[content convertPoint:pt toView:nil]
+                                 modifierFlags:0
+                                     timestamp:0
+                                  windowNumber:w.windowNumber
+                                       context:nil
+                                   eventNumber:0
+                                    clickCount:0
+                                      pressure:0];
+        };
+        nev = 0;
+        [content mouseMoved:move_at(NSMakePoint(b.width / 2.0, b.height / 2.0))];
+        for (int i = 0; i < nev; i++) {
+            if (ev_type[i] == 3 && ev_code[i] == 0) cx = ev_value[i];
+            if (ev_type[i] == 3 && ev_code[i] == 1) cy = ev_value[i];
+        }
+        nev = 0;
+        [content mouseMoved:move_at(NSMakePoint(0.0, 0.0))];
+        for (int i = 0; i < nev; i++) {
+            if (ev_type[i] == 3 && ev_code[i] == 0) bl_x = ev_value[i];
+            if (ev_type[i] == 3 && ev_code[i] == 1) bl_y = ev_value[i];
+        }
     });
-    CHECK(fabs(got.origin.x - want.origin.x) < 1 && fabs(got.origin.y - want.origin.y) < 1);
-    CHECK(fabs(got.size.width - want.size.width) < 1 && fabs(got.size.height - want.size.height) < 1);
-    CHECK(fabs(resized.size.width - want.size.width / 2) < 1 && fabs(resized.origin.x - want.origin.x / 2) < 1);
+    set_sink(NULL);
+    CHECK(aspect.width * 720 == aspect.height * 1280 && aspect.width > 0);
+    CHECK(b.width > 0 && b.height > 0 && fabs(b.width / b.height - 1280.0 / 720.0) < 0.01);
+    CHECK(fabs(got.origin.x) < 1 && fabs(got.origin.y) < 1);
+    CHECK(fabs(got.size.width - b.width) < 1 && fabs(got.size.height - b.height) < 1);
+    CHECK(fabs(resized.origin.x) < 1 && fabs(resized.origin.y) < 1);
+    CHECK(fabs(resized.size.width - b2.width) < 1 && fabs(resized.size.height - b2.height) < 1);
+
+    unsigned sw = 2560, sh = 1440;
+    const char *screen = getenv("MN_SCREEN");
+    unsigned env_w = 0, env_h = 0;
+    if (screen && sscanf(screen, "%ux%u", &env_w, &env_h) == 2 && env_w && env_h) {
+        sw = env_w;
+        sh = env_h;
+    }
+    double mw = 2560.0, mh = 1440.0;
+    double scale = fmin((double)sw / mw, (double)sh / mh);
+    double want_cx = ((1280.0 - mw * 0.5) * scale + sw * 0.5) / sw;
+    double want_cy = ((720.0 - mh * 0.5) * scale + sh * 0.5) / sh;
+    double want_bl_x = ((640.0 - mw * 0.5) * scale + sw * 0.5) / sw;
+    double want_bl_y = ((1080.0 - mh * 0.5) * scale + sh * 0.5) / sh;
+    CHECK(abs(cx - (int)llround(want_cx * 32767.0)) <= 2);
+    CHECK(abs(cy - (int)llround(want_cy * 32767.0)) <= 2);
+    CHECK(abs(bl_x - (int)llround(want_bl_x * 32767.0)) <= 2);
+    CHECK(abs(bl_y - (int)llround(want_bl_y * 32767.0)) <= 2);
 }
 
 static void no_quit(void) {
