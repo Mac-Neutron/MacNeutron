@@ -7,8 +7,8 @@ use std::collections::BTreeSet;
 use macneutron_core::eac::EAC_DEPOT_COMMAND;
 use macneutron_core::game_settings::UPSCALE_PRESETS;
 use macneutron_core::{
-    EacRuntimeStatus, GameSettings, GraphicsBackend, LaunchOptions, OrphanPrefix, RunAs,
-    SteamPlayStatus,
+    EacRuntimeStatus, EacVmPlatformStatus, GameSettings, GraphicsBackend, LaunchOptions,
+    OrphanPrefix, RunAs, SteamPlayStatus,
 };
 use objc2_foundation::{NSByteCountFormatter, NSByteCountFormatterCountStyle, NSString};
 
@@ -30,6 +30,7 @@ pub struct Inputs {
     pub vm_ready: bool,
     pub vm_rebuild_off: bool,
     pub vm_folder_missing: Option<String>,
+    pub eac_vm_platform: EacVmPlatformStatus,
 }
 
 impl Inputs {
@@ -47,6 +48,7 @@ impl Inputs {
             vm_ready: model.vm_ready(),
             vm_rebuild_off: model.vm_rebuild_off(),
             vm_folder_missing: model.vm_folder_missing(),
+            eac_vm_platform: model.eac_vm_platform(),
         }
     }
 
@@ -407,11 +409,47 @@ pub fn settings(inputs: &Inputs) -> Vec<Row> {
             });
             rows.push(Row::Note(
                 format!(
-                    "Needed for Easy Anti-Cheat games (Linux v1 / EOS). If Mac Steam refuses Install in Steam, click Console and paste: {EAC_DEPOT_COMMAND}"
+                    "Needed for Easy Anti-Cheat games (Linux v1 & v2). If Mac Steam refuses Install in Steam, click Console and paste: {EAC_DEPOT_COMMAND}"
                 ),
                 Tone::Secondary,
             ));
         }
+    }
+    if inputs.eac_vm_platform.is_ready() {
+        rows.push(Row::Labeled {
+            label: "EAC Platform (v1 & v2)".into(),
+            tone: None,
+            controls: vec![Control::Text(
+                "UEFI Secure Boot + TPM2".into(),
+                Tone::Secondary,
+            )],
+        });
+        rows.push(Row::Note(
+            "VM firmware, signed shim/GRUB, TPM 2.0, IOMMU, and D-Bus ready for Easy Anti-Cheat (Linux v1 & v2).".into(),
+            Tone::Secondary,
+        ));
+    } else {
+        let tone = has_eac_games.then_some(Tone::Orange);
+        let status_label = if inputs.eac_vm_platform.any_present() {
+            "Incomplete"
+        } else {
+            "Direct kernel fallback"
+        };
+        rows.push(Row::Labeled {
+            label: "EAC Platform (v1 & v2)".into(),
+            tone,
+            controls: vec![Control::Text(
+                status_label.into(),
+                tone.unwrap_or(Tone::Secondary),
+            )],
+        });
+        rows.push(Row::Note(
+            format!(
+                "Missing {}. Rebuild the Game VM in Settings to enable UEFI Secure Boot + TPM 2.0 measured boot for EAC Linux v1 & v2.",
+                inputs.eac_vm_platform.missing_components().join(", ")
+            ),
+            Tone::Secondary,
+        ));
     }
     rows.push(labeled(
         "Setup",
@@ -808,7 +846,7 @@ impl GameToggle {
             GameToggle::Log | GameToggle::Msync => return None,
             GameToggle::MetalHUD => "Apple's Metal performance HUD over the game (FPS, frame times), with DXMT's own pass, queue and MetalFX lines on it: the same as MTL_HUD_ENABLED=1",
             GameToggle::MetalFX => "Upscales with Apple's MetalFX when the game renders below its window or the display's pixel density.",
-            GameToggle::DLSS => "Experimental: the game sees an NVIDIA GPU, and its DLSS option upscales with MetalFX's temporal upscaler (MACNEUTRON_DLSS=1). Direct3D 12 games on DXMT.",
+            GameToggle::DLSS => "Experimental: the game sees an NVIDIA GPU, and its DLSS option upscales with NeutronTAA (MACNEUTRON_DLSS=1). Direct3D 12 games on DXMT.",
             GameToggle::FrameGen => "Experimental: MetalFX interpolates a frame between each two the game renders, while the game runs DLSS and is slow enough for it to help (MACNEUTRON_FRAMEGEN=1; it turns itself off when it would hold the game back). More frames shown, a little more latency; the HUD may wobble in motion.",
             GameToggle::Native16Bit => "Experimental: enables Direct3D 12 native 16-bit shader ops (FP16/Int16) on Apple Silicon GPUs (M1–M5) for up to 2x shader ALU throughput and half the register footprint (DXMT_D3D12_NATIVE_16BIT=1). Direct3D 12 games on DXMT.",
             GameToggle::Retina => "Render at the display's full Retina resolution instead of point-scaled resolution (MACNEUTRON_RETINA=1). Sharper on high-DPI displays; disable if the UI is tiny or performance drops.",

@@ -7,7 +7,7 @@
 mod ffi;
 
 use ffi::*;
-use macneutron_vm::{appkit, audio, gamepad, input, metal_cache, tpm};
+use macneutron_vm::{appkit, audio, esp, gamepad, input, metal_cache, tpm};
 use mn_d3d_host::dispatch::{
     mn_d3d_set_dir, mn_d3d_set_trace, mn_vm_dispatch, mn_vm_dispatch_test, mn_vm_hooks,
 };
@@ -23,6 +23,20 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 const MN_AUDIO_PORT: u32 = 5102;
 const STEAM_VSOCK_PORT: u32 = 5101;
+
+unsafe extern "C" fn input_event_rx_from_fd(
+    fd: c_int,
+    read_size: usize,
+    flags: u64,
+) -> *mut c_void {
+    // SAFETY: thin wrapper over the libkrun declaration.
+    unsafe { krun_event_rx_from_fd(fd, read_size, flags).cast() }
+}
+
+static INPUT_HOST_FNS: input::KrunInputHostFns = input::KrunInputHostFns {
+    vtable_handle_new: krun_vtable_handle_new,
+    event_rx_from_fd: input_event_rx_from_fd,
+};
 
 /// The console-copy thread and the Steam child both need a plain C string for the life of the process; leaking a
 /// handful of strings mirrors the Swift host's `strdup`-and-never-free kstr().
@@ -47,7 +61,18 @@ fn cstring(s: &str) -> CString {
     CString::new(s).unwrap_or_else(|_| CString::new("").unwrap())
 }
 
+static ESP_UNLINK_PATH: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn unlink_esp_if_present() {
+    if let Ok(mut guard) = ESP_UNLINK_PATH.lock() {
+        if let Some(p) = guard.take() {
+            let _ = std::fs::remove_file(&p);
+        }
+    }
+}
+
 fn fail(code: i32, s: &str) -> ! {
+    unlink_esp_if_present();
     eprintln!("{}", s);
     unsafe { _exit(code) }
 }
@@ -702,13 +727,24 @@ fn main() {
             _ => String::new(),
         }
     };
-    let cmdline = format!(
+    let iommu_enabled = std::env::var("MN_VM_IOMMU").as_deref() != Ok("0");
+    let mut cmdline = format!(
         "{}{}",
         std::fs::read_to_string(path("cmdline.txt"))
             .map(|s| s.trim().to_string())
             .unwrap_or_default(),
         cmdline_extra
     );
+    if iommu_enabled
+        && !cmdline
+            .split_whitespace()
+            .any(|w| w.starts_with("iommu.passthrough="))
+    {
+        if !cmdline.is_empty() {
+            cmdline.push(' ');
+        }
+        cmdline.push_str("iommu.passthrough=0");
+    }
     if print_cmdline {
         println!("{}", cmdline);
         unsafe { _exit(0) }
@@ -983,6 +1019,38 @@ fn main() {
     );
     unsafe { krun_mmio_device_manager_add(devices, console_dev as *mut KrunAttachDevice) };
 
+    let efi_fw_path = path("krun-efi.fd");
+    let efi_shim_path = path("shimaa64.efi");
+    let efi_grub_path = path("grubaa64.efi");
+    let use_efi = std::env::var("MN_DIRECT_KERNEL").as_deref() != Ok("1")
+        && [
+            efi_fw_path.as_str(),
+            efi_shim_path.as_str(),
+            efi_grub_path.as_str(),
+        ]
+        .iter()
+        .all(|p| unsafe { access(cstring(p).as_ptr(), R_OK) } == 0);
+    if use_efi {
+        let esp_path = format!("{}mn-esp-{}.img", temp_dir(), unsafe { getpid() });
+        if let Err(e) = esp::build_esp_image(
+            Path::new(&esp_path),
+            &esp::EspInputs {
+                shimaa64_path: Path::new(&efi_shim_path),
+                grubaa64_path: Path::new(&efi_grub_path),
+                vmlinuz_path: Path::new(&path("vmlinuz")),
+                initramfs_path: Path::new(&path("initramfs.img")),
+                cmdline: &cmdline,
+            },
+        ) {
+            let _ = std::fs::remove_file(&esp_path);
+            fail(1, &format!("macneutron-vm: esp image: {e}"));
+        }
+        if let Ok(mut guard) = ESP_UNLINK_PATH.lock() {
+            *guard = Some(esp_path.clone());
+        }
+        disk("esp", &esp_path, true);
+    }
+
     disk("base", "base.erofs", true);
     disk("x86-64", "x86-64-rootfs.erofs", true);
     disk("wine", "wine.erofs", true);
@@ -1146,6 +1214,7 @@ fn main() {
             ptr::null_mut(),
         )
     };
+    unsafe { krun_set_iommu_enabled(iommu_enabled) };
 
     let mut e: *mut KrunError = ptr::null_mut();
     let gpu = made(
@@ -1156,20 +1225,12 @@ fn main() {
     unsafe { krun_mmio_device_manager_add(devices, gpu as *mut KrunAttachDevice) };
 
     // The keyboard and mouse: virtio-input, fed by the game window, replayed by the guest's agent.
-    let Some((cfg, ev)) = input::init_backend(&cstring(&share)) else {
+    let Some(backend) = input::init_backend(&cstring(&share), &INPUT_HOST_FNS) else {
         fail(1, "macneutron-vm: input backend failed");
     };
     let mut e: *mut KrunError = ptr::null_mut();
     let input_dev = made(
-        unsafe {
-            krun_input_device_new(
-                (&cfg as *const input::KrunInputConfig).cast(),
-                std::mem::size_of::<input::KrunInputConfig>(),
-                (&ev as *const input::KrunInputEventProvider).cast(),
-                std::mem::size_of::<input::KrunInputEventProvider>(),
-                &mut e,
-            )
-        },
+        unsafe { krun_input_device_new(backend.cast()) },
         &mut e,
         "input",
     );
@@ -1315,21 +1376,29 @@ fn main() {
         unsafe { krun_mmio_device_manager_add(devices, net as *mut KrunAttachDevice) };
     }
 
-    // Fedora's vmlinuz is an EFI zboot image; our libkrun's PE loader reads its header.
     let mut e: *mut KrunError = ptr::null_mut();
-    let payload = made(
-        unsafe {
-            krun_payload_load_external(
-                kpath(&path("vmlinuz")),
-                KRUN_KERNEL_FORMAT_PE_GZ,
-                kpath(&path("initramfs.img")),
-                kstr(&cmdline),
-                &mut e,
-            )
-        },
-        &mut e,
-        "kernel",
-    );
+    let payload = if use_efi {
+        made(
+            unsafe { krun_payload_load_firmware(kpath(&efi_fw_path), kstr(&cmdline), &mut e) },
+            &mut e,
+            "firmware",
+        )
+    } else {
+        // Fedora's vmlinuz is an EFI zboot image; our libkrun's PE loader reads its header.
+        made(
+            unsafe {
+                krun_payload_load_external(
+                    kpath(&path("vmlinuz")),
+                    KRUN_KERNEL_FORMAT_PE_GZ,
+                    kpath(&path("initramfs.img")),
+                    kstr(&cmdline),
+                    &mut e,
+                )
+            },
+            &mut e,
+            "kernel",
+        )
+    };
     let builder = unsafe { krun_vmm_builder_new() };
     let mut e: *mut KrunError = ptr::null_mut();
     check(
@@ -1343,6 +1412,13 @@ fn main() {
     );
     unsafe { krun_vmm_builder_payload(builder, payload) };
     unsafe { krun_vmm_builder_devices(builder, devices as *mut KrunDeviceManager) };
+    if use_efi && std::env::var("MN_EFI_SERIAL").as_deref() == Ok("1") {
+        let mut e: *mut KrunError = ptr::null_mut();
+        check(
+            unsafe { krun_vmm_builder_add_serial_console(builder, -1, 2, &mut e) },
+            "serial console",
+        );
+    }
     eprintln!("macneutron-vm: {} vCPUs, {} MiB", cpus, ram_mib);
     let mut e: *mut KrunError = ptr::null_mut();
     let vmm = made(
@@ -1350,6 +1426,8 @@ fn main() {
         &mut e,
         "build the VM",
     );
+    // libkrun's Block::new has already opened the ESP image fd; unlink the temp file now.
+    unlink_esp_if_present();
 
     start_memory_diagnostics();
 

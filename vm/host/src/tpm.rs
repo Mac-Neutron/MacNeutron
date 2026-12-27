@@ -33,10 +33,11 @@ pub struct KrunTpmBackend {
 #[cfg(has_libtpms)]
 mod imp {
     use super::KrunTpmBackend;
-    use core::ffi::{c_char, c_int, c_void};
+    use core::ffi::{c_char, c_int, c_long, c_uint, c_void};
     use std::ffi::{CStr, CString};
     use std::fs::{self, DirBuilder};
     use std::io::{ErrorKind, Read};
+    use std::mem::MaybeUninit;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::DirBuilderExt;
     use std::path::Path;
@@ -117,7 +118,7 @@ mod imp {
         fn TPMLIB_GetState(st: c_int, buffer: *mut *mut u8, buflen: *mut u32) -> TpmResult;
     }
 
-    // ---- OpenSSL libcrypto FFI (openssl/evp.h) ----
+    // ---- OpenSSL libcrypto FFI (evp.h, x509.h, x509v3.h, param_build.h, bn.h, asn1.h) ----
 
     #[repr(C)]
     struct EvpCipherCtx {
@@ -129,8 +130,88 @@ mod imp {
         _private: [u8; 0],
     }
 
+    #[repr(C)]
+    struct EvpPkey {
+        _private: [u8; 0],
+    }
+
+    #[repr(C)]
+    struct EvpPkeyCtx {
+        _private: [u8; 0],
+    }
+
+    #[repr(C)]
+    struct EvpMd {
+        _private: [u8; 0],
+    }
+
+    #[repr(C)]
+    struct OsslParamBld {
+        _private: [u8; 0],
+    }
+
+    #[repr(C)]
+    struct OsslParam {
+        _private: [u8; 0],
+    }
+
+    #[repr(C)]
+    struct Bignum {
+        _private: [u8; 0],
+    }
+
+    #[repr(C)]
+    struct Asn1Integer {
+        _private: [u8; 0],
+    }
+
+    #[repr(C)]
+    struct Asn1Time {
+        _private: [u8; 0],
+    }
+
+    #[repr(C)]
+    struct X509 {
+        _private: [u8; 0],
+    }
+
+    #[repr(C)]
+    struct X509Name {
+        _private: [u8; 0],
+    }
+
+    #[repr(C)]
+    struct X509Extension {
+        _private: [u8; 0],
+    }
+
+    #[repr(C)]
+    struct Pkcs8PrivKeyInfo {
+        _private: [u8; 0],
+    }
+
+    #[repr(C)]
+    struct X509V3Ctx {
+        flags: c_int,
+        issuer_cert: *mut X509,
+        subject_cert: *mut X509,
+        subject_req: *mut c_void,
+        crl: *mut c_void,
+        db_meth: *mut c_void,
+        db: *mut c_void,
+        issuer_pkey: *mut EvpPkey,
+    }
+
     const EVP_CTRL_GCM_GET_TAG: c_int = 0x10;
     const EVP_CTRL_GCM_SET_TAG: c_int = 0x11;
+    const EVP_PKEY_PUBLIC_KEY: c_int = 0x86;
+    const X509_VERSION_3: c_long = 2;
+    const MBSTRING_UTF8: c_int = 0x1000;
+    const NID_SUBJECT_KEY_IDENTIFIER: c_int = 82;
+    const NID_KEY_USAGE: c_int = 83;
+    const NID_BASIC_CONSTRAINTS: c_int = 87;
+    const NID_AUTHORITY_KEY_IDENTIFIER: c_int = 90;
+    const NID_EXT_KEY_USAGE: c_int = 126;
 
     extern "C" {
         fn EVP_CIPHER_CTX_new() -> *mut EvpCipherCtx;
@@ -158,6 +239,113 @@ mod imp {
             arg: c_int,
             ptr: *mut c_void,
         ) -> c_int;
+
+        fn OPENSSL_cleanse(ptr: *mut c_void, len: usize);
+
+        fn EVP_sha256() -> *const EvpMd;
+        fn EVP_PKEY_Q_keygen(
+            libctx: *mut c_void,
+            propq: *const c_char,
+            type_: *const c_char,
+            ...
+        ) -> *mut EvpPkey;
+        fn EVP_PKEY_CTX_new_from_name(
+            libctx: *mut c_void,
+            name: *const c_char,
+            propquery: *const c_char,
+        ) -> *mut EvpPkeyCtx;
+        fn EVP_PKEY_CTX_free(ctx: *mut EvpPkeyCtx);
+        fn EVP_PKEY_fromdata_init(ctx: *mut EvpPkeyCtx) -> c_int;
+        fn EVP_PKEY_fromdata(
+            ctx: *mut EvpPkeyCtx,
+            ppkey: *mut *mut EvpPkey,
+            selection: c_int,
+            params: *mut OsslParam,
+        ) -> c_int;
+        fn EVP_PKEY_free(pkey: *mut EvpPkey);
+
+        fn OSSL_PARAM_BLD_new() -> *mut OsslParamBld;
+        fn OSSL_PARAM_BLD_free(bld: *mut OsslParamBld);
+        fn OSSL_PARAM_BLD_to_param(bld: *mut OsslParamBld) -> *mut OsslParam;
+        fn OSSL_PARAM_BLD_push_uint(
+            bld: *mut OsslParamBld,
+            key: *const c_char,
+            val: c_uint,
+        ) -> c_int;
+        fn OSSL_PARAM_BLD_push_BN(
+            bld: *mut OsslParamBld,
+            key: *const c_char,
+            bn: *const Bignum,
+        ) -> c_int;
+        fn OSSL_PARAM_BLD_push_utf8_string(
+            bld: *mut OsslParamBld,
+            key: *const c_char,
+            buf: *const c_char,
+            bsize: usize,
+        ) -> c_int;
+        fn OSSL_PARAM_BLD_push_octet_string(
+            bld: *mut OsslParamBld,
+            key: *const c_char,
+            buf: *const c_void,
+            bsize: usize,
+        ) -> c_int;
+        fn OSSL_PARAM_free(params: *mut OsslParam);
+
+        fn BN_bin2bn(s: *const u8, len: c_int, ret: *mut Bignum) -> *mut Bignum;
+        fn BN_free(a: *mut Bignum);
+        fn BN_to_ASN1_INTEGER(bn: *const Bignum, ai: *mut Asn1Integer) -> *mut Asn1Integer;
+        fn ASN1_INTEGER_free(a: *mut Asn1Integer);
+
+        fn X509_new() -> *mut X509;
+        fn X509_free(a: *mut X509);
+        fn X509_set_version(x: *mut X509, version: c_long) -> c_int;
+        fn X509_set_serialNumber(x: *mut X509, serial: *mut Asn1Integer) -> c_int;
+        fn X509_get_subject_name(a: *const X509) -> *mut X509Name;
+        fn X509_set_issuer_name(x: *mut X509, name: *const X509Name) -> c_int;
+        fn X509_NAME_add_entry_by_txt(
+            name: *mut X509Name,
+            field: *const c_char,
+            type_: c_int,
+            bytes: *const u8,
+            len: c_int,
+            loc: c_int,
+            set: c_int,
+        ) -> c_int;
+        fn X509_getm_notBefore(x: *const X509) -> *mut Asn1Time;
+        fn X509_getm_notAfter(x: *const X509) -> *mut Asn1Time;
+        fn X509_gmtime_adj(s: *mut Asn1Time, adj: c_long) -> *mut Asn1Time;
+        fn X509_set_pubkey(x: *mut X509, pkey: *mut EvpPkey) -> c_int;
+        fn X509_add_ext(x: *mut X509, ex: *mut X509Extension, loc: c_int) -> c_int;
+        fn X509_EXTENSION_free(a: *mut X509Extension);
+        fn X509_sign(x: *mut X509, pkey: *mut EvpPkey, md: *const EvpMd) -> c_int;
+        fn X509_verify(a: *mut X509, r: *mut EvpPkey) -> c_int;
+        fn i2d_X509(a: *const X509, out: *mut *mut u8) -> c_int;
+        fn d2i_X509(a: *mut *mut X509, in_: *mut *const u8, len: c_long) -> *mut X509;
+
+        fn X509V3_set_ctx(
+            ctx: *mut X509V3Ctx,
+            issuer: *mut X509,
+            subject: *mut X509,
+            req: *mut c_void,
+            crl: *mut c_void,
+            flags: c_int,
+        );
+        fn X509V3_EXT_conf_nid(
+            conf: *mut c_void,
+            ctx: *mut X509V3Ctx,
+            ext_nid: c_int,
+            value: *const c_char,
+        ) -> *mut X509Extension;
+
+        fn EVP_PKEY2PKCS8(pkey: *const EvpPkey) -> *mut Pkcs8PrivKeyInfo;
+        fn EVP_PKCS82PKEY(p8: *const Pkcs8PrivKeyInfo) -> *mut EvpPkey;
+        fn i2d_PKCS8_PRIV_KEY_INFO(a: *const Pkcs8PrivKeyInfo, out: *mut *mut u8) -> c_int;
+        fn d2i_PKCS8_PRIV_KEY_INFO(
+            a: *mut *mut Pkcs8PrivKeyInfo,
+            in_: *mut *const u8,
+            len: c_long,
+        ) -> *mut Pkcs8PrivKeyInfo;
+        fn PKCS8_PRIV_KEY_INFO_free(a: *mut Pkcs8PrivKeyInfo);
     }
 
     // ---- Apple Security / CoreFoundation FFI ----
@@ -179,6 +367,8 @@ mod imp {
     }
 
     const ERR_SEC_SUCCESS: OSStatus = 0;
+    #[cfg(test)]
+    const ERR_SEC_DUPLICATE_ITEM: OSStatus = -25299;
     const ERR_SEC_ITEM_NOT_FOUND: OSStatus = -25300;
     const K_CF_STRING_ENCODING_UTF8: CFStringEncoding = 0x0800_0100;
 
@@ -1152,27 +1342,949 @@ mod imp {
 
     static PROFILE: &CStr = c"{\"Name\":\"default-v1\"}";
 
+    // ---- OpenSSL X.509 & Root CA helpers ----
+
+    struct OsslOwned<T>(*mut T, unsafe extern "C" fn(*mut T));
+
+    impl<T> OsslOwned<T> {
+        fn new(ptr: *mut T, free: unsafe extern "C" fn(*mut T)) -> Option<Self> {
+            if ptr.is_null() {
+                None
+            } else {
+                Some(Self(ptr, free))
+            }
+        }
+    }
+
+    impl<T> Drop for OsslOwned<T> {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: `self.0` was checked non-null and is freed with its matching OpenSSL free fn.
+                unsafe { (self.1)(self.0) };
+            }
+        }
+    }
+
+    struct SecretBuf(Vec<u8>);
+
+    impl Drop for SecretBuf {
+        fn drop(&mut self) {
+            if !self.0.is_empty() {
+                // SAFETY: `self.0` owns `self.0.len()` writable bytes.
+                unsafe { OPENSSL_cleanse(self.0.as_mut_ptr().cast(), self.0.len()) };
+            }
+        }
+    }
+
+    fn build_rsa_pubkey(modulus: &[u8], exponent: u32) -> Option<OsslOwned<EvpPkey>> {
+        let len = c_int::try_from(modulus.len()).ok()?;
+        let e = if exponent == 0 { 65537 } else { exponent };
+        // SAFETY: `modulus` is valid for `len` bytes.
+        let bn = OsslOwned::new(
+            unsafe { BN_bin2bn(modulus.as_ptr(), len, ptr::null_mut()) },
+            BN_free,
+        )?;
+        // SAFETY: OpenSSL parameter builder lifecycle; pointers checked non-null.
+        let bld = OsslOwned::new(unsafe { OSSL_PARAM_BLD_new() }, OSSL_PARAM_BLD_free)?;
+        // SAFETY: `bld.0` and `bn.0` are valid OpenSSL objects; key names are NUL-terminated.
+        let pushed = unsafe {
+            OSSL_PARAM_BLD_push_BN(bld.0, c"n".as_ptr(), bn.0) == 1
+                && OSSL_PARAM_BLD_push_uint(bld.0, c"e".as_ptr(), e) == 1
+        };
+        if !pushed {
+            return None;
+        }
+        // SAFETY: `bld.0` is valid.
+        let params = OsslOwned::new(unsafe { OSSL_PARAM_BLD_to_param(bld.0) }, OSSL_PARAM_free)?;
+        // SAFETY: Creating RSA key context from name.
+        let ctx = OsslOwned::new(
+            unsafe { EVP_PKEY_CTX_new_from_name(ptr::null_mut(), c"RSA".as_ptr(), ptr::null()) },
+            EVP_PKEY_CTX_free,
+        )?;
+        let mut pkey: *mut EvpPkey = ptr::null_mut();
+        // SAFETY: `ctx.0` and `params.0` are valid; `pkey` receives the created key.
+        let ok = unsafe {
+            EVP_PKEY_fromdata_init(ctx.0) == 1
+                && EVP_PKEY_fromdata(ctx.0, &mut pkey, EVP_PKEY_PUBLIC_KEY, params.0) == 1
+        };
+        if !ok {
+            return None;
+        }
+        OsslOwned::new(pkey, EVP_PKEY_free)
+    }
+
+    fn build_ec_p256_pubkey(x: &[u8; 32], y: &[u8; 32]) -> Option<OsslOwned<EvpPkey>> {
+        let mut point = [0u8; 65];
+        point[0] = 0x04;
+        point[1..33].copy_from_slice(x);
+        point[33..65].copy_from_slice(y);
+
+        // SAFETY: OpenSSL parameter builder lifecycle; pointers checked non-null.
+        let bld = OsslOwned::new(unsafe { OSSL_PARAM_BLD_new() }, OSSL_PARAM_BLD_free)?;
+        // SAFETY: `bld.0` is valid; string/octet buffers remain valid through `OSSL_PARAM_BLD_to_param`.
+        let pushed = unsafe {
+            OSSL_PARAM_BLD_push_utf8_string(bld.0, c"group".as_ptr(), c"P-256".as_ptr(), 0) == 1
+                && OSSL_PARAM_BLD_push_octet_string(
+                    bld.0,
+                    c"pub".as_ptr(),
+                    point.as_ptr().cast(),
+                    point.len(),
+                ) == 1
+        };
+        if !pushed {
+            return None;
+        }
+        // SAFETY: `bld.0` is valid.
+        let params = OsslOwned::new(unsafe { OSSL_PARAM_BLD_to_param(bld.0) }, OSSL_PARAM_free)?;
+        // SAFETY: Creating EC key context from name.
+        let ctx = OsslOwned::new(
+            unsafe { EVP_PKEY_CTX_new_from_name(ptr::null_mut(), c"EC".as_ptr(), ptr::null()) },
+            EVP_PKEY_CTX_free,
+        )?;
+        let mut pkey: *mut EvpPkey = ptr::null_mut();
+        // SAFETY: `ctx.0` and `params.0` are valid; `pkey` receives the created key.
+        let ok = unsafe {
+            EVP_PKEY_fromdata_init(ctx.0) == 1
+                && EVP_PKEY_fromdata(ctx.0, &mut pkey, EVP_PKEY_PUBLIC_KEY, params.0) == 1
+        };
+        if !ok {
+            return None;
+        }
+        OsslOwned::new(pkey, EVP_PKEY_free)
+    }
+
+    fn add_dn_entry(name: *mut X509Name, field: &CStr, val: &str) -> bool {
+        let Ok(len) = c_int::try_from(val.len()) else {
+            return false;
+        };
+        // SAFETY: `name` is a valid `X509_NAME*`, `field` is NUL-terminated, `val` is valid for `len` bytes.
+        unsafe {
+            X509_NAME_add_entry_by_txt(
+                name,
+                field.as_ptr(),
+                MBSTRING_UTF8,
+                val.as_ptr(),
+                len,
+                -1,
+                0,
+            ) == 1
+        }
+    }
+
+    fn set_random_serial(cert: *mut X509) -> bool {
+        let mut serial = [0u8; 16];
+        fill_random(&mut serial);
+        serial[0] &= 0x7F;
+        if serial.iter().all(|&b| b == 0) {
+            serial[15] = 1;
+        }
+        // SAFETY: `serial` is 16 bytes; `bn` and `ai` are checked non-null and freed via `OsslOwned`.
+        let Some(bn) = OsslOwned::new(
+            unsafe { BN_bin2bn(serial.as_ptr(), serial.len() as c_int, ptr::null_mut()) },
+            BN_free,
+        ) else {
+            return false;
+        };
+        let Some(ai) = OsslOwned::new(
+            unsafe { BN_to_ASN1_INTEGER(bn.0, ptr::null_mut()) },
+            ASN1_INTEGER_free,
+        ) else {
+            return false;
+        };
+        // SAFETY: `cert` and `ai.0` are valid OpenSSL objects.
+        unsafe { X509_set_serialNumber(cert, ai.0) == 1 }
+    }
+
+    fn set_validity(cert: *mut X509, years: c_long) -> bool {
+        let Some(after_secs) = years.checked_mul(365 * 86400) else {
+            return false;
+        };
+        // SAFETY: `X509_getm_notBefore` / `X509_getm_notAfter` return borrowed pointers inside `cert`.
+        unsafe {
+            let nb = X509_getm_notBefore(cert);
+            let na = X509_getm_notAfter(cert);
+            !nb.is_null()
+                && !na.is_null()
+                && !X509_gmtime_adj(nb, -3600).is_null()
+                && !X509_gmtime_adj(na, after_secs).is_null()
+        }
+    }
+
+    fn add_ext(cert: *mut X509, issuer: *mut X509, nid: c_int, val: &CStr) -> bool {
+        let mut ctx = MaybeUninit::<X509V3Ctx>::zeroed();
+        // SAFETY: `ctx` is initialized by `X509V3_set_ctx`; `db` remains null (nodb).
+        unsafe {
+            X509V3_set_ctx(
+                ctx.as_mut_ptr(),
+                issuer,
+                cert,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                0,
+            );
+            let Some(ext) = OsslOwned::new(
+                X509V3_EXT_conf_nid(ptr::null_mut(), ctx.as_mut_ptr(), nid, val.as_ptr()),
+                X509_EXTENSION_free,
+            ) else {
+                return false;
+            };
+            X509_add_ext(cert, ext.0, -1) == 1
+        }
+    }
+
+    fn encode_x509_der(cert: *const X509) -> Option<Vec<u8>> {
+        // SAFETY: `cert` is a valid `X509*`; passing null `out` returns required DER length.
+        let len = unsafe { i2d_X509(cert, ptr::null_mut()) };
+        if len <= 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; len as usize];
+        let mut p = buf.as_mut_ptr();
+        // SAFETY: `buf` has `len` writable bytes; `i2d_X509` writes DER and advances `p`.
+        let written = unsafe { i2d_X509(cert, &mut p) };
+        if written != len {
+            return None;
+        }
+        Some(buf)
+    }
+
+    fn decode_x509_der(der: &[u8]) -> Option<OsslOwned<X509>> {
+        let len = c_long::try_from(der.len()).ok()?;
+        let mut p = der.as_ptr();
+        // SAFETY: `der` is valid for `len` bytes.
+        let cert = OsslOwned::new(
+            unsafe { d2i_X509(ptr::null_mut(), &mut p, len) },
+            X509_free,
+        )?;
+        // SAFETY: Check exact consumption of the DER slice.
+        if p != unsafe { der.as_ptr().add(der.len()) } {
+            return None;
+        }
+        Some(cert)
+    }
+
+    fn encode_pkcs8_der(pkey: *const EvpPkey) -> Option<SecretBuf> {
+        // SAFETY: `pkey` is a valid `EVP_PKEY*`.
+        let p8 = OsslOwned::new(unsafe { EVP_PKEY2PKCS8(pkey) }, PKCS8_PRIV_KEY_INFO_free)?;
+        // SAFETY: `p8.0` is valid; null `out` queries DER length.
+        let len = unsafe { i2d_PKCS8_PRIV_KEY_INFO(p8.0, ptr::null_mut()) };
+        if len <= 0 {
+            return None;
+        }
+        let mut buf = SecretBuf(vec![0u8; len as usize]);
+        let mut p = buf.0.as_mut_ptr();
+        // SAFETY: `buf.0` has `len` writable bytes.
+        let written = unsafe { i2d_PKCS8_PRIV_KEY_INFO(p8.0, &mut p) };
+        if written != len {
+            return None;
+        }
+        Some(buf)
+    }
+
+    fn decode_pkcs8_der(der: &[u8]) -> Option<OsslOwned<EvpPkey>> {
+        let len = c_long::try_from(der.len()).ok()?;
+        let mut p = der.as_ptr();
+        // SAFETY: `der` is valid for `len` bytes.
+        let p8 = OsslOwned::new(
+            unsafe { d2i_PKCS8_PRIV_KEY_INFO(ptr::null_mut(), &mut p, len) },
+            PKCS8_PRIV_KEY_INFO_free,
+        )?;
+        // SAFETY: Check exact consumption of the DER slice.
+        if p != unsafe { der.as_ptr().add(der.len()) } {
+            return None;
+        }
+        // SAFETY: `p8.0` is valid.
+        OsslOwned::new(unsafe { EVP_PKCS82PKEY(p8.0) }, EVP_PKEY_free)
+    }
+
+    type CaPair = (OsslOwned<EvpPkey>, OsslOwned<X509>);
+
+    fn create_root_ca() -> Option<CaPair> {
+        // SAFETY: `EVP_PKEY_Q_keygen` generates an EC P-256 keypair.
+        let ca_key = OsslOwned::new(
+            unsafe { EVP_PKEY_Q_keygen(ptr::null_mut(), ptr::null(), c"EC".as_ptr(), c"P-256".as_ptr()) },
+            EVP_PKEY_free,
+        )?;
+        // SAFETY: `X509_new` allocates a new X509 object freed by `OsslOwned`.
+        let ca_cert = OsslOwned::new(unsafe { X509_new() }, X509_free)?;
+        // SAFETY: `ca_cert.0` is non-null.
+        let subj = unsafe { X509_get_subject_name(ca_cert.0) };
+        if subj.is_null() {
+            return None;
+        }
+        // SAFETY: `ca_cert.0` and `ca_key.0` are valid OpenSSL objects.
+        let ok = unsafe { X509_set_version(ca_cert.0, X509_VERSION_3) == 1 }
+            && set_random_serial(ca_cert.0)
+            && set_validity(ca_cert.0, 20)
+            && add_dn_entry(subj, c"O", "MacNeutron Virtual Platform")
+            && add_dn_entry(subj, c"CN", "MacNeutron Virtual TPM Root CA")
+            && unsafe { X509_set_issuer_name(ca_cert.0, subj) == 1 }
+            && unsafe { X509_set_pubkey(ca_cert.0, ca_key.0) == 1 }
+            && add_ext(
+                ca_cert.0,
+                ca_cert.0,
+                NID_BASIC_CONSTRAINTS,
+                c"critical,CA:TRUE,pathlen:0",
+            )
+            && add_ext(
+                ca_cert.0,
+                ca_cert.0,
+                NID_KEY_USAGE,
+                c"critical,keyCertSign,cRLSign",
+            )
+            && add_ext(ca_cert.0, ca_cert.0, NID_SUBJECT_KEY_IDENTIFIER, c"hash")
+            && unsafe { X509_sign(ca_cert.0, ca_key.0, EVP_sha256()) > 0 };
+        if !ok {
+            return None;
+        }
+        Some((ca_key, ca_cert))
+    }
+
+    fn create_ek_cert(
+        ca_key: *mut EvpPkey,
+        ca_cert: *mut X509,
+        ek_pubkey: *mut EvpPkey,
+        key_usage: &CStr,
+    ) -> Option<Vec<u8>> {
+        // SAFETY: `X509_new` allocates a new X509 object freed by `OsslOwned`.
+        let cert = OsslOwned::new(unsafe { X509_new() }, X509_free)?;
+        // SAFETY: `cert.0` and `ca_cert` are valid `X509*`.
+        let subj = unsafe { X509_get_subject_name(cert.0) };
+        let issuer = unsafe { X509_get_subject_name(ca_cert) };
+        if subj.is_null() || issuer.is_null() {
+            return None;
+        }
+        // SAFETY: `cert.0`, `ca_cert`, `ca_key`, and `ek_pubkey` are valid OpenSSL objects.
+        let ok = unsafe { X509_set_version(cert.0, X509_VERSION_3) == 1 }
+            && set_random_serial(cert.0)
+            && set_validity(cert.0, 10)
+            && add_dn_entry(subj, c"O", "MacNeutron Virtual Platform")
+            && add_dn_entry(subj, c"CN", "MacNeutron Virtual TPM EK")
+            && unsafe { X509_set_issuer_name(cert.0, issuer) == 1 }
+            && unsafe { X509_set_pubkey(cert.0, ek_pubkey) == 1 }
+            && add_ext(cert.0, ca_cert, NID_BASIC_CONSTRAINTS, c"critical,CA:FALSE")
+            && add_ext(cert.0, ca_cert, NID_KEY_USAGE, key_usage)
+            && add_ext(cert.0, ca_cert, NID_EXT_KEY_USAGE, c"2.23.133.8.1")
+            && add_ext(cert.0, ca_cert, NID_SUBJECT_KEY_IDENTIFIER, c"hash")
+            && add_ext(cert.0, ca_cert, NID_AUTHORITY_KEY_IDENTIFIER, c"keyid")
+            && unsafe { X509_sign(cert.0, ca_key, EVP_sha256()) > 0 };
+        if !ok {
+            return None;
+        }
+        encode_x509_der(cert.0)
+    }
+
+    // ---- Virtual TPM Root CA sealed persistence ----
+
+    fn load_ca(dir: &str, key: &[u8; 32]) -> Result<Option<CaPair>, ()> {
+        let bytes = match unseal(dir, key, "ca") {
+            Ok(bytes) => bytes,
+            Err(UnsealError::Missing) => return Ok(None),
+            Err(UnsealError::DecryptOrFormat | UnsealError::Io) => {
+                eprintln!("mn-tpm: couldn't read vTPM Root CA");
+                return Err(());
+            }
+        };
+        let blob = SecretBuf(bytes);
+        if blob.0.len() < 4 {
+            eprintln!("mn-tpm: malformed vTPM Root CA");
+            return Err(());
+        }
+        let key_len = u32::from_be_bytes([blob.0[0], blob.0[1], blob.0[2], blob.0[3]]) as usize;
+        if key_len == 0 || 4usize.checked_add(key_len).is_none_or(|end| end >= blob.0.len()) {
+            eprintln!("mn-tpm: malformed vTPM Root CA length");
+            return Err(());
+        }
+        let pkcs8_der = &blob.0[4..4 + key_len];
+        let cert_der = &blob.0[4 + key_len..];
+        let Some(pkey) = decode_pkcs8_der(pkcs8_der) else {
+            eprintln!("mn-tpm: couldn't decode vTPM Root CA key");
+            return Err(());
+        };
+        let Some(cert) = decode_x509_der(cert_der) else {
+            eprintln!("mn-tpm: couldn't decode vTPM Root CA cert");
+            return Err(());
+        };
+        // SAFETY: `cert.0` and `pkey.0` are valid OpenSSL objects.
+        if unsafe { X509_verify(cert.0, pkey.0) } != 1 {
+            eprintln!("mn-tpm: vTPM Root CA key/cert mismatch");
+            return Err(());
+        }
+        Ok(Some((pkey, cert)))
+    }
+
+    fn store_ca(
+        dir: &str,
+        key: &[u8; 32],
+        pkey: *const EvpPkey,
+        cert: *const X509,
+    ) -> Result<(), ()> {
+        let Some(pkcs8_der) = encode_pkcs8_der(pkey) else {
+            return Err(());
+        };
+        let Some(cert_der) = encode_x509_der(cert) else {
+            return Err(());
+        };
+        let Ok(key_len) = u32::try_from(pkcs8_der.0.len()) else {
+            return Err(());
+        };
+        let mut plain = SecretBuf(Vec::with_capacity(4 + pkcs8_der.0.len() + cert_der.len()));
+        plain.0.extend_from_slice(&key_len.to_be_bytes());
+        plain.0.extend_from_slice(&pkcs8_der.0);
+        plain.0.extend_from_slice(&cert_der);
+
+        let plain_len = plain.0.len();
+        let mut iv = [0u8; GCM_IV_LEN];
+        fill_random(&mut iv);
+        let mut tag = [0u8; GCM_TAG_LEN];
+        let mut sealed = vec![0u8; plain_len + SEAL_OVERHEAD];
+        sealed[..GCM_IV_LEN].copy_from_slice(&iv);
+        let ok = gcm(
+            true,
+            key,
+            "ca",
+            &plain.0,
+            &mut sealed[GCM_IV_LEN..GCM_IV_LEN + plain_len],
+            &iv,
+            &mut tag,
+        ) && {
+            sealed[GCM_IV_LEN + plain_len..].copy_from_slice(&tag);
+            write_file(dir, "ca", &sealed)
+        };
+        if !ok {
+            eprintln!("mn-tpm: couldn't save vTPM Root CA");
+            return Err(());
+        }
+        Ok(())
+    }
+
+    fn load_or_create_ca(dir: &str, key: &[u8; 32]) -> Result<CaPair, ()> {
+        if let Some(ca) = load_ca(dir, key)? {
+            return Ok(ca);
+        }
+        let Some((pkey, cert)) = create_root_ca() else {
+            eprintln!("mn-tpm: couldn't generate vTPM Root CA");
+            return Err(());
+        };
+        store_ca(dir, key, pkey.0, cert.0)?;
+        Ok((pkey, cert))
+    }
+
+    // ---- In-process TCG EK certificate provisioning ----
+
+    const TPM_ST_NO_SESSIONS: u16 = 0x8001;
+    const TPM_ST_SESSIONS: u16 = 0x8002;
+    const TPM_CC_NV_UNDEFINE_SPACE: u32 = 0x0000_0122;
+    const TPM_CC_NV_DEFINE_SPACE: u32 = 0x0000_012A;
+    const TPM_CC_CREATE_PRIMARY: u32 = 0x0000_0131;
+    const TPM_CC_NV_WRITE: u32 = 0x0000_0137;
+    const TPM_CC_STARTUP: u32 = 0x0000_0144;
+    const TPM_CC_SHUTDOWN: u32 = 0x0000_0145;
+    const TPM_CC_FLUSH_CONTEXT: u32 = 0x0000_0165;
+    const TPM_CC_NV_READ_PUBLIC: u32 = 0x0000_0169;
+    const TPM_RC_INITIALIZE: u32 = 0x0000_0100;
+    const TPM_RS_PW: u32 = 0x4000_0009;
+    const TPM_RH_ENDORSEMENT: u32 = 0x4000_000B;
+    const TPM_RH_PLATFORM: u32 = 0x4000_000C;
+    const TPM_ALG_RSA: u16 = 0x0001;
+    const TPM_ALG_SHA256: u16 = 0x000B;
+    const TPM_ALG_AES: u16 = 0x0006;
+    const TPM_ALG_NULL: u16 = 0x0010;
+    const TPM_ALG_ECC: u16 = 0x0023;
+    const TPM_ALG_CFB: u16 = 0x0043;
+    const TPM_ECC_NIST_P256: u16 = 0x0003;
+
+    const NV_INDEX_EK_CERT_RSA: u32 = 0x01c0_0002;
+    const NV_INDEX_EK_CERT_ECC: u32 = 0x01c0_000a;
+    // TCG TPM 2.0 Part 2 Table 204 (TPMA_NV), verified against libtpms TpmTypes.h:
+    // PPWRITE (1<<0) | PPREAD (1<<16) | OWNERREAD (1<<17) | AUTHREAD (1<<18) | NO_DA (1<<25) | PLATFORMCREATE (1<<30)
+    const TPMA_NV_PPWRITE: u32 = 1 << 0;
+    const TPMA_NV_PPREAD: u32 = 1 << 16;
+    const TPMA_NV_OWNERREAD: u32 = 1 << 17;
+    const TPMA_NV_AUTHREAD: u32 = 1 << 18;
+    const TPMA_NV_NO_DA: u32 = 1 << 25;
+    const TPMA_NV_WRITTEN: u32 = 1 << 29;
+    const TPMA_NV_PLATFORMCREATE: u32 = 1 << 30;
+    const EK_CERT_NV_ATTRS: u32 = TPMA_NV_PLATFORMCREATE
+        | TPMA_NV_PPWRITE
+        | TPMA_NV_PPREAD
+        | TPMA_NV_OWNERREAD
+        | TPMA_NV_AUTHREAD
+        | TPMA_NV_NO_DA;
+
+    const EK_OBJECT_ATTRIBUTES: u32 = 0x0003_0072;
+    const EK_AUTH_POLICY: [u8; 32] = [
+        0x83, 0x71, 0x97, 0x67, 0x44, 0x84, 0xB3, 0xF8, 0x1A, 0x90, 0xCC, 0x8D, 0x46, 0xA5, 0xD7,
+        0x24, 0xFD, 0x52, 0xD7, 0x6E, 0x06, 0x52, 0x0B, 0x64, 0xF2, 0xA1, 0xDA, 0x1B, 0x33, 0x14,
+        0x69, 0xAA,
+    ];
+
+    struct TpmCursor<'a>(&'a [u8]);
+
+    impl<'a> TpmCursor<'a> {
+        fn read_bytes(&mut self, n: usize) -> Result<&'a [u8], ()> {
+            if self.0.len() < n {
+                return Err(());
+            }
+            let (head, tail) = self.0.split_at(n);
+            self.0 = tail;
+            Ok(head)
+        }
+
+        fn read_u16(&mut self) -> Result<u16, ()> {
+            let b = self.read_bytes(2)?;
+            Ok(u16::from_be_bytes([b[0], b[1]]))
+        }
+
+        fn read_u32(&mut self) -> Result<u32, ()> {
+            let b = self.read_bytes(4)?;
+            Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+        }
+
+        fn read_tpm2b(&mut self) -> Result<&'a [u8], ()> {
+            let len = self.read_u16()? as usize;
+            self.read_bytes(len)
+        }
+    }
+
+    fn push_pw_session(buf: &mut Vec<u8>) {
+        buf.extend_from_slice(&9u32.to_be_bytes()); // authorizationSize
+        buf.extend_from_slice(&TPM_RS_PW.to_be_bytes());
+        buf.extend_from_slice(&0u16.to_be_bytes()); // nonce
+        buf.push(0); // sessionAttributes
+        buf.extend_from_slice(&0u16.to_be_bytes()); // hmac
+    }
+
+    fn finish_tpm_cmd(buf: &mut [u8]) {
+        let len = buf.len() as u32;
+        buf[2..6].copy_from_slice(&len.to_be_bytes());
+    }
+
+    fn process_tpm(op: &mut ExecBuf, cmd: &[u8]) -> Result<(u32, Vec<u8>), ()> {
+        if cmd.len() > TPM_COMMAND_MAX {
+            return Err(());
+        }
+        let mut command = [0u8; TPM_COMMAND_MAX];
+        command[..cmd.len()].copy_from_slice(cmd);
+        lock_state().locality = 0;
+
+        let mut n: u32 = 0;
+        let mut buf = op.resp_buf;
+        let mut size = op.resp_cap;
+        // SAFETY: Caller holds `TPM_OP`; `command` and output pointers are valid.
+        let rc = unsafe {
+            TPMLIB_Process(
+                &mut buf,
+                &mut n,
+                &mut size,
+                command.as_mut_ptr(),
+                cmd.len() as u32,
+            )
+        };
+        op.resp_buf = buf;
+        op.resp_cap = size;
+
+        let n_usize = n as usize;
+        if rc != TPM_SUCCESS || n_usize < 10 || buf.is_null() {
+            return Err(());
+        }
+        // SAFETY: `buf` is valid for `n_usize` bytes as returned by `TPMLIB_Process`.
+        let resp = unsafe { std::slice::from_raw_parts(buf, n_usize) }.to_vec();
+        let resp_rc = u32::from_be_bytes([resp[6], resp[7], resp[8], resp[9]]);
+        Ok((resp_rc, resp))
+    }
+
+    fn tpm_startup_clear(op: &mut ExecBuf) -> Result<(), ()> {
+        let mut cmd = Vec::with_capacity(12);
+        cmd.extend_from_slice(&TPM_ST_NO_SESSIONS.to_be_bytes());
+        cmd.extend_from_slice(&0u32.to_be_bytes());
+        cmd.extend_from_slice(&TPM_CC_STARTUP.to_be_bytes());
+        cmd.extend_from_slice(&0u16.to_be_bytes()); // TPM_SU_CLEAR
+        finish_tpm_cmd(&mut cmd);
+        let (rc, _) = process_tpm(op, &cmd)?;
+        if rc == TPM_SUCCESS || rc == TPM_RC_INITIALIZE {
+            Ok(())
+        } else {
+            Err(())
+        }
+    }
+
+    fn tpm_shutdown_clear(op: &mut ExecBuf) -> Result<(), ()> {
+        let mut cmd = Vec::with_capacity(12);
+        cmd.extend_from_slice(&TPM_ST_NO_SESSIONS.to_be_bytes());
+        cmd.extend_from_slice(&0u32.to_be_bytes());
+        cmd.extend_from_slice(&TPM_CC_SHUTDOWN.to_be_bytes());
+        cmd.extend_from_slice(&0u16.to_be_bytes()); // TPM_SU_CLEAR
+        finish_tpm_cmd(&mut cmd);
+        let (rc, _) = process_tpm(op, &cmd)?;
+        if rc == TPM_SUCCESS {
+            Ok(())
+        } else {
+            Err(())
+        }
+    }
+
+    fn nv_read_public(op: &mut ExecBuf, nv_index: u32) -> Result<Option<u32>, ()> {
+        let mut cmd = Vec::with_capacity(14);
+        cmd.extend_from_slice(&TPM_ST_NO_SESSIONS.to_be_bytes());
+        cmd.extend_from_slice(&0u32.to_be_bytes());
+        cmd.extend_from_slice(&TPM_CC_NV_READ_PUBLIC.to_be_bytes());
+        cmd.extend_from_slice(&nv_index.to_be_bytes());
+        finish_tpm_cmd(&mut cmd);
+        let (rc, resp) = process_tpm(op, &cmd)?;
+        if rc != TPM_SUCCESS {
+            return Ok(None);
+        }
+        let mut cur = TpmCursor(&resp[10..]);
+        let nv_pub = cur.read_tpm2b()?;
+        let mut pub_cur = TpmCursor(nv_pub);
+        let _idx = pub_cur.read_u32()?;
+        let _name_alg = pub_cur.read_u16()?;
+        let attrs = pub_cur.read_u32()?;
+        Ok(Some(attrs))
+    }
+
+    fn nv_undefine_space(op: &mut ExecBuf, nv_index: u32) -> Result<(), ()> {
+        let mut cmd = Vec::with_capacity(32);
+        cmd.extend_from_slice(&TPM_ST_SESSIONS.to_be_bytes());
+        cmd.extend_from_slice(&0u32.to_be_bytes());
+        cmd.extend_from_slice(&TPM_CC_NV_UNDEFINE_SPACE.to_be_bytes());
+        cmd.extend_from_slice(&TPM_RH_PLATFORM.to_be_bytes());
+        cmd.extend_from_slice(&nv_index.to_be_bytes());
+        push_pw_session(&mut cmd);
+        finish_tpm_cmd(&mut cmd);
+        let (rc, _) = process_tpm(op, &cmd)?;
+        if rc == TPM_SUCCESS {
+            Ok(())
+        } else {
+            Err(())
+        }
+    }
+
+    fn nv_define_space(op: &mut ExecBuf, nv_index: u32, data_size: u16) -> Result<(), ()> {
+        let mut pub_info = Vec::with_capacity(14);
+        pub_info.extend_from_slice(&nv_index.to_be_bytes());
+        pub_info.extend_from_slice(&TPM_ALG_SHA256.to_be_bytes());
+        pub_info.extend_from_slice(&EK_CERT_NV_ATTRS.to_be_bytes());
+        pub_info.extend_from_slice(&0u16.to_be_bytes()); // empty authPolicy
+        pub_info.extend_from_slice(&data_size.to_be_bytes());
+
+        let mut cmd = Vec::with_capacity(64);
+        cmd.extend_from_slice(&TPM_ST_SESSIONS.to_be_bytes());
+        cmd.extend_from_slice(&0u32.to_be_bytes());
+        cmd.extend_from_slice(&TPM_CC_NV_DEFINE_SPACE.to_be_bytes());
+        cmd.extend_from_slice(&TPM_RH_PLATFORM.to_be_bytes());
+        push_pw_session(&mut cmd);
+        cmd.extend_from_slice(&0u16.to_be_bytes()); // empty auth
+        cmd.extend_from_slice(&(pub_info.len() as u16).to_be_bytes());
+        cmd.extend_from_slice(&pub_info);
+        finish_tpm_cmd(&mut cmd);
+        let (rc, _) = process_tpm(op, &cmd)?;
+        if rc == TPM_SUCCESS {
+            Ok(())
+        } else {
+            Err(())
+        }
+    }
+
+    fn nv_write_all(op: &mut ExecBuf, nv_index: u32, data: &[u8]) -> Result<(), ()> {
+        let mut offset: usize = 0;
+        for chunk in data.chunks(512) {
+            let Ok(off_u16) = u16::try_from(offset) else {
+                return Err(());
+            };
+            let mut cmd = Vec::with_capacity(36 + chunk.len());
+            cmd.extend_from_slice(&TPM_ST_SESSIONS.to_be_bytes());
+            cmd.extend_from_slice(&0u32.to_be_bytes());
+            cmd.extend_from_slice(&TPM_CC_NV_WRITE.to_be_bytes());
+            cmd.extend_from_slice(&TPM_RH_PLATFORM.to_be_bytes());
+            cmd.extend_from_slice(&nv_index.to_be_bytes());
+            push_pw_session(&mut cmd);
+            cmd.extend_from_slice(&(chunk.len() as u16).to_be_bytes());
+            cmd.extend_from_slice(chunk);
+            cmd.extend_from_slice(&off_u16.to_be_bytes());
+            finish_tpm_cmd(&mut cmd);
+            let (rc, _) = process_tpm(op, &cmd)?;
+            if rc != TPM_SUCCESS {
+                return Err(());
+            }
+            offset += chunk.len();
+        }
+        Ok(())
+    }
+
+    fn flush_context(op: &mut ExecBuf, handle: u32) {
+        let mut cmd = Vec::with_capacity(14);
+        cmd.extend_from_slice(&TPM_ST_NO_SESSIONS.to_be_bytes());
+        cmd.extend_from_slice(&0u32.to_be_bytes());
+        cmd.extend_from_slice(&TPM_CC_FLUSH_CONTEXT.to_be_bytes());
+        cmd.extend_from_slice(&handle.to_be_bytes());
+        finish_tpm_cmd(&mut cmd);
+        let _ = process_tpm(op, &cmd);
+    }
+
+    #[derive(Clone, Copy)]
+    enum EkKind {
+        Rsa2048,
+        EccP256,
+    }
+
+    enum EkPublic {
+        Rsa { modulus: Vec<u8>, exponent: u32 },
+        Ecc { x: [u8; 32], y: [u8; 32] },
+    }
+
+    fn build_create_primary_ek(kind: EkKind) -> Vec<u8> {
+        let mut tpmt = Vec::with_capacity(320);
+        match kind {
+            EkKind::Rsa2048 => tpmt.extend_from_slice(&TPM_ALG_RSA.to_be_bytes()),
+            EkKind::EccP256 => tpmt.extend_from_slice(&TPM_ALG_ECC.to_be_bytes()),
+        }
+        tpmt.extend_from_slice(&TPM_ALG_SHA256.to_be_bytes());
+        tpmt.extend_from_slice(&EK_OBJECT_ATTRIBUTES.to_be_bytes());
+        tpmt.extend_from_slice(&(EK_AUTH_POLICY.len() as u16).to_be_bytes());
+        tpmt.extend_from_slice(&EK_AUTH_POLICY);
+        // symmetric: AES-128-CFB
+        tpmt.extend_from_slice(&TPM_ALG_AES.to_be_bytes());
+        tpmt.extend_from_slice(&128u16.to_be_bytes());
+        tpmt.extend_from_slice(&TPM_ALG_CFB.to_be_bytes());
+        // scheme: TPM_ALG_NULL
+        tpmt.extend_from_slice(&TPM_ALG_NULL.to_be_bytes());
+        match kind {
+            EkKind::Rsa2048 => {
+                tpmt.extend_from_slice(&2048u16.to_be_bytes());
+                tpmt.extend_from_slice(&0u32.to_be_bytes()); // exponent 0 => 65537
+                tpmt.extend_from_slice(&256u16.to_be_bytes());
+                tpmt.resize(tpmt.len() + 256, 0);
+            }
+            EkKind::EccP256 => {
+                tpmt.extend_from_slice(&TPM_ECC_NIST_P256.to_be_bytes());
+                tpmt.extend_from_slice(&TPM_ALG_NULL.to_be_bytes()); // kdf
+                tpmt.extend_from_slice(&32u16.to_be_bytes());
+                tpmt.resize(tpmt.len() + 32, 0);
+                tpmt.extend_from_slice(&32u16.to_be_bytes());
+                tpmt.resize(tpmt.len() + 32, 0);
+            }
+        }
+
+        let mut cmd = Vec::with_capacity(64 + tpmt.len());
+        cmd.extend_from_slice(&TPM_ST_SESSIONS.to_be_bytes());
+        cmd.extend_from_slice(&0u32.to_be_bytes());
+        cmd.extend_from_slice(&TPM_CC_CREATE_PRIMARY.to_be_bytes());
+        cmd.extend_from_slice(&TPM_RH_ENDORSEMENT.to_be_bytes());
+        push_pw_session(&mut cmd);
+        // inSensitive: empty userAuth + empty data
+        cmd.extend_from_slice(&4u16.to_be_bytes());
+        cmd.extend_from_slice(&0u16.to_be_bytes());
+        cmd.extend_from_slice(&0u16.to_be_bytes());
+        // inPublic
+        cmd.extend_from_slice(&(tpmt.len() as u16).to_be_bytes());
+        cmd.extend_from_slice(&tpmt);
+        // outsideInfo, creationPCR
+        cmd.extend_from_slice(&0u16.to_be_bytes());
+        cmd.extend_from_slice(&0u32.to_be_bytes());
+        finish_tpm_cmd(&mut cmd);
+        cmd
+    }
+
+    fn parse_ek_public_from_response(resp: &[u8], kind: EkKind) -> Result<(u32, EkPublic), ()> {
+        let mut cur = TpmCursor(resp);
+        let tag = cur.read_u16()?;
+        let _size = cur.read_u32()?;
+        let rc = cur.read_u32()?;
+        if tag != TPM_ST_SESSIONS || rc != TPM_SUCCESS {
+            return Err(());
+        }
+        let handle = cur.read_u32()?;
+        let res = (|| -> Result<EkPublic, ()> {
+            let _param_size = cur.read_u32()?;
+            let out_pub = cur.read_tpm2b()?;
+            let mut pub_cur = TpmCursor(out_pub);
+            let alg = pub_cur.read_u16()?;
+            let _name_alg = pub_cur.read_u16()?;
+            let _obj_attrs = pub_cur.read_u32()?;
+            let _auth_policy = pub_cur.read_tpm2b()?;
+            let sym_alg = pub_cur.read_u16()?;
+            if sym_alg != TPM_ALG_NULL {
+                let _key_bits = pub_cur.read_u16()?;
+                let _mode = pub_cur.read_u16()?;
+            }
+            let scheme = pub_cur.read_u16()?;
+            if scheme != TPM_ALG_NULL {
+                return Err(());
+            }
+            match (kind, alg) {
+                (EkKind::Rsa2048, TPM_ALG_RSA) => {
+                    let key_bits = pub_cur.read_u16()?;
+                    if key_bits != 2048 {
+                        return Err(());
+                    }
+                    let exponent = pub_cur.read_u32()?;
+                    let modulus = pub_cur.read_tpm2b()?;
+                    if modulus.len() != 256 {
+                        return Err(());
+                    }
+                    Ok(EkPublic::Rsa {
+                        modulus: modulus.to_vec(),
+                        exponent,
+                    })
+                }
+                (EkKind::EccP256, TPM_ALG_ECC) => {
+                    let curve = pub_cur.read_u16()?;
+                    let kdf = pub_cur.read_u16()?;
+                    if curve != TPM_ECC_NIST_P256 || kdf != TPM_ALG_NULL {
+                        return Err(());
+                    }
+                    let xb = pub_cur.read_tpm2b()?;
+                    let yb = pub_cur.read_tpm2b()?;
+                    if xb.len() > 32 || yb.len() > 32 {
+                        return Err(());
+                    }
+                    let mut x = [0u8; 32];
+                    let mut y = [0u8; 32];
+                    x[32 - xb.len()..].copy_from_slice(xb);
+                    y[32 - yb.len()..].copy_from_slice(yb);
+                    Ok(EkPublic::Ecc { x, y })
+                }
+                _ => Err(()),
+            }
+        })();
+        match res {
+            Ok(pk) => Ok((handle, pk)),
+            Err(()) => Err(()),
+        }
+    }
+
+    fn create_ek_public(op: &mut ExecBuf, kind: EkKind) -> Result<EkPublic, ()> {
+        let cmd = build_create_primary_ek(kind);
+        let (rc, resp) = process_tpm(op, &cmd)?;
+        if rc != TPM_SUCCESS {
+            return Err(());
+        }
+        let handle = if resp.len() >= 14 {
+            Some(u32::from_be_bytes([resp[10], resp[11], resp[12], resp[13]]))
+        } else {
+            None
+        };
+        let parsed = parse_ek_public_from_response(&resp, kind);
+        if let Some(h) = handle {
+            flush_context(op, h);
+        }
+        parsed.map(|(_, pk)| pk)
+    }
+
+    fn provision_ek_index(
+        op: &mut ExecBuf,
+        ca_key: *mut EvpPkey,
+        ca_cert: *mut X509,
+        nv_index: u32,
+        kind: EkKind,
+        existing_attrs: Option<u32>,
+    ) -> Result<(), ()> {
+        if let Some(attrs) = existing_attrs {
+            if (attrs & TPMA_NV_WRITTEN) != 0 {
+                return Ok(());
+            }
+            nv_undefine_space(op, nv_index)?;
+        }
+        let ek_pub = create_ek_public(op, kind)?;
+        let (pkey, usage): (OsslOwned<EvpPkey>, &CStr) = match &ek_pub {
+            EkPublic::Rsa { modulus, exponent } => (
+                build_rsa_pubkey(modulus, *exponent).ok_or(())?,
+                c"critical,keyEncipherment",
+            ),
+            EkPublic::Ecc { x, y } => (
+                build_ec_p256_pubkey(x, y).ok_or(())?,
+                c"critical,keyAgreement",
+            ),
+        };
+        let cert_der = create_ek_cert(ca_key, ca_cert, pkey.0, usage).ok_or(())?;
+        let data_size = u16::try_from(cert_der.len()).map_err(|_| ())?;
+        nv_define_space(op, nv_index, data_size)?;
+        nv_write_all(op, nv_index, &cert_der)
+    }
+
+    fn init_libtpms() -> bool {
+        // SAFETY: `CALLBACKS` and `PROFILE` are `'static`; caller holds `TPM_OP`.
+        unsafe {
+            TPMLIB_ChooseTPMVersion(TPMLIB_TPM_VERSION_2) == TPM_SUCCESS
+                && TPMLIB_RegisterCallbacks(&CALLBACKS) == TPM_SUCCESS
+                && TPMLIB_SetProfile(PROFILE.as_ptr()) == TPM_SUCCESS
+                && TPMLIB_MainInit() == TPM_SUCCESS
+        }
+    }
+
+    fn ensure_ek_certificates(op: &mut ExecBuf) -> bool {
+        if tpm_startup_clear(op).is_err() {
+            return false;
+        }
+        let Ok(rsa_attrs) = nv_read_public(op, NV_INDEX_EK_CERT_RSA) else {
+            return false;
+        };
+        let Ok(ecc_attrs) = nv_read_public(op, NV_INDEX_EK_CERT_ECC) else {
+            return false;
+        };
+        let rsa_written = rsa_attrs.is_some_and(|a| (a & TPMA_NV_WRITTEN) != 0);
+        let ecc_written = ecc_attrs.is_some_and(|a| (a & TPMA_NV_WRITTEN) != 0);
+
+        if !rsa_written || !ecc_written {
+            let (dir, key) = {
+                let st = lock_state();
+                (st.dir.clone(), st.key)
+            };
+            let Ok((ca_key, ca_cert)) = load_or_create_ca(&dir, &key) else {
+                return false;
+            };
+            if provision_ek_index(
+                op,
+                ca_key.0,
+                ca_cert.0,
+                NV_INDEX_EK_CERT_RSA,
+                EkKind::Rsa2048,
+                rsa_attrs,
+            )
+            .is_err()
+                || provision_ek_index(
+                    op,
+                    ca_key.0,
+                    ca_cert.0,
+                    NV_INDEX_EK_CERT_ECC,
+                    EkKind::EccP256,
+                    ecc_attrs,
+                )
+                .is_err()
+            {
+                return false;
+            }
+        }
+
+        if tpm_shutdown_clear(op).is_err() {
+            return false;
+        }
+        // Reset libtpms so `g_initialized` is FALSE for the guest's `TPM2_Startup(TPM_SU_CLEAR)`.
+        // SAFETY: Caller holds `TPM_OP`.
+        unsafe { TPMLIB_Terminate() };
+        init_libtpms()
+    }
+
     pub fn start(dir: &CStr) -> i32 {
         let Ok(dir_str) = dir.to_str() else {
             return -1;
         };
-        let _op = lock_op();
+        let mut op = lock_op();
         let open_rc = {
             let mut state = lock_state();
             open_state(&mut state, dir_str)
         };
         if open_rc == 0 {
-            // SAFETY: `CALLBACKS` and `PROFILE` are `'static`; `TPM_OP` serializes libtpms lifecycle.
-            let started = unsafe {
-                TPMLIB_ChooseTPMVersion(TPMLIB_TPM_VERSION_2) == TPM_SUCCESS
-                    && TPMLIB_RegisterCallbacks(&CALLBACKS) == TPM_SUCCESS
-                    && TPMLIB_SetProfile(PROFILE.as_ptr()) == TPM_SUCCESS
-                    && TPMLIB_MainInit() == TPM_SUCCESS
-            };
-            if started {
-                return 0;
+            if init_libtpms() {
+                if ensure_ek_certificates(&mut op) {
+                    return 0;
+                }
+                eprintln!("mn-tpm: couldn't provision EK certificates");
+            } else {
+                eprintln!("mn-tpm: libtpms didn't start");
             }
-            eprintln!("mn-tpm: libtpms didn't start");
             // SAFETY: Cleaning up partially initialized libtpms state while `TPM_OP` is held.
             unsafe { TPMLIB_Terminate() };
         }
@@ -1258,9 +2370,12 @@ mod imp {
         use std::sync::atomic::{AtomicBool, Ordering};
 
         const ERR_SEC_INTERACTION_NOT_ALLOWED: OSStatus = -25308;
-        const ERR_SEC_DUPLICATE_ITEM: OSStatus = -25299;
         const TPMLIB_STATE_PERMANENT: c_int = 1;
         const TEST_SERVICE: &str = "MacNeutron vTPM test";
+        const NID_COMMON_NAME: c_int = 13;
+        const NID_ORGANIZATION_NAME: c_int = 17;
+        const TPM_CC_NV_READ: u32 = 0x0000_014E;
+        const TPM_RH_OWNER: u32 = 0x4000_0001;
 
         static TEST_LOCK: Mutex<()> = Mutex::new(());
 
@@ -1273,6 +2388,30 @@ mod imp {
                 buffer_size: CFIndex,
                 encoding: CFStringEncoding,
             ) -> u8;
+            fn X509_get0_pubkey(x: *const X509) -> *mut EvpPkey;
+            fn X509_get_ext_d2i(
+                x: *const X509,
+                nid: c_int,
+                crit: *mut c_int,
+                idx: *mut c_int,
+            ) -> *mut c_void;
+            fn X509_NAME_get_text_by_NID(
+                name: *const X509Name,
+                nid: c_int,
+                buf: *mut c_char,
+                len: c_int,
+            ) -> c_int;
+            fn X509_check_ca(x: *mut X509) -> c_int;
+            fn EVP_PKEY_eq(a: *const EvpPkey, b: *const EvpPkey) -> c_int;
+            fn OPENSSL_sk_num(st: *const c_void) -> c_int;
+            fn OPENSSL_sk_value(st: *const c_void, i: c_int) -> *const c_void;
+            fn EXTENDED_KEY_USAGE_free(eku: *mut c_void);
+            fn OBJ_obj2txt(
+                buf: *mut c_char,
+                buf_len: c_int,
+                a: *const c_void,
+                no_name: c_int,
+            ) -> c_int;
         }
 
         fn cf_dict_get_str(dict: CFDictionaryRef, key: CFTypeRef) -> Option<String> {
@@ -1735,6 +2874,266 @@ mod imp {
                 "no backup-{}/permall",
                 id3
             );
+            stop();
+        }
+
+        fn exec_tpm_cmd(cmd: &[u8]) -> Result<(u32, Vec<u8>), String> {
+            let mut r = [0u8; TPM_COMMAND_MAX];
+            let n = run_cmd(cmd, &mut r);
+            if n < 10 {
+                return Err(format!("TPM command returned {} bytes", n));
+            }
+            let rc = resp_rc(&r[..n]);
+            Ok((rc, r[..n].to_vec()))
+        }
+
+        fn guest_startup_clear() -> Result<(), String> {
+            const STARTUP: [u8; 12] = [0x80, 0x01, 0, 0, 0, 12, 0, 0, 0x01, 0x44, 0, 0];
+            let (rc, _) = exec_tpm_cmd(&STARTUP)?;
+            if rc == 0 {
+                Ok(())
+            } else {
+                Err(format!("Startup(CLEAR) failed: 0x{:x}", rc))
+            }
+        }
+
+        fn guest_nv_read_all(nv_index: u32) -> Result<(u32, Vec<u8>), String> {
+            let mut pub_cmd = Vec::with_capacity(14);
+            pub_cmd.extend_from_slice(&TPM_ST_NO_SESSIONS.to_be_bytes());
+            pub_cmd.extend_from_slice(&14u32.to_be_bytes());
+            pub_cmd.extend_from_slice(&TPM_CC_NV_READ_PUBLIC.to_be_bytes());
+            pub_cmd.extend_from_slice(&nv_index.to_be_bytes());
+            let (rc, pub_resp) = exec_tpm_cmd(&pub_cmd)?;
+            if rc != 0 {
+                return Err(format!("NV_ReadPublic(0x{:08x}) rc=0x{:x}", nv_index, rc));
+            }
+            let mut cur = TpmCursor(&pub_resp[10..]);
+            let nv_pub = cur.read_tpm2b().map_err(|_| "bad nvPublic".to_string())?;
+            let mut pcur = TpmCursor(nv_pub);
+            let idx = pcur.read_u32().map_err(|_| "bad idx".to_string())?;
+            assert_eq!(idx, nv_index);
+            let _name_alg = pcur.read_u16().map_err(|_| "bad nameAlg".to_string())?;
+            let attrs = pcur.read_u32().map_err(|_| "bad attrs".to_string())?;
+            let _policy = pcur.read_tpm2b().map_err(|_| "bad policy".to_string())?;
+            let data_size = pcur.read_u16().map_err(|_| "bad dataSize".to_string())? as usize;
+
+            let mut out = Vec::with_capacity(data_size);
+            while out.len() < data_size {
+                let chunk = std::cmp::min(256, data_size - out.len()) as u16;
+                let off = out.len() as u16;
+                let mut cmd = Vec::with_capacity(35);
+                cmd.extend_from_slice(&TPM_ST_SESSIONS.to_be_bytes());
+                cmd.extend_from_slice(&0u32.to_be_bytes());
+                cmd.extend_from_slice(&TPM_CC_NV_READ.to_be_bytes());
+                cmd.extend_from_slice(&TPM_RH_OWNER.to_be_bytes());
+                cmd.extend_from_slice(&nv_index.to_be_bytes());
+                push_pw_session(&mut cmd);
+                cmd.extend_from_slice(&chunk.to_be_bytes());
+                cmd.extend_from_slice(&off.to_be_bytes());
+                finish_tpm_cmd(&mut cmd);
+                let (rrc, rresp) = exec_tpm_cmd(&cmd)?;
+                if rrc != 0 {
+                    return Err(format!("NV_Read(0x{:08x}) rc=0x{:x}", nv_index, rrc));
+                }
+                let mut rcur = TpmCursor(&rresp[14..]);
+                let bytes = rcur.read_tpm2b().map_err(|_| "bad NV_Read data".to_string())?;
+                out.extend_from_slice(bytes);
+            }
+            Ok((attrs, out))
+        }
+
+        fn guest_create_ek_pubkey(kind: EkKind) -> OsslOwned<EvpPkey> {
+            let cmd = build_create_primary_ek(kind);
+            let (rc, resp) = exec_tpm_cmd(&cmd).expect("CreatePrimary EK");
+            assert_eq!(rc, 0, "CreatePrimary EK rc=0x{:x}", rc);
+            let (handle, ek_pub) =
+                parse_ek_public_from_response(&resp, kind).expect("parse EK public");
+            let mut flush = Vec::with_capacity(14);
+            flush.extend_from_slice(&TPM_ST_NO_SESSIONS.to_be_bytes());
+            flush.extend_from_slice(&14u32.to_be_bytes());
+            flush.extend_from_slice(&TPM_CC_FLUSH_CONTEXT.to_be_bytes());
+            flush.extend_from_slice(&handle.to_be_bytes());
+            let (frc, _) = exec_tpm_cmd(&flush).expect("FlushContext EK");
+            assert_eq!(frc, 0);
+            match ek_pub {
+                EkPublic::Rsa { modulus, exponent } => {
+                    build_rsa_pubkey(&modulus, exponent).expect("build RSA EVP_PKEY")
+                }
+                EkPublic::Ecc { x, y } => {
+                    build_ec_p256_pubkey(&x, &y).expect("build ECC EVP_PKEY")
+                }
+            }
+        }
+
+        fn x509_name_nid(name: *const X509Name, nid: c_int) -> String {
+            let mut buf = [0u8; 256];
+            // SAFETY: `name` is valid and `buf` has 256 writable bytes.
+            let n = unsafe {
+                X509_NAME_get_text_by_NID(name, nid, buf.as_mut_ptr().cast(), buf.len() as c_int)
+            };
+            assert!(n >= 0, "missing X509 name NID {}", nid);
+            String::from_utf8_lossy(&buf[..n as usize]).into_owned()
+        }
+
+        fn x509_has_eku_oid(cert: *const X509, target_oid: &str) -> bool {
+            // SAFETY: `cert` is a valid `X509*`.
+            let eku = unsafe {
+                X509_get_ext_d2i(
+                    cert,
+                    NID_EXT_KEY_USAGE,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                )
+            };
+            if eku.is_null() {
+                return false;
+            }
+            let _guard = OsslOwned::new(eku, EXTENDED_KEY_USAGE_free);
+            // SAFETY: `eku` is a `STACK_OF(ASN1_OBJECT)`.
+            let count = unsafe { OPENSSL_sk_num(eku) };
+            for i in 0..count {
+                // SAFETY: `i` is in `0..count`.
+                let obj = unsafe { OPENSSL_sk_value(eku, i) };
+                if obj.is_null() {
+                    continue;
+                }
+                let mut buf = [0u8; 128];
+                // SAFETY: `obj` is an `ASN1_OBJECT*`, `buf` has 128 writable bytes.
+                let n = unsafe { OBJ_obj2txt(buf.as_mut_ptr().cast(), buf.len() as c_int, obj, 1) };
+                if n > 0 && &buf[..n as usize] == target_oid.as_bytes() {
+                    return true;
+                }
+            }
+            false
+        }
+
+        #[test]
+        fn ek_certificates_provisioned_and_stable() {
+            let _test_guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let dir = mkdtemp("mn-tpm-ek");
+            let kc = &MEM_TEST_KEYCHAIN;
+            let _guard = TestGuard {
+                dir: dir.clone(),
+                toast_dir: None,
+                kc,
+            };
+            let c_dir = CString::new(dir.as_os_str().as_bytes()).unwrap();
+
+            clear_keys(kc, TEST_SERVICE);
+            {
+                let mut st = lock_state();
+                st.service = TEST_SERVICE;
+                st.keychain = kc;
+            }
+
+            // 1. Fresh TPM provisions RSA + ECC EK certs and leaves Startup(CLEAR) ready for guest.
+            assert_eq!(start(&c_dir), 0, "fresh start failed");
+            guest_startup_clear().expect("guest Startup(CLEAR) after fresh start");
+
+            let (rsa_attrs, rsa_der) =
+                guest_nv_read_all(NV_INDEX_EK_CERT_RSA).expect("read RSA EK cert");
+            let (ecc_attrs, ecc_der) =
+                guest_nv_read_all(NV_INDEX_EK_CERT_ECC).expect("read ECC EK cert");
+            assert_eq!(rsa_attrs, EK_CERT_NV_ATTRS | TPMA_NV_WRITTEN);
+            assert_eq!(ecc_attrs, EK_CERT_NV_ATTRS | TPMA_NV_WRITTEN);
+
+            let (ca_dir, ca_key_bytes) = {
+                let st = lock_state();
+                (st.dir.clone(), st.key)
+            };
+            let (ca_key, ca_cert) = load_ca(&ca_dir, &ca_key_bytes)
+                .expect("load_ca")
+                .expect("CA missing from TPM state");
+            // SAFETY: `ca_cert.0` and `ca_key.0` are valid OpenSSL objects.
+            let ca_pubkey = unsafe { X509_get0_pubkey(ca_cert.0) };
+            assert!(!ca_pubkey.is_null());
+            // SAFETY: `ca_cert.0` is valid.
+            assert!(unsafe { X509_check_ca(ca_cert.0) } >= 1, "CA cert not CA");
+            // SAFETY: `ca_cert.0` and `ca_key.0` are valid.
+            assert_eq!(unsafe { X509_verify(ca_cert.0, ca_key.0) }, 1);
+            // SAFETY: `ca_cert.0` is valid.
+            let ca_subj = unsafe { X509_get_subject_name(ca_cert.0) };
+            assert_eq!(
+                x509_name_nid(ca_subj, NID_ORGANIZATION_NAME),
+                "MacNeutron Virtual Platform"
+            );
+            assert_eq!(
+                x509_name_nid(ca_subj, NID_COMMON_NAME),
+                "MacNeutron Virtual TPM Root CA"
+            );
+
+            let tpm_rsa_pub = guest_create_ek_pubkey(EkKind::Rsa2048);
+            let tpm_ecc_pub = guest_create_ek_pubkey(EkKind::EccP256);
+
+            for (der, expected_pub) in [(&rsa_der, tpm_rsa_pub.0), (&ecc_der, tpm_ecc_pub.0)] {
+                let cert = decode_x509_der(der).expect("d2i_X509 EK cert");
+                // SAFETY: `cert.0` and `ca_pubkey` are valid OpenSSL objects.
+                assert_eq!(
+                    unsafe { X509_verify(cert.0, ca_pubkey) },
+                    1,
+                    "EK cert signature verify failed"
+                );
+                // SAFETY: `cert.0` is valid.
+                assert_eq!(unsafe { X509_check_ca(cert.0) }, 0, "EK cert must be CA:FALSE");
+                // SAFETY: `cert.0` is valid.
+                let subj = unsafe { X509_get_subject_name(cert.0) };
+                assert_eq!(
+                    x509_name_nid(subj, NID_ORGANIZATION_NAME),
+                    "MacNeutron Virtual Platform"
+                );
+                assert_eq!(
+                    x509_name_nid(subj, NID_COMMON_NAME),
+                    "MacNeutron Virtual TPM EK"
+                );
+                assert!(
+                    x509_has_eku_oid(cert.0, "2.23.133.8.1"),
+                    "missing TCG EK EKU 2.23.133.8.1"
+                );
+                // SAFETY: `cert.0` is valid.
+                let cert_pub = unsafe { X509_get0_pubkey(cert.0) };
+                assert!(!cert_pub.is_null());
+                // SAFETY: `cert_pub` and `expected_pub` are valid `EVP_PKEY*`.
+                assert_eq!(
+                    unsafe { EVP_PKEY_eq(cert_pub, expected_pub) },
+                    1,
+                    "EK cert pubkey does not match TPM2_CreatePrimary(TPM_RH_ENDORSEMENT)"
+                );
+            }
+            stop();
+
+            // 2. Restart preserves exact EK certificate bytes without re-issuing.
+            assert_eq!(start(&c_dir), 0, "restart failed");
+            guest_startup_clear().expect("guest Startup(CLEAR) after restart");
+            let (_, rsa_der_2) =
+                guest_nv_read_all(NV_INDEX_EK_CERT_RSA).expect("read RSA EK cert on restart");
+            let (_, ecc_der_2) =
+                guest_nv_read_all(NV_INDEX_EK_CERT_ECC).expect("read ECC EK cert on restart");
+            assert_eq!(rsa_der, rsa_der_2, "RSA EK cert changed across restart");
+            assert_eq!(ecc_der, ecc_der_2, "ECC EK cert changed across restart");
+
+            // 3. If one index is missing, restart provisions only the missing index while preserving the other.
+            let mut undef = Vec::with_capacity(32);
+            undef.extend_from_slice(&TPM_ST_SESSIONS.to_be_bytes());
+            undef.extend_from_slice(&0u32.to_be_bytes());
+            undef.extend_from_slice(&TPM_CC_NV_UNDEFINE_SPACE.to_be_bytes());
+            undef.extend_from_slice(&TPM_RH_PLATFORM.to_be_bytes());
+            undef.extend_from_slice(&NV_INDEX_EK_CERT_ECC.to_be_bytes());
+            push_pw_session(&mut undef);
+            finish_tpm_cmd(&mut undef);
+            let (urc, _) = exec_tpm_cmd(&undef).expect("undefine ECC EK cert");
+            assert_eq!(urc, 0);
+            stop();
+
+            assert_eq!(start(&c_dir), 0, "restart after undefine failed");
+            guest_startup_clear().expect("guest Startup(CLEAR) after partial re-provision");
+            let (_, rsa_der_3) =
+                guest_nv_read_all(NV_INDEX_EK_CERT_RSA).expect("read RSA EK cert after partial");
+            let (_, ecc_der_3) =
+                guest_nv_read_all(NV_INDEX_EK_CERT_ECC).expect("read ECC EK cert after partial");
+            assert_eq!(rsa_der, rsa_der_3, "existing RSA EK cert was overwritten");
+            let ecc_cert_3 = decode_x509_der(&ecc_der_3).expect("re-provisioned ECC cert");
+            // SAFETY: `ecc_cert_3.0` and `ca_pubkey` are valid.
+            assert_eq!(unsafe { X509_verify(ecc_cert_3.0, ca_pubkey) }, 1);
             stop();
         }
 

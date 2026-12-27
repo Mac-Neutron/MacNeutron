@@ -46,6 +46,6 @@ mkdir -p "$OUT/include"
 cp "$SRC/target/release/libkrun.dylib" "$OUT/libkrun.1.dylib"
 install_name_tool -id @rpath/libkrun.1.dylib "$OUT/libkrun.1.dylib"
 codesign -s - -f "$OUT/libkrun.1.dylib"
-cp "$SRC/include/libkrun.h" "$SRC/include/libkrun_input.h" "$SRC/include/libkrun_tpm.h" "$SRC/include/libkrun_trap.h" \
-  "$OUT/include/"
+cp "$SRC/include/libkrun.h" "$SRC/include/libkrun_iommu.h" \
+  "$SRC/include/libkrun_tpm.h" "$SRC/include/libkrun_trap.h" "$OUT/include/"
 echo "$OUT/libkrun.1.dylib"

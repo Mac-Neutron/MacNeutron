@@ -34,7 +34,7 @@ impl ImageAssembler {
         std::fs::create_dir_all(&self.store).map_err(|_| VMSetupError::Corrupt)?;
         RPMReader::read_files(rpm, |_header, _paths, next| {
             let temporary = self.store.join(format!(".incoming-{}", unique()));
-            let hash = Self::copy(next, &temporary)?;
+            let (hash, _) = Self::copy(next, &temporary)?;
             let kept = self.store.join(&hash);
             if wanted.contains(&hash) && !kept.exists() {
                 posix::rename(&temporary, &kept)
@@ -84,7 +84,7 @@ impl ImageAssembler {
                 return Ok(());
             }
             found = true;
-            let hash = Self::copy(next, to)?;
+            let (hash, _) = Self::copy(next, to)?;
             if let Some(expected) = sha256 {
                 if hash != expected {
                     let _ = std::fs::remove_file(to);
@@ -98,6 +98,35 @@ impl ImageAssembler {
         if !found {
             return Err(VMSetupError::Missing {
                 path: path.to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Extracts the first non-empty payload file whose path ends with `suffix` to `to`,
+    /// skipping zero-byte `%ghost` entries in RPM archives.
+    pub fn extract_suffix(
+        &self,
+        rpm: &Path,
+        suffix: &str,
+        to: &Path,
+    ) -> Result<(), VMSetupError> {
+        let mut found = false;
+        RPMReader::read_files(rpm, |_header, paths, next| {
+            if found || !paths.iter().any(|p| p.ends_with(suffix)) {
+                return Ok(());
+            }
+            let (_hash, written) = Self::copy(next, to)?;
+            if written > 0 {
+                found = true;
+            } else {
+                let _ = std::fs::remove_file(to);
+            }
+            Ok(())
+        })?;
+        if !found {
+            return Err(VMSetupError::Missing {
+                path: suffix.to_string(),
             });
         }
         Ok(())
@@ -216,22 +245,24 @@ impl ImageAssembler {
         command
     }
 
-    /// The file's chunks into `to`, returning their SHA-256.
+    /// The file's chunks into `to`, returning their SHA-256 and byte count.
     fn copy(
         next: &mut dyn FnMut() -> Result<Option<Vec<u8>>, VMSetupError>,
         to: &Path,
-    ) -> Result<String, VMSetupError> {
+    ) -> Result<(String, u64), VMSetupError> {
         let file = File::create(to).map_err(|_| VMSetupError::Corrupt)?;
         let mut handle = std::io::BufWriter::new(file);
         let mut hash = posix::Sha256::new();
+        let mut written = 0u64;
         while let Some(chunk) = next()? {
             hash.update(&chunk);
+            written += chunk.len() as u64;
             handle
                 .write_all(&chunk)
                 .map_err(|_| VMSetupError::Corrupt)?;
         }
         handle.flush().map_err(|_| VMSetupError::Corrupt)?;
-        Ok(hash.finalize())
+        Ok((hash.finalize(), written))
     }
 
     fn write_tar(
@@ -579,5 +610,39 @@ mod tests {
         assert!(other.try_wait().unwrap().is_none());
         other.kill().unwrap();
         other.wait().unwrap();
+    }
+
+    #[test]
+    fn extract_suffix_skips_empty_entries_and_finds_real_payload() {
+        let tmp = temp(&format!("suffix-{}", unique()));
+        let rpm = tmp.join("shim-aa64-16.1-7.aarch64.rpm");
+        rpm_fixture::write(
+            &rpm,
+            &rpm_fixture::rpm_bytes(
+                "shim-aa64",
+                "16.1",
+                "7",
+                "aarch64",
+                "cpio",
+                &[
+                    File {
+                        path: "/boot/efi/EFI/fedora/shimaa64.efi".into(),
+                        bytes: Vec::new(),
+                        inode: 1,
+                    },
+                    File {
+                        path: "/usr/lib/efi/shim/16.1/EFI/fedora/shimaa64.efi".into(),
+                        bytes: b"MZ-shim-aa64".to_vec(),
+                        inode: 2,
+                    },
+                ],
+            ),
+        );
+        let assembler = ImageAssembler::new(tmp.join("store"));
+        let to = tmp.join("shimaa64.efi");
+        assembler
+            .extract_suffix(&rpm, "/EFI/fedora/shimaa64.efi", &to)
+            .unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"MZ-shim-aa64");
     }
 }

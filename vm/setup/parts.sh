@@ -12,13 +12,14 @@ APP=${2:-${BUILD_DIR:-$ROOT/build}/wine-arm64/wine.app}  # whose licence texts t
 rm -rf "$D"
 mkdir -p "$D/share/bin/lib64" "$D/share/bin/lib"
 cp -c -R "$I/setup/recipe" "$I/setup/overlay" "$D/"
-cp -c "$I/setup/wine.tar" "$I/cmdline.txt" "$I/packages.lock" "$I/state-template.img" "$D/"
+cp -c "$I/setup/wine.tar" "$I/cmdline.txt" "$I/packages.lock" "$I/state-template.img" "$I/krun-efi.fd" "$D/"
 cp "$W/share/bin/libasound_module_pcm_mn.so" "$W/share/bin/mn-input" "$W/share/bin/steam.exe" "$D/share/bin/"
 for l in lib64 lib; do cp "$W/share/bin/$l/libasound_module_pcm_mn.so" "$D/share/bin/$l/"; done
 # The licences of what the parts hold, from wine.app (the same Wine, DXMT, FEX and lsteamclient trees' texts).
 L=$D/licenses
-mkdir -p "$L/dxmt"
+mkdir -p "$L/dxmt" "$L/edk2"
 for d in wine fex lsteamclient macneutron; do cp -R "$APP/Contents/Resources/licenses/$d" "$L/"; done
+cp "$I/edk2-LICENSE" "$L/edk2/LICENSE"
 cp "$APP/Contents/Resources/DXMT/LICENSE" "$APP/Contents/Resources/DXMT/COPYING.LIB" "$APP/Contents/Resources/DXMT/LICENSE.OLD" \
   "$L/dxmt/"
 # DXMT's nvngx.dll is Rust (DXMTRS): Rust's standard library's texts, wine.app's copy of them. Its Direct3D 9 (d3d9.dll):
@@ -52,6 +53,8 @@ Fedora's packages, which it downloads from Fedora to the Mac (MacNeutron ships n
   ca-certificates: Mozilla's root store, MPL-2.0). Those packages' sources are Fedora's, at the versions in
   packages.lock.
 - share/bin: MacNeutron's guest tools (MIT, macneutron/).
+- krun-efi.fd: EDK2 ArmVirt UEFI firmware with pre-enrolled Secure Boot keys and TPM 2.0 TCG2 support
+  (BSD-2-Clause-Patent, edk2/LICENSE).
 The source is in the release's source archive (MacNeutron-<version>-source.tar.gz): wine.tar is this Wine (the
 Mac build's tree, our Wine fork), fex.tar is FEX, dxmt.tar is DXMT, lsteamclient.tar is lsteamclient, and MacNeutron.tar holds the
 rest; ${ALSA_LIB_SRPM_URL##*/} is Fedora's source of the i686 libasound.

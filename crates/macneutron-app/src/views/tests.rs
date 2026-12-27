@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::app_model::InstalledRuntime;
-use macneutron_core::{AppInfo, EacKind, EacRuntimeInfo, Release};
+use macneutron_core::{AppInfo, EacKind, EacRuntimeInfo, EacVmPlatformStatus, Release};
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -19,6 +19,7 @@ fn inputs(state: State) -> Inputs {
         vm_ready: false,
         vm_rebuild_off: false,
         vm_folder_missing: None,
+        eac_vm_platform: EacVmPlatformStatus::default(),
     }
 }
 
@@ -647,7 +648,7 @@ fn settings_eac_row_reflects_missing_incomplete_ready_and_game_presence() {
     }));
     assert!(rows.contains(&Row::Note(
         format!(
-            "Needed for Easy Anti-Cheat games (Linux v1 / EOS). If Mac Steam refuses Install in Steam, click Console and paste: {EAC_DEPOT_COMMAND}"
+            "Needed for Easy Anti-Cheat games (Linux v1 & v2). If Mac Steam refuses Install in Steam, click Console and paste: {EAC_DEPOT_COMMAND}"
         ),
         Tone::Secondary,
     )));
@@ -722,6 +723,44 @@ fn settings_eac_controls_disable_when_busy_or_steam_missing() {
     }));
     let rows = settings(&busy_ready);
     assert_eq!(enabled(&rows, "Show in Finder"), Some(false));
+}
+
+#[test]
+fn settings_eac_vm_platform_shows_ready_and_incomplete_states() {
+    let mut ready_inputs = inputs(State::default());
+    ready_inputs.eac_vm_platform = EacVmPlatformStatus {
+        has_uefi_firmware: true,
+        has_shim: true,
+        has_grub: true,
+    };
+    let rows = settings(&ready_inputs);
+    assert!(rows.contains(&Row::Labeled {
+        label: "EAC Platform (v1 & v2)".into(),
+        tone: None,
+        controls: vec![Control::Text(
+            "UEFI Secure Boot + TPM2".into(),
+            Tone::Secondary,
+        )],
+    }));
+
+    let mut installed_eac = row(2437170, "SMITE 2", &["windows"], true);
+    installed_eac.eac = Some(EacKind::Eos);
+    let mut partial_inputs = inputs(state(|s| s.games = vec![installed_eac]));
+    partial_inputs.eac_vm_platform = EacVmPlatformStatus {
+        has_uefi_firmware: true,
+        has_shim: false,
+        has_grub: false,
+    };
+    let rows = settings(&partial_inputs);
+    assert!(rows.contains(&Row::Labeled {
+        label: "EAC Platform (v1 & v2)".into(),
+        tone: Some(Tone::Orange),
+        controls: vec![Control::Text("Incomplete".into(), Tone::Orange)],
+    }));
+    assert!(rows.contains(&Row::Note(
+        "Missing shimaa64.efi, grubaa64.efi. Rebuild the Game VM in Settings to enable UEFI Secure Boot + TPM 2.0 measured boot for EAC Linux v1 & v2.".into(),
+        Tone::Secondary,
+    )));
 }
 
 #[test]

@@ -81,6 +81,48 @@ impl EacRuntimeStatus {
     }
 }
 
+/// VM firmware and bootloader readiness for Easy Anti-Cheat (Linux v1 & v2).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct EacVmPlatformStatus {
+    pub has_uefi_firmware: bool,
+    pub has_shim: bool,
+    pub has_grub: bool,
+}
+
+impl EacVmPlatformStatus {
+    pub fn is_ready(&self) -> bool {
+        self.has_uefi_firmware && self.has_shim && self.has_grub
+    }
+
+    pub fn any_present(&self) -> bool {
+        self.has_uefi_firmware || self.has_shim || self.has_grub
+    }
+
+    pub fn missing_components(&self) -> Vec<&'static str> {
+        let mut missing = Vec::new();
+        if !self.has_uefi_firmware {
+            missing.push("krun-efi.fd");
+        }
+        if !self.has_shim {
+            missing.push("shimaa64.efi");
+        }
+        if !self.has_grub {
+            missing.push("grubaa64.efi");
+        }
+        missing
+    }
+}
+
+/// Inspects `vm_root/images` for the UEFI Secure Boot + TPM2 boot chain required by EAC v2.
+pub fn vm_platform_status(vm_root: &Path) -> EacVmPlatformStatus {
+    let images = vm_root.join("images");
+    EacVmPlatformStatus {
+        has_uefi_firmware: images.join("krun-efi.fd").is_file(),
+        has_shim: images.join("shimaa64.efi").is_file(),
+        has_grub: images.join("grubaa64.efi").is_file(),
+    }
+}
+
 /// Candidate host directories where Valve's `Proton EasyAntiCheat Runtime` (app 1826330 / depot 1826331) may live.
 pub fn candidate_paths(steam: &SteamLocation) -> Vec<PathBuf> {
     let libraries = steam.libraries();
@@ -451,5 +493,32 @@ mod tests {
         assert!(launch_args_disable_eac(&["-NOEAC".into()]));
         assert!(launch_args_disable_eac(&["-noeac".into()]));
         assert!(launch_args_disable_eac(&["/NoEac".into()]));
+    }
+
+    #[test]
+    fn vm_platform_status_checks_uefi_boot_chain_files() {
+        let vm_root = make_temp_dir().join("vm");
+        let missing = vm_platform_status(&vm_root);
+        assert!(!missing.is_ready());
+        assert!(!missing.any_present());
+        assert_eq!(
+            missing.missing_components(),
+            vec!["krun-efi.fd", "shimaa64.efi", "grubaa64.efi"]
+        );
+
+        write("fd", &vm_root.join("images/krun-efi.fd"), false);
+        let partial = vm_platform_status(&vm_root);
+        assert!(!partial.is_ready());
+        assert!(partial.any_present());
+        assert_eq!(
+            partial.missing_components(),
+            vec!["shimaa64.efi", "grubaa64.efi"]
+        );
+
+        write("shim", &vm_root.join("images/shimaa64.efi"), false);
+        write("grub", &vm_root.join("images/grubaa64.efi"), false);
+        let ready = vm_platform_status(&vm_root);
+        assert!(ready.is_ready());
+        assert!(ready.missing_components().is_empty());
     }
 }

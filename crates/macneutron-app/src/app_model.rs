@@ -887,6 +887,14 @@ impl AppModel {
             && self.vm_root.as_deref().is_some_and(MicroVM::is_ready)
     }
 
+    /// Inspects the configured VM folder's UEFI Secure Boot + TPM2 boot chain for EAC (Linux v1 & v2).
+    pub fn eac_vm_platform(&self) -> macneutron_core::EacVmPlatformStatus {
+        self.vm_root
+            .as_deref()
+            .map(macneutron_core::eac::vm_platform_status)
+            .unwrap_or_default()
+    }
+
     /// `macneutron vm-setup` for the app's manifest (spec §4.6), its progress lines read into `vm_notice` and both its
     /// streams appended to vm-setup.log. One at a time; a deferral (75) waits for the poll, a failure for Retry.
     pub fn set_up_vm(&self) {

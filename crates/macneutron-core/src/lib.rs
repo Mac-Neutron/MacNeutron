@@ -64,7 +64,7 @@ pub use app_installer::AppInstallerError;
 pub use code_identity::CodeIdentity;
 pub use compat_context::{CompatContext, CompatContextError};
 pub use cpio::{ByteSource, CPIOReader, CPIOWriter};
-pub use eac::{EacKind, EacRuntimeInfo, EacRuntimeStatus};
+pub use eac::{EacKind, EacRuntimeInfo, EacRuntimeStatus, EacVmPlatformStatus};
 pub use game_settings::{GameSettings, GameSettingsStore};
 pub use graphics_backend::GraphicsBackend;
 pub use image_assembler::ImageAssembler;

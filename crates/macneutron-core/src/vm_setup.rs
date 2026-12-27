@@ -346,6 +346,28 @@ impl VMSetup {
             &built.join("vmlinuz"),
             None,
         )?;
+        if let Some(shim) = manifest
+            .packages
+            .iter()
+            .find(|package| package.name == "shim-aa64")
+        {
+            assembler.extract_suffix(
+                &cached(&shim.sha256),
+                "/EFI/fedora/shimaa64.efi",
+                &built.join("shimaa64.efi"),
+            )?;
+        }
+        if let Some(grub) = manifest
+            .packages
+            .iter()
+            .find(|package| package.name == "grub2-efi-aa64")
+        {
+            assembler.extract_suffix(
+                &cached(&grub.sha256),
+                "/EFI/fedora/grubaa64.efi",
+                &built.join("grubaa64.efi"),
+            )?;
+        }
         progress("progress assemble 1 5");
         assembler.extract(
             &cached(&manifest.fex_rootfs.package.sha256),
@@ -388,6 +410,11 @@ impl VMSetup {
         progress("progress assemble 5 5");
         for name in ["cmdline.txt", "packages.lock", "state-template.img"] {
             posix::clone_file(&parts.join(name), &built.join(name))
+                .then_some(())
+                .ok_or(VMSetupError::Corrupt)?;
+        }
+        if parts.join("krun-efi.fd").exists() {
+            posix::clone_file(&parts.join("krun-efi.fd"), &built.join("krun-efi.fd"))
                 .then_some(())
                 .ok_or(VMSetupError::Corrupt)?;
         }
@@ -868,5 +895,144 @@ mod tests {
         assert_eq!(set_up(&f, &requests, 0, &none), Ok(75));
         assert_eq!(requests.made(), 0);
         drop(held);
+    }
+
+    #[test]
+    fn extracts_efi_bootloaders_and_clones_uefi_firmware_when_present() {
+        let f = make_setup();
+        let tmp = make_temp_dir();
+        let rpms = tmp.join("rpms");
+        std::fs::create_dir_all(&rpms).unwrap();
+
+        let shim_rpm = rpms.join("shim-aa64-16.1-7.aarch64.rpm");
+        rpm_fixture::write(
+            &shim_rpm,
+            &rpm_fixture::rpm_bytes(
+                "shim-aa64",
+                "16.1",
+                "7",
+                "aarch64",
+                "cpio",
+                &[
+                    File {
+                        path: "/boot/efi/EFI/fedora/shimaa64.efi".into(),
+                        bytes: Vec::new(),
+                        inode: 1,
+                    },
+                    File {
+                        path: "/usr/lib/efi/shim/16.1/EFI/fedora/shimaa64.efi".into(),
+                        bytes: b"shim-payload\n".to_vec(),
+                        inode: 2,
+                    },
+                ],
+            ),
+        );
+        let grub_rpm = rpms.join("grub2-efi-aa64-2.12-66.fc44.aarch64.rpm");
+        rpm_fixture::write(
+            &grub_rpm,
+            &rpm_fixture::rpm_bytes(
+                "grub2-efi-aa64",
+                "2.12",
+                "66.fc44",
+                "aarch64",
+                "cpio",
+                &[
+                    File {
+                        path: "/boot/efi/EFI/fedora/grubaa64.efi".into(),
+                        bytes: Vec::new(),
+                        inode: 1,
+                    },
+                    File {
+                        path: "/usr/lib/efi/grub2/1:2.12-66.fc44/EFI/fedora/grubaa64.efi".into(),
+                        bytes: b"grub-payload\n".to_vec(),
+                        inode: 2,
+                    },
+                ],
+            ),
+        );
+
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&f.manifest).unwrap()).unwrap();
+        let parts_unpack = tmp.join("parts-unpack");
+        run_tool(
+            "/usr/bin/tar",
+            &[
+                "-C",
+                {
+                    std::fs::create_dir_all(&parts_unpack).unwrap();
+                    parts_unpack.to_str().unwrap()
+                },
+                "-xJf",
+                manifest["parts"]["url"]
+                    .as_str()
+                    .unwrap()
+                    .strip_prefix("file://")
+                    .unwrap(),
+            ],
+        );
+        write("uefi-firmware\n", &parts_unpack.join("krun-efi.fd"), false);
+        let parts_archive = tmp.join("parts-with-efi.tar.xz");
+        run_tool(
+            "/usr/bin/tar",
+            &[
+                "-C",
+                parts_unpack.to_str().unwrap(),
+                "-cJf",
+                parts_archive.to_str().unwrap(),
+                ".",
+            ],
+        );
+
+        let add_pkg = |url: &Path, name: &str, ver: &str, rel: &str| {
+            let data = std::fs::read(url).unwrap();
+            serde_json::json!({
+                "file": url.file_name().unwrap().to_string_lossy(),
+                "name": name,
+                "version": ver,
+                "release": rel,
+                "arch": "aarch64",
+                "size": data.len() as u64,
+                "sha256": posix::sha256(&data),
+            })
+        };
+        let parts_bytes = std::fs::read(&parts_archive).unwrap();
+        manifest["parts"] = serde_json::json!({
+            "url": format!("file://{}", parts_archive.display()),
+            "size": parts_bytes.len() as u64,
+            "sha256": posix::sha256(&parts_bytes),
+        });
+        manifest["packages"]
+            .as_array_mut()
+            .unwrap()
+            .push(add_pkg(&shim_rpm, "shim-aa64", "16.1", "7"));
+        manifest["packages"]
+            .as_array_mut()
+            .unwrap()
+            .push(add_pkg(&grub_rpm, "grub2-efi-aa64", "2.12", "66.fc44"));
+        manifest["mirrors"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!(format!("file://{}/", rpms.display())));
+
+        let updated_manifest = tmp.join("vm-manifest-efi.json");
+        std::fs::write(&updated_manifest, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let fixture = SetupFixture {
+            manifest: updated_manifest,
+            mkfs: f.mkfs,
+            vm: tmp.join("vm-efi"),
+        };
+        assert_eq!(set_up(&fixture, &Requests::new(), 0, &none), Ok(0));
+        assert_eq!(
+            std::fs::read(fixture.vm.join("images/shimaa64.efi")).unwrap(),
+            b"shim-payload\n"
+        );
+        assert_eq!(
+            std::fs::read(fixture.vm.join("images/grubaa64.efi")).unwrap(),
+            b"grub-payload\n"
+        );
+        assert_eq!(
+            std::fs::read(fixture.vm.join("images/krun-efi.fd")).unwrap(),
+            b"uefi-firmware\n"
+        );
     }
 }

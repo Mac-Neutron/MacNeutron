@@ -54,7 +54,7 @@ echo "vm-setup: the setup took $(( $(date +%s) - start )) s"
 # The images against the builder's, in the builder.
 rm -rf "$W/images/gate" && mkdir -p "$W/images/gate"
 cp -c "$VM/images/base.erofs" "$VM/images/wine.erofs" "$VM/images/initramfs.img" "$W/images/gate/"
-for f in vmlinuz x86-64-rootfs.erofs; do cmp -s "$VM/images/$f" "$W/images/$f" || fail="$fail $f"; done
+for f in vmlinuz x86-64-rootfs.erofs krun-efi.fd shimaa64.efi grubaa64.efi; do cmp -s "$VM/images/$f" "$W/images/$f" || fail="$fail $f"; done
 $B ssh 'cat > /tmp/vm-setup-compare.sh' < "$ROOT/vm/tests/vm-setup-compare.sh"
 $B ssh "sudo O=$O bash /tmp/vm-setup-compare.sh" > "$G/compare.txt" 2>&1 || true
 cat "$G/compare.txt"

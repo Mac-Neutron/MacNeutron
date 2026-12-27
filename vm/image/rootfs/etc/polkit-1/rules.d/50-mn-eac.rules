@@ -1,0 +1,11 @@
+// Allow the unprivileged guest user `mn` non-interactive transient systemd service
+// and pkexec elevation so EAC/Wine components can request root services cleanly.
+polkit.addRule(function(action, subject) {
+    if (subject.user == "mn" &&
+        (action.id == "org.freedesktop.systemd1.manage-units" ||
+         action.id == "org.freedesktop.systemd1.manage-unit-files" ||
+         action.id == "org.freedesktop.systemd1.reload-daemon" ||
+         action.id == "org.freedesktop.policykit.exec")) {
+        return polkit.Result.YES;
+    }
+});

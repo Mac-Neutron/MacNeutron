@@ -33,6 +33,19 @@ pub struct KrunTermSize {
 pub type KrunResult = u64;
 pub const KRUN_RESULT_SUCCESS: KrunResult = 0;
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct KrunBytesMut {
+    pub data: *mut u8,
+    pub len: usize,
+}
+
+pub const KRUN_ERROR_INPUT_BACKEND_UNSPECIFIED_ERROR: u64 = (16777245u64 << 32) | 1;
+pub const KRUN_ERROR_INPUT_BACKEND_METHOD_NOT_SUPPORTED: u64 = (16777245u64 << 32) | 2;
+pub const KRUN_ERROR_INPUT_BACKEND_INVALID_PARAM: u64 = (16777245u64 << 32) | 3;
+pub const KRUN_INPUT_BACKEND_TYPE_TAG: u32 = 16777246;
+pub const KRUN_INPUT_EVENT_SOURCE_TYPE_TAG: u32 = 16777247;
+
 // Opaque handles: the header typedefs these to void*.
 macro_rules! opaque {
     ($($n:ident),* $(,)?) => { $( #[repr(C)] pub struct $n { _private: [u8; 0] } )* };
@@ -55,6 +68,8 @@ opaque!(
     KrunDeviceManager,
     KrunError,
     KrunInputDevice,
+    KrunInputBackend,
+    KrunEventRx,
     KrunTpmDevice,
 );
 
@@ -141,13 +156,13 @@ extern "C" {
 
     pub fn krun_gpu_device_without_display(shm_size: usize) -> *mut KrunGpuDevice;
 
-    pub fn krun_input_device_new(
-        config_backend: *const c_void,
-        config_backend_size: usize,
-        event_provider_backend: *const c_void,
-        event_provider_backend_size: usize,
-        err_out: *mut *mut KrunError,
-    ) -> *mut KrunInputDevice;
+    pub fn krun_vtable_handle_new(
+        type_tag: u32,
+        vtable: *const c_void,
+        user_data: *const c_void,
+    ) -> *mut c_void;
+    pub fn krun_event_rx_from_fd(fd: c_int, read_size: usize, flags: u64) -> *mut KrunEventRx;
+    pub fn krun_input_device_new(backend: *mut KrunInputBackend) -> *mut KrunInputDevice;
     pub fn krun_tpm_device_new(
         backend: *const c_void,
         backend_size: usize,
@@ -182,6 +197,11 @@ extern "C" {
         cmdline: KrunStr,
         err_out: *mut *mut KrunError,
     ) -> *mut KrunPayload;
+    pub fn krun_payload_load_firmware(
+        firmware_path: KrunPath,
+        cmdline: KrunStr,
+        err_out: *mut *mut KrunError,
+    ) -> *mut KrunPayload;
 
     pub fn krun_vmm_builder_new() -> *mut KrunVmmBuilder;
     pub fn krun_vmm_builder_vcpus(
@@ -199,6 +219,12 @@ extern "C" {
         handle: *mut KrunVmmBuilder,
         devices: *mut KrunDeviceManager,
     );
+    pub fn krun_vmm_builder_add_serial_console(
+        handle: *mut KrunVmmBuilder,
+        input_fd: c_int,
+        output_fd: c_int,
+        err_out: *mut *mut KrunError,
+    ) -> KrunResult;
     pub fn krun_vmm_builder_build(
         handle: *mut KrunVmmBuilder,
         err_out: *mut *mut KrunError,
@@ -209,6 +235,7 @@ extern "C" {
     ) -> KrunResult;
 
     pub fn krun_set_trap_handler(fn_: Option<KrunTrapFn>, opaque: *mut c_void) -> i32;
+    pub fn krun_set_iommu_enabled(enabled: bool);
 }
 
 // ---- POSIX / libSystem ----

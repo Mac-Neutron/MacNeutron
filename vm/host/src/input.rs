@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-pub const MN_INPUT_ABS_MAX: u32 = 32767;
+pub const MN_INPUT_ABS_MAX: i32 = 32767;
 
 pub const EV_SYN: u16 = 0x00;
 pub const EV_KEY: u16 = 0x01;
@@ -20,18 +20,27 @@ pub const EV_ABS: u16 = 0x03;
 /// Number of queued input events; a full queue drops new ones (the guest isn't reading).
 pub const QUEUE: usize = 4096;
 
-pub const KRUN_INPUT_ERR_INVALID_PARAM: i32 = -4;
-pub const KRUN_INPUT_CONFIG_FEATURE_QUERY: u64 = 1;
-pub const KRUN_INPUT_EVENT_PROVIDER_FEATURE_QUEUE: u64 = 1;
+pub const KRUN_ERROR_INPUT_BACKEND_UNSPECIFIED_ERROR: u64 = (16777245u64 << 32) | 1;
+pub const KRUN_ERROR_INPUT_BACKEND_METHOD_NOT_SUPPORTED: u64 = (16777245u64 << 32) | 2;
+pub const KRUN_ERROR_INPUT_BACKEND_INVALID_PARAM: u64 = (16777245u64 << 32) | 3;
+pub const KRUN_INPUT_BACKEND_TYPE_TAG: u32 = 16777246;
+pub const KRUN_INPUT_EVENT_SOURCE_TYPE_TAG: u32 = 16777247;
 
 const DEVICE_NAME: &[u8] = b"MacNeutron VM input";
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct KrunBytesMut {
+    pub data: *mut u8,
+    pub len: usize,
+}
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct KrunInputEvent {
     pub ev_type: u16,
     pub code: u16,
-    pub value: u32,
+    pub value: i32,
 }
 
 #[repr(C)]
@@ -46,79 +55,242 @@ pub struct KrunInputDeviceIds {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct KrunInputAbsInfo {
-    pub min: u32,
-    pub max: u32,
-    pub fuzz: u32,
-    pub flat: u32,
-    pub res: u32,
+    pub min: i32,
+    pub max: i32,
+    pub fuzz: i32,
+    pub flat: i32,
+    pub res: i32,
 }
 
-pub type KrunInputCreateFn = unsafe extern "C" fn(
-    instance: *mut *mut c_void,
-    userdata: *const c_void,
-    reserved: *const c_void,
-) -> i32;
-pub type KrunInputDestroyFn = unsafe extern "C" fn(instance: *mut c_void) -> i32;
-pub type KrunInputGetReadyEfdFn = unsafe extern "C" fn(instance: *mut c_void) -> c_int;
-pub type KrunInputNextEventFn =
-    unsafe extern "C" fn(instance: *mut c_void, out_event: *mut KrunInputEvent) -> i32;
+/// Host-provided libkrun entry points, so `input.rs` (also compiled as a lib for unit tests,
+/// where `libkrun.1.dylib` is not linked) never calls them directly. `main.rs` supplies the
+/// real ones; tests supply mocks. The pointer to this struct is passed as `user_data` to
+/// `vtable_handle_new`, so callbacks recover it from `self_data`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct KrunInputHostFns {
+    pub vtable_handle_new: unsafe extern "C" fn(u32, *const c_void, *const c_void) -> *mut c_void,
+    pub event_rx_from_fd: unsafe extern "C" fn(c_int, usize, u64) -> *mut c_void,
+}
 
-pub type KrunInputQueryDeviceNameFn =
-    unsafe extern "C" fn(instance: *mut c_void, name_buf: *mut u8, name_buf_len: usize) -> i32;
-pub type KrunInputQuerySerialNameFn =
-    unsafe extern "C" fn(instance: *mut c_void, name_buf: *mut u8, name_buf_len: usize) -> i32;
-pub type KrunInputQueryDeviceIdsFn =
-    unsafe extern "C" fn(instance: *mut c_void, ids: *mut KrunInputDeviceIds) -> i32;
-pub type KrunInputQueryEventCapabilitiesFn = unsafe extern "C" fn(
-    instance: *mut c_void,
+fn host_fns(self_data: *mut c_void) -> Option<&'static KrunInputHostFns> {
+    if self_data.is_null() {
+        return None;
+    }
+    // SAFETY: `self_data` was supplied by `init_backend` as a `&'static KrunInputHostFns`.
+    Some(unsafe { &*(self_data as *const KrunInputHostFns) })
+}
+
+fn clear_err_out(err_out: *mut *mut c_void) {
+    if !err_out.is_null() {
+        // SAFETY: caller provides a valid `*mut *mut c_void` slot.
+        unsafe { *err_out = ptr::null_mut() };
+    }
+}
+
+unsafe extern "C" fn noop_drop(_self_data: *mut c_void) {}
+
+unsafe extern "C" fn device_name(
+    _self_data: *mut c_void,
+    name_buf: KrunBytesMut,
+    result: *mut u8,
+    err_out: *mut *mut c_void,
+) -> u64 {
+    if result.is_null() {
+        return KRUN_ERROR_INPUT_BACKEND_INVALID_PARAM;
+    }
+    let k = if name_buf.data.is_null() {
+        0
+    } else {
+        DEVICE_NAME.len().min(name_buf.len).min(u8::MAX as usize)
+    };
+    if k > 0 {
+        // SAFETY: `name_buf.data` is non-null with at least `k` writable bytes.
+        unsafe { ptr::copy_nonoverlapping(DEVICE_NAME.as_ptr(), name_buf.data, k) };
+    }
+    // SAFETY: `result` was checked non-null.
+    unsafe { *result = k as u8 };
+    clear_err_out(err_out);
+    0
+}
+
+unsafe extern "C" fn serial_number(
+    _self_data: *mut c_void,
+    name_buf: KrunBytesMut,
+    result: *mut u8,
+    err_out: *mut *mut c_void,
+) -> u64 {
+    if result.is_null() {
+        return KRUN_ERROR_INPUT_BACKEND_INVALID_PARAM;
+    }
+    if name_buf.len > 0 && !name_buf.data.is_null() {
+        // SAFETY: `name_buf.data` is non-null with at least one writable byte.
+        unsafe { *name_buf.data = b'0' };
+        // SAFETY: `result` was checked non-null.
+        unsafe { *result = 1 };
+    } else {
+        // SAFETY: `result` was checked non-null.
+        unsafe { *result = 0 };
+    }
+    clear_err_out(err_out);
+    0
+}
+
+unsafe extern "C" fn device_ids(
+    _self_data: *mut c_void,
+    ids: *mut KrunInputDeviceIds,
+    err_out: *mut *mut c_void,
+) -> u64 {
+    if ids.is_null() {
+        return KRUN_ERROR_INPUT_BACKEND_INVALID_PARAM;
+    }
+    // SAFETY: `ids` was checked non-null and points to caller-owned `KrunInputDeviceIds`.
+    unsafe {
+        *ids = KrunInputDeviceIds {
+            bustype: 0x06, // BUS_VIRTUAL
+            vendor: 0x4d4e,
+            product: 1,
+            version: 1,
+        };
+    }
+    clear_err_out(err_out);
+    0
+}
+
+fn set_bit(bits: &mut [u8], bit: usize, used: &mut usize) {
+    let byte = bit / 8;
+    if byte >= bits.len() {
+        return;
+    }
+    bits[byte] |= 1u8 << (bit % 8);
+    if byte + 1 > *used {
+        *used = byte + 1;
+    }
+}
+
+unsafe extern "C" fn event_capabilities(
+    _self_data: *mut c_void,
     event_type: u8,
-    bitmap_buf: *mut u8,
-    bitmap_buf_len: usize,
-) -> i32;
-pub type KrunInputQueryAbsInfoFn = unsafe extern "C" fn(
-    instance: *mut c_void,
+    bitmap_buf: KrunBytesMut,
+    result: *mut u8,
+    err_out: *mut *mut c_void,
+) -> u64 {
+    if result.is_null() {
+        return KRUN_ERROR_INPUT_BACKEND_INVALID_PARAM;
+    }
+    if bitmap_buf.data.is_null() || bitmap_buf.len == 0 {
+        // SAFETY: `result` was checked non-null.
+        unsafe { *result = 0 };
+        clear_err_out(err_out);
+        return 0;
+    }
+    // SAFETY: caller provides writable `bitmap_buf` slice of `len` bytes.
+    let slice = unsafe { std::slice::from_raw_parts_mut(bitmap_buf.data, bitmap_buf.len) };
+    slice.fill(0);
+    let mut used = 0usize;
+    match u16::from(event_type) {
+        EV_KEY => {
+            for k in 1..0xf8 {
+                set_bit(slice, k, &mut used);
+            }
+            for b in 0x110..=0x114 {
+                set_bit(slice, b, &mut used);
+            }
+        }
+        EV_REL => {
+            for r in 0..=1 {
+                set_bit(slice, r, &mut used);
+            }
+            set_bit(slice, 6, &mut used);
+            set_bit(slice, 8, &mut used);
+        }
+        EV_ABS => {
+            set_bit(slice, 0, &mut used);
+            set_bit(slice, 1, &mut used);
+        }
+        _ => {}
+    }
+    // SAFETY: `result` was checked non-null.
+    unsafe { *result = used.min(u8::MAX as usize) as u8 };
+    clear_err_out(err_out);
+    0
+}
+
+unsafe extern "C" fn abs_info(
+    _self_data: *mut c_void,
     abs_axis: u8,
     abs_info: *mut KrunInputAbsInfo,
-) -> i32;
-pub type KrunInputQueryPropertiesFn =
-    unsafe extern "C" fn(instance: *mut c_void, bitmap_buf: *mut u8, bitmap_buf_len: usize) -> i32;
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct KrunInputConfigVtable {
-    pub destroy: Option<KrunInputDestroyFn>,
-    pub query_device_name: Option<KrunInputQueryDeviceNameFn>,
-    pub query_serial_name: Option<KrunInputQuerySerialNameFn>,
-    pub query_device_ids: Option<KrunInputQueryDeviceIdsFn>,
-    pub query_event_capabilities: Option<KrunInputQueryEventCapabilitiesFn>,
-    pub query_abs_info: Option<KrunInputQueryAbsInfoFn>,
-    pub query_properties: Option<KrunInputQueryPropertiesFn>,
+    _err_out: *mut *mut c_void,
+) -> u64 {
+    if abs_axis > 1 || abs_info.is_null() {
+        // Payload-free error: leave `*err_out` null per libkrun.h.
+        return KRUN_ERROR_INPUT_BACKEND_INVALID_PARAM;
+    }
+    // SAFETY: `abs_info` was checked non-null and points to caller-owned `KrunInputAbsInfo`.
+    unsafe {
+        *abs_info = KrunInputAbsInfo {
+            min: 0,
+            max: MN_INPUT_ABS_MAX,
+            fuzz: 0,
+            flat: 0,
+            res: 0,
+        };
+    }
+    0
 }
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct KrunInputConfig {
-    pub features: u64,
-    pub create_userdata: *mut c_void,
-    pub create: Option<KrunInputCreateFn>,
-    pub vtable: KrunInputConfigVtable,
+unsafe extern "C" fn properties(
+    _self_data: *mut c_void,
+    properties: KrunBytesMut,
+    result: *mut u8,
+    err_out: *mut *mut c_void,
+) -> u64 {
+    if result.is_null() {
+        return KRUN_ERROR_INPUT_BACKEND_INVALID_PARAM;
+    }
+    if properties.len > 0 && !properties.data.is_null() {
+        // SAFETY: caller provides writable `properties` buffer of `len` bytes.
+        unsafe { ptr::write_bytes(properties.data, 0, properties.len) };
+    }
+    // SAFETY: `result` was checked non-null.
+    unsafe { *result = 0 };
+    clear_err_out(err_out);
+    0
 }
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct KrunInputEventProviderVtable {
-    pub destroy: Option<KrunInputDestroyFn>,
-    pub get_ready_efd: Option<KrunInputGetReadyEfdFn>,
-    pub next_event: Option<KrunInputNextEventFn>,
+unsafe extern "C" fn create_event_source(
+    self_data: *mut c_void,
+    _err_out: *mut *mut c_void,
+) -> *mut c_void {
+    let Some(fns) = host_fns(self_data) else {
+        return ptr::null_mut();
+    };
+    // SAFETY: `fns.vtable_handle_new` has the declared C signature; the event-source vtable
+    // and `self_data` remain valid for the returned handle's lifetime.
+    unsafe {
+        (fns.vtable_handle_new)(
+            KRUN_INPUT_EVENT_SOURCE_TYPE_TAG,
+            (&EVENT_SOURCE_VTABLE as *const KrunInputEventSourceVtable).cast(),
+            self_data,
+        )
+    }
 }
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct KrunInputEventProvider {
-    pub features: u64,
-    pub create_userdata: *mut c_void,
-    pub create: Option<KrunInputCreateFn>,
-    pub vtable: KrunInputEventProviderVtable,
+unsafe extern "C" fn notification_event(
+    self_data: *mut c_void,
+    _err_out: *mut *mut c_void,
+) -> *mut c_void {
+    let Some(fns) = host_fns(self_data) else {
+        return ptr::null_mut();
+    };
+    let rd = WAKE_RD.load(Ordering::Acquire);
+    if rd < 0 {
+        return ptr::null_mut();
+    }
+    // `read_size` must be 0: libkrun's InputWorker rejects nonzero values and drains the
+    // wake pipe on empty via `next_event` instead.
+    // SAFETY: `fns.event_rx_from_fd` has the declared C signature.
+    unsafe { (fns.event_rx_from_fd)(rd, 0, 0) }
 }
 
 struct RingQueue {
@@ -130,16 +302,11 @@ struct RingQueue {
 impl RingQueue {
     const fn new() -> Self {
         Self {
-            entries: [KrunInputEvent {
-                ev_type: 0,
-                code: 0,
-                value: 0,
-            }; QUEUE],
+            entries: [KrunInputEvent { ev_type: 0, code: 0, value: 0 }; QUEUE],
             head: 0,
             tail: 0,
         }
     }
-
     fn push(&mut self, event: KrunInputEvent) -> bool {
         let len = self.tail.wrapping_sub(self.head) as usize;
         if len >= QUEUE {
@@ -150,7 +317,6 @@ impl RingQueue {
         self.tail = self.tail.wrapping_add(1);
         true
     }
-
     fn pop(&mut self) -> Option<KrunInputEvent> {
         if self.tail == self.head {
             return None;
@@ -232,11 +398,7 @@ fn ensure_wake_pipe() -> bool {
 pub extern "C" fn mn_input_post(ev_type: u16, code: u16, value: i32) {
     let room = {
         let mut q = lock_queue();
-        q.push(KrunInputEvent {
-            ev_type,
-            code,
-            value: value as u32,
-        })
+        q.push(KrunInputEvent { ev_type, code, value })
     };
     if room {
         let wr = WAKE_WR.load(Ordering::Acquire);
@@ -248,15 +410,11 @@ pub extern "C" fn mn_input_post(ev_type: u16, code: u16, value: i32) {
     }
 }
 
-/// libkrun's worker polls the wake fd and then takes events until there are none; it never reads
-/// the fd. So the last call drains it, and looks once more: an event posted meanwhile has its own
-/// byte still in the pipe, or is found.
-extern "C" fn input_next(_instance: *mut c_void, out: *mut KrunInputEvent) -> i32 {
-    if out.is_null() {
-        return KRUN_INPUT_ERR_INVALID_PARAM;
-    }
+/// Pops one event, draining the wake pipe on empty and looking once more: an event posted
+/// meanwhile has its own byte still in the pipe, or is found.
+fn pop_or_drain(out: *mut KrunInputEvent) -> bool {
     if pop(out) {
-        return 1;
+        return true;
     }
     let rd = WAKE_RD.load(Ordering::Acquire);
     if rd >= 0 {
@@ -273,134 +431,104 @@ extern "C" fn input_next(_instance: *mut c_void, out: *mut KrunInputEvent) -> i3
             break;
         }
     }
-    i32::from(pop(out))
+    pop(out)
 }
 
-extern "C" fn create(
-    instance: *mut *mut c_void,
-    _userdata: *const c_void,
-    _reserved: *const c_void,
-) -> i32 {
-    if instance.is_null() {
-        return KRUN_INPUT_ERR_INVALID_PARAM;
+unsafe extern "C" fn next_event(
+    _self_data: *mut c_void,
+    result_is_some: *mut bool,
+    result: *mut KrunInputEvent,
+    _err_out: *mut *mut c_void,
+) -> u64 {
+    if result_is_some.is_null() || result.is_null() {
+        return KRUN_ERROR_INPUT_BACKEND_INVALID_PARAM;
     }
-    // SAFETY: `instance` was checked non-null and points to caller-owned `*mut c_void`.
-    unsafe { *instance = ptr::null_mut() };
+    let got = pop_or_drain(result);
+    // SAFETY: `result_is_some` was checked non-null.
+    unsafe { *result_is_some = got };
     0
 }
 
-extern "C" fn ready_fd(_instance: *mut c_void) -> c_int {
-    WAKE_RD.load(Ordering::Acquire)
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct KrunInputBackendVtable {
+    pub _num_slots: u16,
+    pub _reserved1: u16,
+    pub _reserved2: u32,
+    pub drop: unsafe extern "C" fn(*mut c_void),
+    pub device_name: unsafe extern "C" fn(
+        *mut c_void,
+        KrunBytesMut,
+        *mut u8,
+        *mut *mut c_void,
+    ) -> u64,
+    pub serial_number: unsafe extern "C" fn(
+        *mut c_void,
+        KrunBytesMut,
+        *mut u8,
+        *mut *mut c_void,
+    ) -> u64,
+    pub device_ids: unsafe extern "C" fn(*mut c_void, *mut KrunInputDeviceIds, *mut *mut c_void) -> u64,
+    pub event_capabilities: unsafe extern "C" fn(
+        *mut c_void,
+        u8,
+        KrunBytesMut,
+        *mut u8,
+        *mut *mut c_void,
+    ) -> u64,
+    pub abs_info: unsafe extern "C" fn(
+        *mut c_void,
+        u8,
+        *mut KrunInputAbsInfo,
+        *mut *mut c_void,
+    ) -> u64,
+    pub properties: unsafe extern "C" fn(
+        *mut c_void,
+        KrunBytesMut,
+        *mut u8,
+        *mut *mut c_void,
+    ) -> u64,
+    pub create_event_source: unsafe extern "C" fn(*mut c_void, *mut *mut c_void) -> *mut c_void,
 }
 
-extern "C" fn name(_instance: *mut c_void, buf: *mut u8, len: usize) -> i32 {
-    if buf.is_null() || len == 0 {
-        return 0;
-    }
-    let k = DEVICE_NAME.len().min(len);
-    // SAFETY: `buf` is non-null with at least `len >= k` writable bytes and does not overlap static `DEVICE_NAME`.
-    unsafe { ptr::copy_nonoverlapping(DEVICE_NAME.as_ptr(), buf, k) };
-    k as i32
+pub static BACKEND_VTABLE: KrunInputBackendVtable = KrunInputBackendVtable {
+    _num_slots: 7,
+    _reserved1: 0,
+    _reserved2: 0,
+    drop: noop_drop,
+    device_name,
+    serial_number,
+    device_ids,
+    event_capabilities,
+    abs_info,
+    properties,
+    create_event_source,
+};
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct KrunInputEventSourceVtable {
+    pub _num_slots: u16,
+    pub _reserved1: u16,
+    pub _reserved2: u32,
+    pub drop: unsafe extern "C" fn(*mut c_void),
+    pub notification_event: unsafe extern "C" fn(*mut c_void, *mut *mut c_void) -> *mut c_void,
+    pub next_event: unsafe extern "C" fn(
+        *mut c_void,
+        *mut bool,
+        *mut KrunInputEvent,
+        *mut *mut c_void,
+    ) -> u64,
 }
 
-extern "C" fn serial(_instance: *mut c_void, buf: *mut u8, len: usize) -> i32 {
-    if buf.is_null() || len == 0 {
-        return 0;
-    }
-    // SAFETY: `buf` is non-null and `len >= 1`, so byte 0 is writable.
-    unsafe { *buf = b'0' };
-    1
-}
-
-extern "C" fn ids(_instance: *mut c_void, out: *mut KrunInputDeviceIds) -> i32 {
-    if out.is_null() {
-        return KRUN_INPUT_ERR_INVALID_PARAM;
-    }
-    // SAFETY: `out` was checked non-null and points to caller-owned `KrunInputDeviceIds`.
-    unsafe {
-        *out = KrunInputDeviceIds {
-            bustype: 0x06, // BUS_VIRTUAL
-            vendor: 0x4d4e,
-            product: 1,
-            version: 1,
-        };
-    }
-    0
-}
-
-fn set_bit(bits: &mut [u8], bit: usize, used: &mut usize) {
-    let byte = bit / 8;
-    if byte >= bits.len() {
-        return;
-    }
-    bits[byte] |= 1u8 << (bit % 8);
-    if byte + 1 > *used {
-        *used = byte + 1;
-    }
-}
-
-extern "C" fn capabilities(_instance: *mut c_void, ev_type: u8, bits: *mut u8, len: usize) -> i32 {
-    if bits.is_null() || len == 0 {
-        return 0;
-    }
-    // SAFETY: caller provides writable `bits` slice of `len` bytes.
-    let slice = unsafe { std::slice::from_raw_parts_mut(bits, len) };
-    slice.fill(0);
-    let mut used = 0usize;
-    match u16::from(ev_type) {
-        EV_KEY => {
-            // KEY_ESC to KEY_MICMUTE's block
-            for k in 1..0xf8 {
-                set_bit(slice, k, &mut used);
-            }
-            // BTN_LEFT to BTN_EXTRA
-            for b in 0x110..=0x114 {
-                set_bit(slice, b, &mut used);
-            }
-        }
-        EV_REL => {
-            // REL_X, REL_Y
-            for r in 0..=1 {
-                set_bit(slice, r, &mut used);
-            }
-            // REL_HWHEEL, REL_WHEEL
-            set_bit(slice, 6, &mut used);
-            set_bit(slice, 8, &mut used);
-        }
-        EV_ABS => {
-            // ABS_X, ABS_Y
-            set_bit(slice, 0, &mut used);
-            set_bit(slice, 1, &mut used);
-        }
-        _ => {}
-    }
-    used as i32
-}
-
-extern "C" fn abs_info(_instance: *mut c_void, axis: u8, out: *mut KrunInputAbsInfo) -> i32 {
-    if axis > 1 || out.is_null() {
-        return KRUN_INPUT_ERR_INVALID_PARAM;
-    }
-    // SAFETY: `out` was checked non-null and points to caller-owned `KrunInputAbsInfo`.
-    unsafe {
-        *out = KrunInputAbsInfo {
-            min: 0,
-            max: MN_INPUT_ABS_MAX,
-            fuzz: 0,
-            flat: 0,
-            res: 0,
-        };
-    }
-    0
-}
-
-extern "C" fn properties(_instance: *mut c_void, bits: *mut u8, len: usize) -> i32 {
-    if !bits.is_null() && len > 0 {
-        // SAFETY: caller provides writable `bits` buffer of `len` bytes.
-        unsafe { ptr::write_bytes(bits, 0, len) };
-    }
-    0
-}
+pub static EVENT_SOURCE_VTABLE: KrunInputEventSourceVtable = KrunInputEventSourceVtable {
+    _num_slots: 2,
+    _reserved1: 0,
+    _reserved2: 0,
+    drop: noop_drop,
+    notification_event,
+    next_event,
+};
 
 /// `MN_INPUT_SELFTEST=1` (`vm/tests/input.sh`, `input-wine.sh`, `turn.sh`): a fixed sequence 20 s
 /// after boot (or after `MN_INPUT_SELFTEST` seconds, when more than 1).
@@ -478,9 +606,13 @@ fn watch_capture(capture_file: CString) {
     }
 }
 
+
 /// Initializes the input backend (self-pipe, window sink hook, optional selftest, and capture
-/// watcher) and returns the config and event-provider descriptors for `krun_input_device_new`.
-pub fn init_backend(share: &CStr) -> Option<(KrunInputConfig, KrunInputEventProvider)> {
+/// watcher) and returns an owned `KrunInputBackend` handle for `krun_input_device_new`.
+pub fn init_backend(
+    share: &CStr,
+    host_fns: &'static KrunInputHostFns,
+) -> Option<*mut c_void> {
     type InputSinkFn = extern "C" fn(u16, u16, i32);
     type SetInputSinkFn = unsafe extern "C" fn(InputSinkFn);
 
@@ -514,40 +646,57 @@ pub fn init_backend(share: &CStr) -> Option<(KrunInputConfig, KrunInputEventProv
         std::thread::spawn(move || watch_capture(capture_cstr));
     }
 
-    let config = KrunInputConfig {
-        features: KRUN_INPUT_CONFIG_FEATURE_QUERY,
-        create_userdata: ptr::null_mut(),
-        create: Some(create),
-        vtable: KrunInputConfigVtable {
-            destroy: None,
-            query_device_name: Some(name),
-            query_serial_name: Some(serial),
-            query_device_ids: Some(ids),
-            query_event_capabilities: Some(capabilities),
-            query_abs_info: Some(abs_info),
-            query_properties: Some(properties),
-        },
+    // SAFETY: `host_fns` is `'static` and the backend vtable is a static; both outlive the handle.
+    let handle = unsafe {
+        (host_fns.vtable_handle_new)(
+            KRUN_INPUT_BACKEND_TYPE_TAG,
+            (&BACKEND_VTABLE as *const KrunInputBackendVtable).cast(),
+            (host_fns as *const KrunInputHostFns).cast(),
+        )
     };
-    let events = KrunInputEventProvider {
-        features: KRUN_INPUT_EVENT_PROVIDER_FEATURE_QUEUE,
-        create_userdata: ptr::null_mut(),
-        create: Some(create),
-        vtable: KrunInputEventProviderVtable {
-            destroy: None,
-            get_ready_efd: Some(ready_fd),
-            next_event: Some(input_next),
-        },
-    };
-
-    Some((config, events))
+    if handle.is_null() {
+        None
+    } else {
+        Some(handle)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::mem::{align_of, size_of};
+    use std::sync::atomic::{AtomicI32 as TestAtomicI32, AtomicU32, AtomicUsize};
 
     static GLOBAL_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    // Mock host fns recording calls.
+    static MOCK_LAST_TAG: AtomicU32 = AtomicU32::new(0);
+    static MOCK_LAST_VTABLE: AtomicUsize = AtomicUsize::new(0);
+    static MOCK_LAST_USER_DATA: AtomicUsize = AtomicUsize::new(0);
+    static MOCK_LAST_FD: TestAtomicI32 = TestAtomicI32::new(-999);
+    static MOCK_LAST_READ_SIZE: AtomicUsize = AtomicUsize::new(999);
+    static MOCK_LAST_FLAGS: AtomicUsize = AtomicUsize::new(999);
+
+    unsafe extern "C" fn mock_vtable_handle_new(
+        tag: u32,
+        vtable: *const c_void,
+        user_data: *const c_void,
+    ) -> *mut c_void {
+        MOCK_LAST_TAG.store(tag, Ordering::SeqCst);
+        MOCK_LAST_VTABLE.store(vtable as usize, Ordering::SeqCst);
+        MOCK_LAST_USER_DATA.store(user_data as usize, Ordering::SeqCst);
+        0x1234_5678usize as *mut c_void
+    }
+    unsafe extern "C" fn mock_event_rx_from_fd(fd: c_int, read_size: usize, flags: u64) -> *mut c_void {
+        MOCK_LAST_FD.store(fd, Ordering::SeqCst);
+        MOCK_LAST_READ_SIZE.store(read_size, Ordering::SeqCst);
+        MOCK_LAST_FLAGS.store(flags as usize, Ordering::SeqCst);
+        0x8765_4321usize as *mut c_void
+    }
+    static MOCK_HOST_FNS: KrunInputHostFns = KrunInputHostFns {
+        vtable_handle_new: mock_vtable_handle_new,
+        event_rx_from_fd: mock_event_rx_from_fd,
+    };
 
     fn reset_global_queue_and_drain_pipe() {
         {
@@ -556,7 +705,16 @@ mod tests {
             q.tail = 0;
         }
         let mut dummy = KrunInputEvent::default();
-        while input_next(ptr::null_mut(), &mut dummy) == 1 {}
+        let mut some = true;
+        while some {
+            some = false;
+            // SAFETY: test-local dummy pointers.
+            unsafe { next_event(ptr::null_mut(), &mut some, &mut dummy, ptr::null_mut()) };
+        }
+    }
+
+    fn bytes_mut(buf: &mut [u8]) -> KrunBytesMut {
+        KrunBytesMut { data: buf.as_mut_ptr(), len: buf.len() }
     }
 
     #[test]
@@ -567,58 +725,44 @@ mod tests {
         assert_eq!(align_of::<KrunInputDeviceIds>(), 2);
         assert_eq!(size_of::<KrunInputAbsInfo>(), 20);
         assert_eq!(align_of::<KrunInputAbsInfo>(), 4);
-        assert_eq!(size_of::<KrunInputConfigVtable>(), 7 * size_of::<usize>());
-        assert_eq!(size_of::<KrunInputConfig>(), 80);
+        assert_eq!(size_of::<KrunBytesMut>(), 2 * size_of::<usize>());
         assert_eq!(
-            size_of::<KrunInputEventProviderVtable>(),
-            3 * size_of::<usize>()
+            size_of::<KrunInputBackendVtable>(),
+            8 + 8 * size_of::<usize>()
         );
-        assert_eq!(size_of::<KrunInputEventProvider>(), 48);
+        assert_eq!(BACKEND_VTABLE._num_slots, 7);
+        assert_eq!(BACKEND_VTABLE._reserved1, 0);
+        assert_eq!(BACKEND_VTABLE._reserved2, 0);
+        assert_eq!(
+            size_of::<KrunInputEventSourceVtable>(),
+            8 + 3 * size_of::<usize>()
+        );
+        assert_eq!(EVENT_SOURCE_VTABLE._num_slots, 2);
+        assert_eq!(EVENT_SOURCE_VTABLE._reserved1, 0);
+        assert_eq!(EVENT_SOURCE_VTABLE._reserved2, 0);
+        assert_eq!(KRUN_INPUT_BACKEND_TYPE_TAG, 16777246);
+        assert_eq!(KRUN_INPUT_EVENT_SOURCE_TYPE_TAG, 16777247);
+        assert_eq!(KRUN_ERROR_INPUT_BACKEND_INVALID_PARAM, (16777245u64 << 32) | 3);
     }
 
     #[test]
     fn ring_push_pop_preserves_order_and_wraparound() {
         let mut ring = RingQueue::new();
         assert_eq!(ring.pop(), None);
-
         for i in 0..10u16 {
-            assert!(ring.push(KrunInputEvent {
-                ev_type: EV_KEY,
-                code: i,
-                value: u32::from(i),
-            }));
+            assert!(ring.push(KrunInputEvent { ev_type: EV_KEY, code: i, value: i32::from(i) }));
         }
         for i in 0..10u16 {
-            assert_eq!(
-                ring.pop(),
-                Some(KrunInputEvent {
-                    ev_type: EV_KEY,
-                    code: i,
-                    value: u32::from(i),
-                })
-            );
+            assert_eq!(ring.pop(), Some(KrunInputEvent { ev_type: EV_KEY, code: i, value: i32::from(i) }));
         }
         assert_eq!(ring.pop(), None);
-
-        // Verify wrapping u32 index behavior near u32::MAX.
         ring.head = u32::MAX - 2;
         ring.tail = u32::MAX - 2;
         for i in 0..5u16 {
-            assert!(ring.push(KrunInputEvent {
-                ev_type: EV_REL,
-                code: i,
-                value: 100 + u32::from(i),
-            }));
+            assert!(ring.push(KrunInputEvent { ev_type: EV_REL, code: i, value: 100 + i32::from(i) }));
         }
         for i in 0..5u16 {
-            assert_eq!(
-                ring.pop(),
-                Some(KrunInputEvent {
-                    ev_type: EV_REL,
-                    code: i,
-                    value: 100 + u32::from(i),
-                })
-            );
+            assert_eq!(ring.pop(), Some(KrunInputEvent { ev_type: EV_REL, code: i, value: 100 + i32::from(i) }));
         }
         assert_eq!(ring.pop(), None);
     }
@@ -627,246 +771,156 @@ mod tests {
     fn ring_overflow_drops_newest_events_cleanly() {
         let mut ring = RingQueue::new();
         for i in 0..QUEUE {
-            assert!(ring.push(KrunInputEvent {
-                ev_type: EV_ABS,
-                code: (i & 1) as u16,
-                value: i as u32,
-            }));
+            assert!(ring.push(KrunInputEvent { ev_type: EV_ABS, code: (i & 1) as u16, value: i as i32 }));
         }
-        // Capacity is 4096; any additional push must fail without overwriting older events.
         for extra in 0..16u32 {
-            assert!(!ring.push(KrunInputEvent {
-                ev_type: EV_KEY,
-                code: 99,
-                value: 9999 + extra,
-            }));
+            assert!(!ring.push(KrunInputEvent { ev_type: EV_KEY, code: 99, value: 9999 + extra as i32 }));
         }
         for i in 0..QUEUE {
-            assert_eq!(
-                ring.pop(),
-                Some(KrunInputEvent {
-                    ev_type: EV_ABS,
-                    code: (i & 1) as u16,
-                    value: i as u32,
-                })
-            );
+            assert_eq!(ring.pop(), Some(KrunInputEvent { ev_type: EV_ABS, code: (i & 1) as u16, value: i as i32 }));
         }
         assert_eq!(ring.pop(), None);
-        // Once drained, ring accepts new events again.
-        assert!(ring.push(KrunInputEvent {
-            ev_type: EV_SYN,
-            code: 0,
-            value: 0,
-        }));
-        assert_eq!(
-            ring.pop(),
-            Some(KrunInputEvent {
-                ev_type: EV_SYN,
-                code: 0,
-                value: 0,
-            })
-        );
+        assert!(ring.push(KrunInputEvent { ev_type: EV_SYN, code: 0, value: 0 }));
+        assert_eq!(ring.pop(), Some(KrunInputEvent { ev_type: EV_SYN, code: 0, value: 0 }));
     }
 
     #[test]
-    fn wake_pipe_readiness_and_drain_on_empty_in_input_next() {
+    fn wake_pipe_readiness_and_drain_on_empty_in_next_event() {
         let _guard = GLOBAL_TEST_LOCK.lock().unwrap();
         assert!(ensure_wake_pipe());
         reset_global_queue_and_drain_pipe();
-
-        let fd = ready_fd(ptr::null_mut());
+        let fd = WAKE_RD.load(Ordering::Acquire);
         assert!(fd >= 0);
-
-        // Pipe must be empty after reset (read returns -1 with EAGAIN).
         let mut probe = [0u8; 8];
         // SAFETY: `fd` is a valid nonblocking pipe read fd and `probe` is writable.
         let r = unsafe { libc::read(fd, probe.as_mut_ptr().cast::<c_void>(), probe.len()) };
         assert_eq!(r, -1);
         assert_eq!(last_errno(), libc::EAGAIN);
-
-        // Post two events: wake pipe receives 2 bytes and becomes readable.
         mn_input_post(EV_REL, 0, -42);
         mn_input_post(EV_SYN, 0, 0);
-
-        let mut pfd = libc::pollfd {
-            fd,
-            events: libc::POLLIN,
-            revents: 0,
-        };
+        let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
         // SAFETY: `pfd` points to 1 valid pollfd entry.
         assert_eq!(unsafe { libc::poll(&mut pfd, 1, 100) }, 1);
         assert_ne!(pfd.revents & libc::POLLIN, 0);
-
-        // First two calls pop the two events without draining the pipe yet.
         let mut ev = KrunInputEvent::default();
-        assert_eq!(input_next(ptr::null_mut(), &mut ev), 1);
-        assert_eq!(
-            ev,
-            KrunInputEvent {
-                ev_type: EV_REL,
-                code: 0,
-                value: (-42i32) as u32,
-            }
-        );
-        assert_eq!(input_next(ptr::null_mut(), &mut ev), 1);
-        assert_eq!(
-            ev,
-            KrunInputEvent {
-                ev_type: EV_SYN,
-                code: 0,
-                value: 0,
-            }
-        );
-
-        // Pipe still holds wake bytes until the empty call drains it.
+        let mut some = false;
+        // SAFETY: test-local pointers.
+        assert_eq!(unsafe { next_event(ptr::null_mut(), &mut some, &mut ev, ptr::null_mut()) }, 0);
+        assert!(some);
+        assert_eq!(ev, KrunInputEvent { ev_type: EV_REL, code: 0, value: -42 });
+        assert_eq!(unsafe { next_event(ptr::null_mut(), &mut some, &mut ev, ptr::null_mut()) }, 0);
+        assert!(some);
+        assert_eq!(ev, KrunInputEvent { ev_type: EV_SYN, code: 0, value: 0 });
         pfd.revents = 0;
         // SAFETY: `pfd` points to 1 valid pollfd entry.
         assert_eq!(unsafe { libc::poll(&mut pfd, 1, 0) }, 1);
-
-        // Third call finds queue empty, drains wake[0] until EAGAIN, re-checks pop -> returns 0.
-        assert_eq!(input_next(ptr::null_mut(), &mut ev), 0);
-
-        // Pipe is now drained and no longer readable.
+        assert_eq!(unsafe { next_event(ptr::null_mut(), &mut some, &mut ev, ptr::null_mut()) }, 0);
+        assert!(!some);
         pfd.revents = 0;
         // SAFETY: `pfd` points to 1 valid pollfd entry.
         assert_eq!(unsafe { libc::poll(&mut pfd, 1, 0) }, 0);
-
-        // If a wake byte was already in the pipe while an event is still queued, draining must
-        // happen on empty and re-check pop if an event arrived right before the second pop.
-        let wr = WAKE_WR.load(Ordering::Acquire);
-        assert!(wr >= 0);
-        let b = 0u8;
-        // SAFETY: `wr` is a valid nonblocking pipe write fd.
-        assert_eq!(
-            unsafe { libc::write(wr, (&b as *const u8).cast::<c_void>(), 1) },
-            1
-        );
-        assert_eq!(input_next(ptr::null_mut(), &mut ev), 0);
-        // SAFETY: `fd` is a valid nonblocking pipe read fd.
-        let after = unsafe { libc::read(fd, probe.as_mut_ptr().cast::<c_void>(), probe.len()) };
-        assert_eq!(after, -1);
-        assert_eq!(last_errno(), libc::EAGAIN);
+        // Null-pointer guards.
+        assert_eq!(unsafe { next_event(ptr::null_mut(), ptr::null_mut(), &mut ev, ptr::null_mut()) }, KRUN_ERROR_INPUT_BACKEND_INVALID_PARAM);
+        assert_eq!(unsafe { next_event(ptr::null_mut(), &mut some, ptr::null_mut(), ptr::null_mut()) }, KRUN_ERROR_INPUT_BACKEND_INVALID_PARAM);
     }
 
     #[test]
     fn capabilities_bitmasks_match_ev_key_rel_abs() {
         let mut bits = [0xAAu8; 64];
-
-        let used_key = capabilities(ptr::null_mut(), EV_KEY as u8, bits.as_mut_ptr(), bits.len());
-        // Highest bit set is 0x114 (276) -> byte 34, bit 4 -> used = 35.
-        assert_eq!(used_key, 35);
+        let mut result: u8 = 0xFF;
+        // SAFETY: test-local buffer/result.
+        assert_eq!(unsafe { event_capabilities(ptr::null_mut(), EV_KEY as u8, bytes_mut(&mut bits), &mut result, ptr::null_mut()) }, 0);
+        assert_eq!(result, 35);
         let has_bit = |buf: &[u8], bit: usize| (buf[bit / 8] & (1u8 << (bit % 8))) != 0;
         assert!(!has_bit(&bits, 0));
-        for k in 1..0xf8 {
-            assert!(has_bit(&bits, k), "missing KEY bit {k:#x}");
-        }
-        for k in 0xf8..0x110 {
-            assert!(!has_bit(&bits, k), "unexpected bit {k:#x}");
-        }
-        for b in 0x110..=0x114 {
-            assert!(has_bit(&bits, b), "missing BTN bit {b:#x}");
-        }
+        for k in 1..0xf8 { assert!(has_bit(&bits, k), "missing KEY bit {k:#x}"); }
+        for k in 0xf8..0x110 { assert!(!has_bit(&bits, k), "unexpected bit {k:#x}"); }
+        for b in 0x110..=0x114 { assert!(has_bit(&bits, b), "missing BTN bit {b:#x}"); }
         assert!(!has_bit(&bits, 0x115));
-
-        let used_rel = capabilities(ptr::null_mut(), EV_REL as u8, bits.as_mut_ptr(), bits.len());
-        // Highest bit is REL_WHEEL (8) -> byte 1, bit 0 -> used = 2.
-        assert_eq!(used_rel, 2);
-        assert!(has_bit(&bits, 0));
-        assert!(has_bit(&bits, 1));
-        assert!(!has_bit(&bits, 2));
-        assert!(has_bit(&bits, 6));
-        assert!(!has_bit(&bits, 7));
-        assert!(has_bit(&bits, 8));
-        assert!(!has_bit(&bits, 9));
-
-        let used_abs = capabilities(ptr::null_mut(), EV_ABS as u8, bits.as_mut_ptr(), bits.len());
-        assert_eq!(used_abs, 1);
-        assert!(has_bit(&bits, 0));
-        assert!(has_bit(&bits, 1));
-        assert!(!has_bit(&bits, 2));
-
-        let used_syn = capabilities(ptr::null_mut(), EV_SYN as u8, bits.as_mut_ptr(), bits.len());
-        assert_eq!(used_syn, 0);
+        assert_eq!(unsafe { event_capabilities(ptr::null_mut(), EV_REL as u8, bytes_mut(&mut bits), &mut result, ptr::null_mut()) }, 0);
+        assert_eq!(result, 2);
+        assert!(has_bit(&bits, 0) && has_bit(&bits, 1) && !has_bit(&bits, 2) && has_bit(&bits, 6) && !has_bit(&bits, 7) && has_bit(&bits, 8) && !has_bit(&bits, 9));
+        assert_eq!(unsafe { event_capabilities(ptr::null_mut(), EV_ABS as u8, bytes_mut(&mut bits), &mut result, ptr::null_mut()) }, 0);
+        assert_eq!(result, 1);
+        assert!(has_bit(&bits, 0) && has_bit(&bits, 1) && !has_bit(&bits, 2));
+        assert_eq!(unsafe { event_capabilities(ptr::null_mut(), EV_SYN as u8, bytes_mut(&mut bits), &mut result, ptr::null_mut()) }, 0);
+        assert_eq!(result, 0);
         assert!(bits.iter().all(|&b| b == 0));
-
-        // Short buffer truncates cleanly without out-of-bounds writes.
         let mut tiny = [0xFFu8; 2];
-        let used_tiny = capabilities(ptr::null_mut(), EV_KEY as u8, tiny.as_mut_ptr(), tiny.len());
-        assert_eq!(used_tiny, 2);
+        assert_eq!(unsafe { event_capabilities(ptr::null_mut(), EV_KEY as u8, bytes_mut(&mut tiny), &mut result, ptr::null_mut()) }, 0);
+        assert_eq!(result, 2);
         assert_eq!(tiny, [0xFE, 0xFF]);
     }
 
     #[test]
     fn abs_info_bounds_and_properties() {
-        let mut info = KrunInputAbsInfo {
-            min: 99,
-            max: 99,
-            fuzz: 99,
-            flat: 99,
-            res: 99,
-        };
-        assert_eq!(abs_info(ptr::null_mut(), 0, &mut info), 0);
-        assert_eq!(
-            info,
-            KrunInputAbsInfo {
-                min: 0,
-                max: MN_INPUT_ABS_MAX,
-                fuzz: 0,
-                flat: 0,
-                res: 0,
-            }
-        );
-        assert_eq!(abs_info(ptr::null_mut(), 1, &mut info), 0);
+        let mut info = KrunInputAbsInfo { min: 99, max: 99, fuzz: 99, flat: 99, res: 99 };
+        // SAFETY: test-local pointer; err_out must stay null on payload-free error.
+        let mut err: *mut c_void = 0x1111usize as *mut c_void;
+        assert_eq!(unsafe { abs_info(ptr::null_mut(), 0, &mut info, &mut err) }, 0);
+        assert_eq!(info, KrunInputAbsInfo { min: 0, max: MN_INPUT_ABS_MAX, fuzz: 0, flat: 0, res: 0 });
+        assert_eq!(unsafe { abs_info(ptr::null_mut(), 1, &mut info, ptr::null_mut()) }, 0);
         assert_eq!(info.max, 32767);
-        assert_eq!(
-            abs_info(ptr::null_mut(), 2, &mut info),
-            KRUN_INPUT_ERR_INVALID_PARAM
-        );
-
+        err = 0x1111usize as *mut c_void;
+        assert_eq!(unsafe { abs_info(ptr::null_mut(), 2, &mut info, &mut err) }, KRUN_ERROR_INPUT_BACKEND_INVALID_PARAM);
+        assert_eq!(err, 0x1111usize as *mut c_void);
+        assert_eq!(unsafe { abs_info(ptr::null_mut(), 0, ptr::null_mut(), ptr::null_mut()) }, KRUN_ERROR_INPUT_BACKEND_INVALID_PARAM);
         let mut props = [0xFFu8; 8];
-        assert_eq!(
-            properties(ptr::null_mut(), props.as_mut_ptr(), props.len()),
-            0
-        );
+        let mut result: u8 = 9;
+        assert_eq!(unsafe { properties(ptr::null_mut(), bytes_mut(&mut props), &mut result, ptr::null_mut()) }, 0);
+        assert_eq!(result, 0);
         assert!(props.iter().all(|&b| b == 0));
     }
 
     #[test]
-    fn name_serial_ids_and_create_callbacks() {
+    fn name_serial_ids_callbacks() {
         let mut buf = [0u8; 64];
-        let n = name(ptr::null_mut(), buf.as_mut_ptr(), buf.len());
-        assert_eq!(n, 19);
-        assert_eq!(&buf[..n as usize], b"MacNeutron VM input");
-
-        // Truncated buffer copies prefix without NUL requirement.
+        let mut result: u8 = 0;
+        // SAFETY: test-local buffer/result.
+        assert_eq!(unsafe { device_name(ptr::null_mut(), bytes_mut(&mut buf), &mut result, ptr::null_mut()) }, 0);
+        assert_eq!(result, 19);
+        assert_eq!(&buf[..result as usize], b"MacNeutron VM input");
         let mut short = [0u8; 4];
-        assert_eq!(name(ptr::null_mut(), short.as_mut_ptr(), short.len()), 4);
+        assert_eq!(unsafe { device_name(ptr::null_mut(), bytes_mut(&mut short), &mut result, ptr::null_mut()) }, 0);
+        assert_eq!(result, 4);
         assert_eq!(&short, b"MacN");
-
         let mut ser = [0u8; 4];
-        assert_eq!(serial(ptr::null_mut(), ser.as_mut_ptr(), ser.len()), 1);
+        assert_eq!(unsafe { serial_number(ptr::null_mut(), bytes_mut(&mut ser), &mut result, ptr::null_mut()) }, 0);
+        assert_eq!(result, 1);
         assert_eq!(ser[0], b'0');
-        assert_eq!(serial(ptr::null_mut(), ser.as_mut_ptr(), 0), 0);
-
+        assert_eq!(unsafe { serial_number(ptr::null_mut(), KrunBytesMut { data: ser.as_mut_ptr(), len: 0 }, &mut result, ptr::null_mut()) }, 0);
+        assert_eq!(result, 0);
         let mut dev_ids = KrunInputDeviceIds::default();
-        assert_eq!(ids(ptr::null_mut(), &mut dev_ids), 0);
-        assert_eq!(
-            dev_ids,
-            KrunInputDeviceIds {
-                bustype: 0x06,
-                vendor: 0x4d4e,
-                product: 1,
-                version: 1,
-            }
-        );
-
-        let mut inst = std::ptr::dangling_mut::<c_void>();
-        assert_eq!(create(&mut inst, ptr::null(), ptr::null()), 0);
-        assert!(inst.is_null());
+        assert_eq!(unsafe { device_ids(ptr::null_mut(), &mut dev_ids, ptr::null_mut()) }, 0);
+        assert_eq!(dev_ids, KrunInputDeviceIds { bustype: 0x06, vendor: 0x4d4e, product: 1, version: 1 });
+        assert_eq!(unsafe { device_ids(ptr::null_mut(), ptr::null_mut(), ptr::null_mut()) }, KRUN_ERROR_INPUT_BACKEND_INVALID_PARAM);
     }
 
     #[test]
-    fn init_backend_returns_valid_descriptors() {
+    fn create_event_source_and_notification_use_host_fns() {
+        let _guard = GLOBAL_TEST_LOCK.lock().unwrap();
+        assert!(ensure_wake_pipe());
+        let self_data = (&MOCK_HOST_FNS as *const KrunInputHostFns).cast::<c_void>().cast_mut();
+        // SAFETY: self_data is the mock host fns; return value is the mock sentinel.
+        let handle = unsafe { create_event_source(self_data, ptr::null_mut()) };
+        assert_eq!(handle as usize, 0x1234_5678);
+        assert_eq!(MOCK_LAST_TAG.load(Ordering::SeqCst), KRUN_INPUT_EVENT_SOURCE_TYPE_TAG);
+        assert_eq!(MOCK_LAST_VTABLE.load(Ordering::SeqCst), &EVENT_SOURCE_VTABLE as *const _ as usize);
+        assert_eq!(MOCK_LAST_USER_DATA.load(Ordering::SeqCst), self_data as usize);
+        assert!(unsafe { create_event_source(ptr::null_mut(), ptr::null_mut()) }.is_null());
+        let rx = unsafe { notification_event(self_data, ptr::null_mut()) };
+        assert_eq!(rx as usize, 0x8765_4321);
+        assert_eq!(MOCK_LAST_FD.load(Ordering::SeqCst), WAKE_RD.load(Ordering::Acquire));
+        assert_eq!(MOCK_LAST_READ_SIZE.load(Ordering::SeqCst), 0);
+        assert_eq!(MOCK_LAST_FLAGS.load(Ordering::SeqCst), 0);
+        // Vtables dispatch through the statics.
+        assert_eq!(unsafe { (BACKEND_VTABLE.create_event_source)(self_data, ptr::null_mut()) } as usize, 0x1234_5678);
+        assert_eq!(unsafe { (EVENT_SOURCE_VTABLE.notification_event)(self_data, ptr::null_mut()) } as usize, 0x8765_4321);
+        unsafe { noop_drop(ptr::null_mut()) };
+    }
+
+    #[test]
+    fn init_backend_returns_handle_via_host_fns() {
         let _guard = GLOBAL_TEST_LOCK.lock().unwrap();
         let dir = std::env::temp_dir().join(format!("mn-input-test-{}", std::process::id()));
         let traces = dir.join("traces");
@@ -874,31 +928,14 @@ mod tests {
         let capture = traces.join("capture");
         std::fs::write(&capture, b"1").unwrap();
         assert!(capture.exists());
-
         let share_cstr = CString::new(dir.to_string_lossy().as_bytes()).unwrap();
-        let (cfg, ev) = init_backend(&share_cstr).expect("init_backend failed");
-        assert!(
-            !capture.exists(),
-            "init_backend must unlink stale capture file"
-        );
+        let handle = init_backend(&share_cstr, &MOCK_HOST_FNS).expect("init_backend failed");
+        assert!(!capture.exists(), "init_backend must unlink stale capture file");
         let _ = std::fs::remove_dir_all(&dir);
-
-        assert_eq!(cfg.features, KRUN_INPUT_CONFIG_FEATURE_QUERY);
-        assert!(cfg.create.is_some());
-        assert!(cfg.vtable.destroy.is_none());
-        assert!(cfg.vtable.query_device_name.is_some());
-        assert!(cfg.vtable.query_serial_name.is_some());
-        assert!(cfg.vtable.query_device_ids.is_some());
-        assert!(cfg.vtable.query_event_capabilities.is_some());
-        assert!(cfg.vtable.query_abs_info.is_some());
-        assert!(cfg.vtable.query_properties.is_some());
-
-        assert_eq!(ev.features, KRUN_INPUT_EVENT_PROVIDER_FEATURE_QUEUE);
-        assert!(ev.create.is_some());
-        assert!(ev.vtable.destroy.is_none());
-        assert!(ev.vtable.get_ready_efd.is_some());
-        assert!(ev.vtable.next_event.is_some());
-
+        assert_eq!(handle as usize, 0x1234_5678);
+        assert_eq!(MOCK_LAST_TAG.load(Ordering::SeqCst), KRUN_INPUT_BACKEND_TYPE_TAG);
+        assert_eq!(MOCK_LAST_VTABLE.load(Ordering::SeqCst), &BACKEND_VTABLE as *const _ as usize);
+        assert_eq!(MOCK_LAST_USER_DATA.load(Ordering::SeqCst), &MOCK_HOST_FNS as *const _ as usize);
         reset_global_queue_and_drain_pipe();
     }
 }

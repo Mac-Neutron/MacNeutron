@@ -161,7 +161,7 @@ cp "$WORK/packages.lock" "$OUT/packages.lock"
 # from the same packages: recipe.py). Run before the root's other changes, which it then doesn't see.
 for m in proc sys dev; do sudo mount --bind "/$m" "$WORK/root/$m"; done
 sudo chroot "$WORK/root" dracut -q -f --no-hostonly --kver "$KVER" \
-  --add-drivers "virtio_mmio erofs overlay virtiofs" \
+  --add-drivers "virtio_mmio virtio_blk erofs overlay virtiofs efivarfs" \
   --omit "plymouth systemd-cryptsetup network nfs iscsi multipath lvm dm mdraid crypt" /tmp/mn-initramfs.img
 for m in proc sys dev; do sudo umount "$WORK/root/$m"; done
 sudo mv "$WORK/root/tmp/mn-initramfs.img" "$WORK/initramfs.img" && sudo chmod 644 "$WORK/initramfs.img"
@@ -169,6 +169,14 @@ sudo rm -f "$WORK/root/boot/initramfs-$KVER.img"  # kernel-core's own, never boo
 
 cp "$WORK/root/lib/modules/$KVER/vmlinuz" "$OUT/vmlinuz"
 sudo rm -f "$WORK/root/lib/modules/$KVER/vmlinuz"  # it boots from outside the image
+# Extract Fedora's signed EFI bootloaders for the ephemeral ESP before trimming EFI payloads from base.erofs.
+shim_efi=$(sudo find "$WORK/root/boot/efi/EFI/fedora" "$WORK/root/usr/lib/efi/shim" -name shimaa64.efi -size +0c 2>/dev/null | head -n 1 || true)
+grub_efi=$(sudo find "$WORK/root/boot/efi/EFI/fedora" "$WORK/root/usr/lib/efi/grub2" -name grubaa64.efi -size +0c 2>/dev/null | head -n 1 || true)
+[ -n "$shim_efi" ] || { echo "missing shimaa64.efi in $WORK/root" >&2; exit 1; }
+[ -n "$grub_efi" ] || { echo "missing grubaa64.efi in $WORK/root" >&2; exit 1; }
+sudo install -m 644 "$shim_efi" "$OUT/shimaa64.efi"
+sudo install -m 644 "$grub_efi" "$OUT/grubaa64.efi"
+sudo rm -rf "$WORK/root/boot/efi/EFI" "$WORK/root/usr/lib/efi" "$WORK/root/boot/grub2"
 # No machine identity: the builder's own would be every player's guest's (systemd makes one at each boot instead).
 sudo truncate -s 0 "$WORK/root/etc/machine-id"
 # The guest never runs rpm or dnf, and a Mac's setup (recipe.py) rebuilds the tree without their databases.
@@ -198,8 +206,29 @@ if [ "${MACNEUTRON_PROFILE:-std}" = p ]; then
     "$WORK/root/usr/libexec/mn-clock-sync" "$WORK/root/usr/libexec/mn-pad"
 fi
 "$WORK/root/usr/libexec/mn-pad" --selftest
-sudo systemctl --root="$WORK/root" enable mn-runner.service mn-tso-check.service mn-net.service
+sudo systemctl --root="$WORK/root" enable mn-runner.service mn-tso-check.service mn-net.service dbus-broker.service
+sudo test -e "$WORK/root/etc/systemd/system/dbus.service" || sudo ln -s /usr/lib/systemd/system/dbus-broker.service "$WORK/root/etc/systemd/system/dbus.service"
 sudo systemd-sysusers --root="$WORK/root"  # our mn user (rootfs/usr/lib/sysusers.d) in the image's passwd
+sudo grep -q '^polkitd:' "$WORK/root/etc/group" || { echo "missing polkitd group in $WORK/root/etc/group" >&2; exit 1; }
+sudo chown root:root "$WORK/root/etc/polkit-1" "$WORK/root/etc/polkit-1/rules.d/50-mn-eac.rules"
+sudo chmod 0755 "$WORK/root/etc/polkit-1"
+sudo chmod 0644 "$WORK/root/etc/polkit-1/rules.d/50-mn-eac.rules"
+sudo chown root:polkitd "$WORK/root/etc/polkit-1/rules.d" "$WORK/root/usr/share/polkit-1/rules.d"
+sudo chmod 0750 "$WORK/root/etc/polkit-1/rules.d"
+sudo chmod 0755 "$WORK/root/usr/share/polkit-1/rules.d"
+sudo test -f "$WORK/root/usr/bin/pkexec" || { echo "missing /usr/bin/pkexec" >&2; exit 1; }
+sudo chown root:root "$WORK/root/usr/bin/pkexec"
+sudo chmod 04755 "$WORK/root/usr/bin/pkexec"
+polkit_helper=""
+for cand in "$WORK/root/usr/lib/polkit-1/polkit-agent-helper-1" "$WORK/root/usr/libexec/polkit-agent-helper-1"; do
+  if sudo test -f "$cand"; then
+    polkit_helper="$cand"
+    break
+  fi
+done
+[ -n "$polkit_helper" ] || { echo "missing polkit-agent-helper-1 in $WORK/root" >&2; exit 1; }
+sudo chown root:root "$polkit_helper"
+sudo chmod 04755 "$polkit_helper"
 sudo systemd-hwdb update --root="$WORK/root"  # its scriptlet cannot write hwdb.bin inside the install root
 sudo rm -f "$OUT/base.erofs"; sudo mkfs.erofs -L mn-base -zlz4hc "$OUT/base.erofs" "$WORK/root" > /dev/null
 
@@ -217,7 +246,7 @@ state_template
 # measured runtime settings kept in MN_P_CMDLINE (§6).
 P_ARGS=
 [ "${MACNEUTRON_PROFILE:-std}" != p ] || P_ARGS=" quiet loglevel=0${MN_P_CMDLINE:+ $MN_P_CMDLINE}"
-printf '%s\n' "root=LABEL=mn-base rootfstype=erofs ro systemd.volatile=overlay lockdown=integrity sysctl.kernel.kexec_load_disabled=1 module.sig_enforce=1 rd.timeout=30 rd.shell=0 rd.emergency=reboot panic=5 console=hvc0 net.ifnames=0$P_ARGS" > "$OUT/cmdline.txt"
+printf '%s\n' "root=LABEL=mn-base rootfstype=erofs ro systemd.volatile=overlay lockdown=integrity sysctl.kernel.kexec_load_disabled=1 module.sig_enforce=1 iommu.passthrough=0 rd.timeout=30 rd.shell=0 rd.emergency=reboot panic=5 console=hvc0 net.ifnames=0$P_ARGS" > "$OUT/cmdline.txt"
 # What a Mac's setup rebuilds base.erofs and the initramfs from: recipes, the overlay and the package list.
 sudo python3 "$HERE/recipe.py" "$WORK/root" "$WORK/initramfs.img" "$KVER" "$OUT/setup" "$CACHE/base" "$CACHE/x86" \
   | tail -3

@@ -15,3 +15,7 @@ iproute
 # Development: traces the EAC bootstrapper's Linux system calls under FEX
 strace
 dracut
+dbus-broker
+shim-aa64
+grub2-efi-aa64
+polkit

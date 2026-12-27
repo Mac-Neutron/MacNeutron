@@ -14,10 +14,11 @@ trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/images" "$T/share"
 for f in vmlinuz initramfs.img base.erofs x86-64-rootfs.erofs wine.erofs state.img; do : > "$T/images/$f"; done
 echo "root=LABEL=mn-base lockdown=integrity module.sig_enforce=1" > "$T/images/cmdline.txt"
-run() { MN_VM_CMDLINE_EXTRA=$1 "$VM" --images "$T/images" --share "$T/share" --state "$T/images/state.img" \
+run() { MN_VM_IOMMU=0 MN_VM_CMDLINE_EXTRA=$1 "$VM" --images "$T/images" --share "$T/share" --state "$T/images/state.img" \
   --print-cmdline 2> "$T/err" || true; }
 base="root=LABEL=mn-base lockdown=integrity module.sig_enforce=1"
 fail=
+[ "$(MN_VM_CMDLINE_EXTRA='' "$VM" --images "$T/images" --share "$T/share" --state "$T/images/state.img" --print-cmdline 2> /dev/null)" = "$base iommu.passthrough=0" ] || fail="$fail iommu"
 [ "$(run 'nohz_full=1-17 rcu_nocbs=1-17')" = "$base nohz_full=1-17 rcu_nocbs=1-17" ] || fail="$fail allowed"
 for bad in 'lockdown=none' 'module.sig_enforce=0' 'nohz_full=1 init=/bin/sh' 'nohz_full=1;reboot' ''; do
   [ "$(run "$bad")" = "$base" ] || fail="$fail kept-$bad"
