@@ -11,9 +11,9 @@ use crate::types::{
     WmtcmdBlitCopyFromTextureToTexture, WmtcmdBlitCopyTexture, WmtcmdBlitFenceOp,
     WmtcmdBlitFillbuffer, WmtcmdBlitGenerateMipmaps, WmtcmdBlitResetcommands,
     WmtcmdBlitResolvecounters, WmtcmdComputeDispatch, WmtcmdComputeDispatchIndirect,
-    WmtcmdComputeExecutecommands, WmtcmdComputeFenceOp, WmtcmdComputeMemoryBarrier,
-    WmtcmdComputeSetbuffer, WmtcmdComputeSetbufferoffset, WmtcmdComputeSetbytes,
-    WmtcmdComputeSetpso, WmtcmdComputeSettexture, WmtcmdComputeUseresource,
+    WmtcmdComputeExecutecommands, WmtcmdComputeExecutecommandsIndirect, WmtcmdComputeFenceOp,
+    WmtcmdComputeMemoryBarrier, WmtcmdComputeSetbuffer, WmtcmdComputeSetbufferoffset,
+    WmtcmdComputeSetbytes, WmtcmdComputeSetpso, WmtcmdComputeSettexture, WmtcmdComputeUseresource,
     WmtcmdRenderDispatchThreadsPerTile, WmtcmdRenderDraw, WmtcmdRenderDrawIndexed,
     WmtcmdRenderDrawIndexedIndirect, WmtcmdRenderDrawIndirect, WmtcmdRenderDrawMeshthreadgroups,
     WmtcmdRenderDrawMeshthreadgroupsIndirect, WmtcmdRenderDxmtGeometryDraw,
@@ -21,13 +21,14 @@ use crate::types::{
     WmtcmdRenderDxmtGeometryDrawIndirect, WmtcmdRenderDxmtTessellationMeshDraw,
     WmtcmdRenderDxmtTessellationMeshDrawIndexed,
     WmtcmdRenderDxmtTessellationMeshDrawIndexedIndirect,
-    WmtcmdRenderDxmtTessellationMeshDrawIndirect, WmtcmdRenderExecutecommands, WmtcmdRenderFenceOp,
-    WmtcmdRenderMemoryBarrier, WmtcmdRenderSetblendcolor, WmtcmdRenderSetbuffer,
-    WmtcmdRenderSetbufferoffset, WmtcmdRenderSetbytes, WmtcmdRenderSetdepthstencilstate,
-    WmtcmdRenderSetdsso, WmtcmdRenderSetpso, WmtcmdRenderSetrasterizerstate,
-    WmtcmdRenderSetsampler, WmtcmdRenderSetscissorrect, WmtcmdRenderSetscissorrects,
-    WmtcmdRenderSetstencilref, WmtcmdRenderSettexture, WmtcmdRenderSetviewport,
-    WmtcmdRenderSetviewports, WmtcmdRenderSetvisibilitymode, WmtcmdRenderUseresource,
+    WmtcmdRenderDxmtTessellationMeshDrawIndirect, WmtcmdRenderExecutecommands,
+    WmtcmdRenderExecutecommandsIndirect, WmtcmdRenderFenceOp, WmtcmdRenderMemoryBarrier,
+    WmtcmdRenderSetblendcolor, WmtcmdRenderSetbuffer, WmtcmdRenderSetbufferoffset,
+    WmtcmdRenderSetbytes, WmtcmdRenderSetdepthstencilstate, WmtcmdRenderSetdsso,
+    WmtcmdRenderSetpso, WmtcmdRenderSetrasterizerstate, WmtcmdRenderSetsampler,
+    WmtcmdRenderSetscissorrect, WmtcmdRenderSetscissorrects, WmtcmdRenderSetstencilref,
+    WmtcmdRenderSettexture, WmtcmdRenderSetviewport, WmtcmdRenderSetviewports,
+    WmtcmdRenderSetvisibilitymode, WmtcmdRenderUseresource,
 };
 
 const fn empty() -> MnWmNode {
@@ -198,7 +199,7 @@ static BLIT: [MnWmNode; 14] = [
     ),
 ];
 
-static COMPUTE: [MnWmNode; 14] = [
+static COMPUTE: [MnWmNode; 15] = [
     // 0: WMTComputeCommandNop
     node_n(size_of::<WmtcmdBase>()),
     // 1: WMTComputeCommandDispatch
@@ -257,9 +258,18 @@ static COMPUTE: [MnWmNode; 14] = [
         size_of::<WmtcmdComputeExecutecommands>(),
         offset_of!(WmtcmdComputeExecutecommands, indirect_command_buffer),
     ),
+    // 14: WMTComputeCommandExecuteCommandsInBufferIndirect
+    node_n2(
+        size_of::<WmtcmdComputeExecutecommandsIndirect>(),
+        offset_of!(
+            WmtcmdComputeExecutecommandsIndirect,
+            indirect_command_buffer
+        ),
+        offset_of!(WmtcmdComputeExecutecommandsIndirect, indirect_range_buffer),
+    ),
 ];
 
-static RENDER: [MnWmNode; 50] = [
+static RENDER: [MnWmNode; 51] = [
     // 0: WMTRenderCommandNop
     node_n(size_of::<WmtcmdBase>()),
     // 1: WMTRenderCommandUseResource
@@ -501,6 +511,12 @@ static RENDER: [MnWmNode; 50] = [
         size_of::<WmtcmdRenderSetsampler>(),
         offset_of!(WmtcmdRenderSetsampler, sampler),
     ),
+    // 50: WMTRenderCommandExecuteCommandsInBufferIndirect
+    node_n2(
+        size_of::<WmtcmdRenderExecutecommandsIndirect>(),
+        offset_of!(WmtcmdRenderExecutecommandsIndirect, indirect_command_buffer),
+        offset_of!(WmtcmdRenderExecutecommandsIndirect, indirect_range_buffer),
+    ),
 ];
 
 /// Returns the node descriptor table and count for command encoder slot `36`, `37`, or `38`.
@@ -554,16 +570,25 @@ mod tests {
         unsafe {
             assert!(!mn_wm_nodes(36, &raw mut n).is_null());
             assert_eq!(n, 14);
-            assert!(!mn_wm_nodes(37, &raw mut n).is_null());
-            assert_eq!(n, 14);
+            let comp = mn_wm_nodes(37, &raw mut n);
+            assert!(!comp.is_null());
+            assert_eq!(n, 15);
+            assert_eq!(
+                (*comp.add(14)).size,
+                size_of::<WmtcmdComputeExecutecommandsIndirect>() as u16
+            );
             let render = mn_wm_nodes(38, &raw mut n);
             assert!(!render.is_null());
-            assert_eq!(n, 50);
+            assert_eq!(n, 51);
 
             assert_eq!((*render.add(26)).size, 0);
             assert_eq!((*render.add(27)).size, 0);
             assert_eq!((*render.add(28)).size, 0);
             assert_ne!((*render.add(49)).size, 0);
+            assert_eq!(
+                (*render.add(50)).size,
+                size_of::<WmtcmdRenderExecutecommandsIndirect>() as u16
+            );
 
             let cmd = WmtcmdRenderSetviewports {
                 h: WmtcmdBase {

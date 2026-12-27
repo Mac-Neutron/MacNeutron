@@ -1,11 +1,27 @@
 //! Direct3D notify queues, fence mirror slots, and Win32 relay events (`vm/d3d/host/events.c`).
+//!
+//! H1/H6 (Wave 5): the former single global `STATE` mutex is split by access pattern into
+//! three locks with the strict partial order `EVENTS_MAP -> {FENCE_TABLE, RELAY_LOCK}`
+//! (`FENCE_TABLE` and `RELAY_LOCK` are never held simultaneously):
+//! - `EVENTS_MAP` (RwLock): context membership — written only by attach/end (~1/session),
+//!   read by the per-present drawable counters and fence/relay lookups. O(1) lookup via a
+//!   64-slot direct-indexed fast table plus an overflow list.
+//! - `FENCE_TABLE` (RwLock): fence registrations — written by fence_new/gone/end, read
+//!   inline by fence_raise/fence_set (zero refcount churn: the read lock itself keeps the
+//!   entry's `Events` and mirror alive) and by relay arming/fire.
+//! - `RELAY_LOCK` (Mutex): relay list arm/disarm only — held for pointer writes; all heap
+//!   allocation (`relay_alloc`) happens outside every lock, and single-target relays use an
+//!   inline enum variant instead of a `Vec`.
+//!
+//! Reclamation stays refcount-based (`refs` + `put_n`): every reader that outlives a lock
+//! holds an explicit reference taken under a lock, so no epoch/hazard machinery is needed.
 
 use core::cell::UnsafeCell;
 use core::ffi::{c_int, c_void};
 use core::mem::size_of;
 use core::ptr;
-use core::sync::atomic::{AtomicI32, AtomicPtr, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use core::sync::atomic::{fence, AtomicI32, AtomicPtr, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use mn_metal_host::wm::types::{MnNotifyq, MnWmCtx, MN_NOTIFY_EVENT, MN_NOTIFY_SET};
 
@@ -30,6 +46,9 @@ extern "C" {
     fn mn_d3d_fence_completed(obj: *mut c_void) -> u64;
 }
 
+/// Direct-indexed `Events` slots for `ctx_id < EVENTS_MAP_FAST`; larger ids go to `overflow`.
+const EVENTS_MAP_FAST: usize = 64;
+
 struct Events {
     refs: AtomicI32,
     ctx_id: u32,
@@ -38,9 +57,22 @@ struct Events {
     shown_event: AtomicU64,
     hold: *mut c_void,
     slots: u64,
-    next: u64,
-    relays: *mut Relay,
+    /// Next free mirror slot; mutated only under `FENCE_TABLE` write (`mn_d3d_fence_new`).
+    next: UnsafeCell<u64>,
+    /// Armed relay list head; mutated only under `RELAY_LOCK`.
+    relays: UnsafeCell<*mut Relay>,
+    /// Set under `RELAY_LOCK` by `mn_d3d_events_end`; checked by `relay_arm_locked` so a
+    /// relay allocated concurrently with teardown is unlinked instead of armed (H6 hazard 4).
+    ended: UnsafeCell<bool>,
 }
+
+// SAFETY: `Events` membership is synchronized by `EVENTS_MAP`; `next` and fence-held refs by
+// `FENCE_TABLE`; `relays`/`ended` by `RELAY_LOCK`; `refs`/`shown_event`/`mirror` are atomics
+// with their own orderings. Pointers (`q`, `mirror`, `hold`) are immutable after attach.
+unsafe impl Send for Events {}
+// SAFETY: See above — every field is either atomic or confined to a lock that serializes
+// access for the lifetime of the `Events`.
+unsafe impl Sync for Events {}
 
 #[derive(Clone, Copy)]
 struct RelayTarget {
@@ -49,19 +81,37 @@ struct RelayTarget {
     value: u64,
 }
 
+/// H6: relays carry zero, one (the dominant `Queue::Signal` shape — no `Vec` heap alloc),
+/// or many targets. Immutable after arming under `RELAY_LOCK`.
+enum RelayTargets {
+    Empty,
+    One(RelayTarget),
+    Many(Vec<RelayTarget>),
+}
+
+impl RelayTargets {
+    fn as_slice(&self) -> &[RelayTarget] {
+        match self {
+            Self::Empty => &[],
+            Self::One(t) => core::slice::from_ref(t),
+            Self::Many(v) => v.as_slice(),
+        }
+    }
+}
+
 struct Relay {
     e: AtomicPtr<Events>,
     guest_event: u64,
     any: bool,
     prev: UnsafeCell<*mut Relay>,
     next: UnsafeCell<*mut Relay>,
-    targets: Vec<RelayTarget>,
+    targets: RelayTargets,
 }
 
-// SAFETY: `Relay.prev` and `Relay.next` are mutated exclusively under `STATE` mutex; `targets` is
-// immutable after arming under `STATE` mutex; `e` is atomic.
+// SAFETY: `Relay.prev` and `Relay.next` are mutated exclusively under `RELAY_LOCK`; `targets`,
+// `guest_event`, and `any` are immutable after arming under `RELAY_LOCK`; `e` is atomic.
 unsafe impl Sync for Relay {}
-// SAFETY: `Relay` pointers are transferred across threads via `MnWin32Handle` and `STATE`.
+// SAFETY: `Relay` pointers are transferred across threads via `MnWin32Handle` and `RELAY_LOCK`.
 unsafe impl Send for Relay {}
 
 struct Fence {
@@ -70,24 +120,60 @@ struct Fence {
     slot: u64,
 }
 
-struct EventsState {
-    all: Vec<*mut Events>,
-    fence_table: [Vec<Fence>; 256],
+// SAFETY: `Fence` entries are immutable after push and removed only under `FENCE_TABLE` write.
+unsafe impl Send for Fence {}
+// SAFETY: See above — entries are confined to `FENCE_TABLE`.
+unsafe impl Sync for Fence {}
+
+struct EventsMap {
+    fast: [*mut Events; EVENTS_MAP_FAST],
+    overflow: Vec<*mut Events>,
 }
 
-// SAFETY: All raw pointers in `EventsState` (`Events`, `Fence.obj`) are synchronized by `STATE`.
-unsafe impl Send for EventsState {}
+// SAFETY: `EventsMap` is confined to the `EVENTS_MAP` RwLock, which serializes membership.
+unsafe impl Send for EventsMap {}
+// SAFETY: See above.
+unsafe impl Sync for EventsMap {}
 
-static STATE: Mutex<EventsState> = Mutex::new(EventsState {
-    all: Vec::new(),
-    fence_table: [const { Vec::new() }; 256],
+struct FenceTable([Vec<Fence>; 256]);
+
+// SAFETY: `FenceTable` is confined to the `FENCE_TABLE` RwLock, which serializes entries.
+unsafe impl Send for FenceTable {}
+// SAFETY: See above.
+unsafe impl Sync for FenceTable {}
+
+static EVENTS_MAP: RwLock<EventsMap> = RwLock::new(EventsMap {
+    fast: [const { ptr::null_mut() }; EVENTS_MAP_FAST],
+    overflow: Vec::new(),
 });
+static FENCE_TABLE: RwLock<FenceTable> = RwLock::new(FenceTable([const { Vec::new() }; 256]));
+static RELAY_LOCK: Mutex<()> = Mutex::new(());
 static LIVE: AtomicI32 = AtomicI32::new(0);
 static FENCE_BUCKETS: [AtomicU32; 256] = [const { AtomicU32::new(0) }; 256];
 
 #[inline]
-fn lock_state() -> MutexGuard<'static, EventsState> {
-    STATE.lock().unwrap_or_else(|e| e.into_inner())
+fn lock_events_map() -> RwLockWriteGuard<'static, EventsMap> {
+    EVENTS_MAP.write().unwrap_or_else(|e| e.into_inner())
+}
+
+#[inline]
+fn read_events_map() -> RwLockReadGuard<'static, EventsMap> {
+    EVENTS_MAP.read().unwrap_or_else(|e| e.into_inner())
+}
+
+#[inline]
+fn lock_fence_table() -> RwLockWriteGuard<'static, FenceTable> {
+    FENCE_TABLE.write().unwrap_or_else(|e| e.into_inner())
+}
+
+#[inline]
+fn read_fence_table() -> RwLockReadGuard<'static, FenceTable> {
+    FENCE_TABLE.read().unwrap_or_else(|e| e.into_inner())
+}
+
+#[inline]
+fn lock_relay() -> MutexGuard<'static, ()> {
+    RELAY_LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 #[inline]
@@ -162,30 +248,43 @@ pub(crate) fn mn_win32_unref(h: *mut c_void) -> c_int {
     1
 }
 
+/// Drops `n` references on `e`, freeing it (and releasing its queue/blob hold) on the last.
+///
 /// # Safety
-/// `e` must be a valid `*mut Events` owning one reference to release.
-unsafe fn put(e: *mut Events) {
-    // SAFETY: `e` is valid while its reference count > 0.
-    if unsafe { (*e).refs.fetch_sub(1, Ordering::SeqCst) } != 1 {
+/// `e` must be a valid `*mut Events` owning at least `n` references to release.
+unsafe fn put_n(e: *mut Events, n: usize) {
+    // SAFETY: `e` is valid while its reference count >= n; `AcqRel` matches `Arc::drop` so the
+    // thread observing the final decrement synchronizes with every prior accessor's writes.
+    if unsafe { (*e).refs.fetch_sub(n as i32, Ordering::AcqRel) } != n as i32 {
         return;
     }
-    LIVE.fetch_sub(1, Ordering::SeqCst);
-    // SAFETY: Refcount reached 0; exclusive ownership to drop `Events` and release queue/blob hold.
-    let boxed = unsafe { Box::from_raw(e) };
-    // SAFETY: `boxed.q` and `boxed.hold` were created in `mn_d3d_events_attach`.
+    // SAFETY: Refcount reached 0 with `AcqRel` ordering; exclusive ownership to drop `Events`.
     unsafe {
+        fence(Ordering::Acquire);
+        LIVE.fetch_sub(1, Ordering::AcqRel);
+        let boxed = Box::from_raw(e);
+        // SAFETY: `boxed.q` and `boxed.hold` were created in `mn_d3d_events_attach`.
         mn_notifyq_put(boxed.q);
         mn_executor_blob_release(boxed.hold);
     }
 }
 
-fn of(state: &EventsState, ctx_id: u32) -> *mut Events {
-    state
-        .all
+#[inline]
+unsafe fn put(e: *mut Events) {
+    // SAFETY: Per `put_n`'s contract with `n == 1`.
+    unsafe { put_n(e, 1) }
+}
+
+/// O(1) context lookup under `EVENTS_MAP` (H1: replaces the linear `all` scan).
+fn map_get(map: &EventsMap, ctx_id: u32) -> *mut Events {
+    if ctx_id < EVENTS_MAP_FAST as u32 {
+        return map.fast[ctx_id as usize];
+    }
+    map.overflow
         .iter()
         .copied()
         .find(|&e| {
-            // SAFETY: Entries in `state.all` remain live until removed under `STATE`.
+            // SAFETY: Entries in `overflow` remain live until removed under `EVENTS_MAP`.
             unsafe { (*e).ctx_id == ctx_id }
         })
         .unwrap_or(ptr::null_mut())
@@ -194,7 +293,7 @@ fn of(state: &EventsState, ctx_id: u32) -> *mut Events {
 /// Returns the number of live context event states (used by tests).
 #[cfg_attr(not(test), unsafe(no_mangle))]
 pub extern "C" fn mn_d3d_events_live() -> c_int {
-    LIVE.load(Ordering::SeqCst)
+    LIVE.load(Ordering::Acquire)
 }
 
 /// Attaches a Direct3D notify queue and fence mirror blob to context `c`.
@@ -229,7 +328,7 @@ pub unsafe extern "C" fn mn_d3d_events_attach(
         return -1;
     }
 
-    LIVE.fetch_add(1, Ordering::SeqCst);
+    LIVE.fetch_add(1, Ordering::Relaxed);
     let e = Box::into_raw(Box::new(Events {
         refs: AtomicI32::new(1),
         ctx_id,
@@ -238,115 +337,156 @@ pub unsafe extern "C" fn mn_d3d_events_attach(
         shown_event: AtomicU64::new(0),
         hold,
         slots: mirror_len / 8,
-        next: MN_D3D_MIRROR_DRAWABLES as u64,
-        relays: ptr::null_mut(),
+        next: UnsafeCell::new(MN_D3D_MIRROR_DRAWABLES as u64),
+        relays: UnsafeCell::new(ptr::null_mut()),
+        ended: UnsafeCell::new(false),
     }));
 
     let old = {
-        let mut state = lock_state();
-        let old = state
-            .all
-            .iter()
-            .position(|&entry| {
-                // SAFETY: `entry` in `state.all` is live under `STATE`.
-                unsafe { (*entry).ctx_id == ctx_id }
-            })
-            .map(|idx| state.all.swap_remove(idx));
-        state.all.push(e);
+        let mut map = lock_events_map();
+        let old = if ctx_id < EVENTS_MAP_FAST as u32 {
+            let slot = &mut map.fast[ctx_id as usize];
+            let old = *slot;
+            *slot = e;
+            old
+        } else {
+            match map
+                .overflow
+                .iter()
+                .position(|&entry| {
+                    // SAFETY: `entry` in `overflow` is live under `EVENTS_MAP`.
+                    unsafe { (*entry).ctx_id == ctx_id }
+                }) {
+                Some(idx) => {
+                    let old = map.overflow.swap_remove(idx);
+                    map.overflow.push(e);
+                    old
+                }
+                None => {
+                    map.overflow.push(e);
+                    ptr::null_mut()
+                }
+            }
+        };
         old
     };
-    if let Some(old_e) = old {
-        // SAFETY: `old_e` owned one reference from `state.all`.
-        unsafe { put(old_e) };
+    if !old.is_null() {
+        // SAFETY: `old_e` owned one reference from the map.
+        unsafe { put(old) };
     }
     0
 }
 
 /// Tears down `ctx_id`'s notify queue, disarms pending relays, and removes its fences.
+///
+/// Lock order: `EVENTS_MAP`(W) held throughout; `FENCE_TABLE`(W) and `RELAY_LOCK` are taken
+/// and released sequentially inside it (never simultaneously), per the module-wide partial
+/// order. All `put_n` calls happen with zero locks held.
 #[cfg_attr(not(test), unsafe(no_mangle))]
 pub extern "C" fn mn_d3d_events_end(ctx_id: u32) {
     let mut e = ptr::null_mut();
     let mut drop_refs = 0usize;
     {
-        let mut state = lock_state();
-        if let Some(pos) = state.all.iter().position(|&entry| {
-            // SAFETY: `entry` in `state.all` is live under `STATE`.
+        let mut map = lock_events_map();
+        if ctx_id < EVENTS_MAP_FAST as u32 {
+            let slot = &mut map.fast[ctx_id as usize];
+            if !(*slot).is_null() {
+                e = *slot;
+                *slot = ptr::null_mut();
+            }
+        } else if let Some(pos) = map.overflow.iter().position(|&entry| {
+            // SAFETY: `entry` in `overflow` is live under `EVENTS_MAP`.
             unsafe { (*entry).ctx_id == ctx_id }
         }) {
-            e = state.all.swap_remove(pos);
+            e = map.overflow.swap_remove(pos);
         }
         if !e.is_null() {
-            // SAFETY: `e` is live until its `state.all` reference is dropped after unlock.
+            // SAFETY: `e` is live until its references are dropped after all locks release.
             unsafe {
                 if (*e).slots >= MN_D3D_MIRROR_DRAWABLES as u64 {
-                    let presented = (*(*e).mirror).load(Ordering::SeqCst);
+                    let presented = (*(*e).mirror).load(Ordering::Acquire);
                     if presented != 0 {
-                        let shown = (*(*e).mirror.add(1)).load(Ordering::SeqCst);
+                        let shown = (*(*e).mirror.add(1)).load(Ordering::Acquire);
                         eprintln!(
                             "mn-d3d: context {ctx_id}: {presented} drawables presented, {shown} shown"
                         );
                     }
                 }
-                let mut r = (*e).relays;
-                while !r.is_null() {
-                    let next = *(*r).next.get();
-                    *(*r).prev.get() = ptr::null_mut();
-                    *(*r).next.get() = ptr::null_mut();
-                    (*r).e.store(ptr::null_mut(), Ordering::Release);
-                    drop_refs += 1;
-                    r = next;
-                }
-                (*e).relays = ptr::null_mut();
             }
-            for (b, bucket) in state.fence_table.iter_mut().enumerate() {
-                let mut i = 0;
-                while i < bucket.len() {
-                    if bucket[i].e == e {
-                        bucket.swap_remove(i);
-                        FENCE_BUCKETS[b].fetch_sub(1, Ordering::Release);
-                        drop_refs += 1;
-                    } else {
-                        i += 1;
+            {
+                let mut table = lock_fence_table();
+                for (b, bucket) in table.0.iter_mut().enumerate() {
+                    let mut i = 0;
+                    while i < bucket.len() {
+                        if bucket[i].e == e {
+                            bucket.swap_remove(i);
+                            FENCE_BUCKETS[b].fetch_sub(1, Ordering::Release);
+                            drop_refs += 1;
+                        } else {
+                            i += 1;
+                        }
                     }
                 }
             }
-            drop_refs += 1;
+            {
+                let _relay = lock_relay();
+                // SAFETY: `RELAY_LOCK` is held and `e` is live.
+                unsafe {
+                    *(*e).ended.get() = true;
+                    let mut r = *(*e).relays.get();
+                    while !r.is_null() {
+                        let next = *(*r).next.get();
+                        *(*r).prev.get() = ptr::null_mut();
+                        *(*r).next.get() = ptr::null_mut();
+                        (*r).e.store(ptr::null_mut(), Ordering::Release);
+                        drop_refs += 1;
+                        r = next;
+                    }
+                    *(*e).relays.get() = ptr::null_mut();
+                }
+            }
+            drop_refs += 1; // the map's own reference
         }
     }
-    for _ in 0..drop_refs {
-        // SAFETY: Each count represents one reference on `e` (`all`, disarmed relay, or fence).
-        unsafe { put(e) };
+    if !e.is_null() {
+        // SAFETY: Each count represents one reference on `e` (map, fences, or disarmed relays).
+        unsafe { put_n(e, drop_refs) };
     }
 }
 
 /// Counts a drawable presented (`shown == 0`) or shown (`shown != 0`) in `ctx_id`'s mirror.
+///
+/// H1: the mirror counters and `shown_event` are now lock-free given the `EVENTS_MAP` read
+/// lock (O(1) lookup, `Release`/`Relaxed` orderings); the mutex is gone from the per-present
+/// path entirely. A late `shown` after `events_end` finds no entry and no-ops (hazard 1).
 #[cfg_attr(not(test), unsafe(no_mangle))]
 pub extern "C" fn mn_d3d_drawable(ctx_id: u32, shown: c_int) {
     let (e, ev) = {
-        let state = lock_state();
-        let e = of(&state, ctx_id);
+        let map = read_events_map();
+        let e = map_get(&map, ctx_id);
         if e.is_null() {
             return;
         }
-        // SAFETY: `e` is live under `STATE`.
+        // SAFETY: `e` is live under `EVENTS_MAP` read lock.
         unsafe {
             if (*e).slots >= MN_D3D_MIRROR_DRAWABLES as u64 {
                 let idx = usize::from(shown != 0);
-                (*(*e).mirror.add(idx)).fetch_add(1, Ordering::SeqCst);
+                // `Release` pairs with the guest's `Acquire` mirror reads (pacing/hooks).
+                (*(*e).mirror.add(idx)).fetch_add(1, Ordering::Release);
             }
             let ev = if shown != 0 {
-                (*e).shown_event.load(Ordering::SeqCst)
+                (*e).shown_event.load(Ordering::Relaxed)
             } else {
                 0
             };
             if ev != 0 {
-                (*e).refs.fetch_add(1, Ordering::SeqCst);
+                (*e).refs.fetch_add(1, Ordering::Relaxed);
             }
             (e, ev)
         }
     };
     if ev != 0 {
-        // SAFETY: `e` is held by the reference incremented under `STATE`.
+        // SAFETY: `e` is held by the reference incremented under `EVENTS_MAP`.
         unsafe {
             mn_notifyq_post((*e).q, MN_NOTIFY_SET, ev);
             put(e);
@@ -357,13 +497,14 @@ pub extern "C" fn mn_d3d_drawable(ctx_id: u32, shown: c_int) {
 /// Sets the guest event handle posted with `MN_NOTIFY_SET` whenever a drawable is shown.
 #[cfg_attr(not(test), unsafe(no_mangle))]
 pub extern "C" fn mn_d3d_shown_event(ctx_id: u32, guest_event: u64) -> c_int {
-    let state = lock_state();
-    let e = of(&state, ctx_id);
+    let map = read_events_map();
+    let e = map_get(&map, ctx_id);
     if e.is_null() {
         return -1;
     }
-    // SAFETY: `e` is live under `STATE`.
-    unsafe { (*e).shown_event.store(guest_event, Ordering::SeqCst) };
+    // SAFETY: `e` is live under `EVENTS_MAP` read lock; the token is an opaque guest handle
+    // with no host payload, and any post that consumes it carries its own `Release` ordering.
+    unsafe { (*e).shown_event.store(guest_event, Ordering::Relaxed) };
     0
 }
 
@@ -378,9 +519,12 @@ pub unsafe extern "C" fn mn_d3d_mirror_raise(slot: *mut u64, v: u64) {
     }
     // SAFETY: Caller guarantees `slot` points to an 8-byte aligned mirror slot word.
     let s = unsafe { AtomicU64::from_ptr(slot) };
-    let mut cur = s.load(Ordering::SeqCst);
+    // H1: the CAS-success `Release` is load-bearing — the guest reads mirror slots with
+    // `Acquire` and immediately reads GPU-written shared memory; the `Relaxed` load loop
+    // needs no total order (each CAS re-validates its own comparison).
+    let mut cur = s.load(Ordering::Relaxed);
     while cur < v {
-        match s.compare_exchange_weak(cur, v, Ordering::SeqCst, Ordering::SeqCst) {
+        match s.compare_exchange_weak(cur, v, Ordering::Release, Ordering::Relaxed) {
             Ok(_) => break,
             Err(actual) => cur = actual,
         }
@@ -394,18 +538,21 @@ pub unsafe extern "C" fn mn_d3d_mirror_raise(slot: *mut u64, v: u64) {
 #[cfg_attr(not(test), unsafe(no_mangle))]
 pub unsafe extern "C" fn mn_d3d_fence_new(ctx_id: u32, obj: *mut c_void, initial: u64) -> u64 {
     let mut slot = u64::MAX;
-    let mut state = lock_state();
-    let e = of(&state, ctx_id);
+    let map = read_events_map();
+    let e = map_get(&map, ctx_id);
     if !e.is_null() {
-        // SAFETY: `e` is live under `STATE`.
+        let mut table = lock_fence_table();
+        // SAFETY: `e` is live under `EVENTS_MAP`; `FENCE_TABLE`(W) serializes `next` and the push.
         unsafe {
-            if (*e).next < (*e).slots {
-                slot = (*e).next;
-                (*e).next += 1;
-                (*(*e).mirror.add(slot as usize)).store(initial, Ordering::SeqCst);
-                (*e).refs.fetch_add(1, Ordering::SeqCst);
+            let next = *(*e).next.get();
+            if next < (*e).slots {
+                slot = next;
+                *(*e).next.get() = next + 1;
+                // `Release` publishes the initial value before the sync reply that carries the slot.
+                (*(*e).mirror.add(slot as usize)).store(initial, Ordering::Release);
+                (*e).refs.fetch_add(1, Ordering::Relaxed);
                 let b = fence_bucket(obj);
-                state.fence_table[b].push(Fence { obj, e, slot });
+                table.0[b].push(Fence { obj, e, slot });
                 FENCE_BUCKETS[b].fetch_add(1, Ordering::Release);
             } else {
                 eprintln!(
@@ -416,20 +563,6 @@ pub unsafe extern "C" fn mn_d3d_fence_new(ctx_id: u32, obj: *mut c_void, initial
         }
     }
     slot
-}
-
-fn slot_of(state: &EventsState, obj: *mut c_void) -> Option<(*mut AtomicU64, *mut Events)> {
-    let b = fence_bucket(obj);
-    for f in &state.fence_table[b] {
-        if f.obj == obj {
-            // SAFETY: `f.e` is live while referenced in `fence_table`.
-            unsafe { (*f.e).refs.fetch_add(1, Ordering::SeqCst) };
-            // SAFETY: `f.slot < (*f.e).slots`, and `mirror` is held for `f.e`'s lifetime.
-            let slot_ptr = unsafe { (*f.e).mirror.add(f.slot as usize) };
-            return Some((slot_ptr, f.e));
-        }
-    }
-    None
 }
 
 /// Removes `obj` from the fence table on native fence destruction.
@@ -443,12 +576,12 @@ pub unsafe extern "C" fn mn_d3d_fence_gone(obj: *mut c_void) {
         return;
     }
     let put_e = {
-        let mut state = lock_state();
-        state.fence_table[b]
+        let mut table = lock_fence_table();
+        table.0[b]
             .iter()
             .position(|f| f.obj == obj)
             .map(|pos| {
-                let f = state.fence_table[b].swap_remove(pos);
+                let f = table.0[b].swap_remove(pos);
                 FENCE_BUCKETS[b].fetch_sub(1, Ordering::Release);
                 f.e
             })
@@ -459,48 +592,49 @@ pub unsafe extern "C" fn mn_d3d_fence_gone(obj: *mut c_void) {
     }
 }
 
-/// Raises the mirror slot of fence `obj` to at least `v`.
+/// H6: raises the mirror slot of fence `obj` to at least `v` — inline under a
+/// `FENCE_TABLE` read lock with zero refcount churn (the read lock keeps the entry's
+/// `Events` and mirror alive; removals need the write lock).
 ///
 /// # Safety
 /// `obj` must be a valid fence key pointer.
 #[cfg_attr(not(test), unsafe(no_mangle))]
 pub unsafe extern "C" fn mn_d3d_fence_raise(obj: *mut c_void, v: u64) {
-    let found = {
-        let state = lock_state();
-        slot_of(&state, obj)
-    };
-    if let Some((slot_ptr, e)) = found {
-        // SAFETY: `slot_ptr` points to an 8-byte aligned `AtomicU64` kept alive by `e`'s ref.
-        unsafe {
-            mn_d3d_mirror_raise(slot_ptr.cast::<u64>(), v);
-            put(e);
-        }
+    let b = fence_bucket(obj);
+    if FENCE_BUCKETS[b].load(Ordering::Acquire) == 0 {
+        return;
+    }
+    let table = read_fence_table();
+    // SAFETY: Entries are live under `FENCE_TABLE` read lock.
+    if let Some(f) = table.0[b].iter().find(|f| f.obj == obj) {
+        // SAFETY: `f.slot < (*f.e).slots`, and `f.e`'s mirror is held alive by the entry's ref.
+        unsafe { mn_d3d_mirror_raise((*f.e).mirror.add(f.slot as usize).cast::<u64>(), v) };
     }
 }
 
-/// Sets the mirror slot of fence `obj` to `v` (lower or higher, for CPU signals).
+/// H6: sets the mirror slot of fence `obj` to `v` (lower or higher, for CPU signals),
+/// inline under a `FENCE_TABLE` read lock with zero refcount churn.
 ///
 /// # Safety
 /// `obj` must be a valid fence key pointer.
 #[cfg_attr(not(test), unsafe(no_mangle))]
 pub unsafe extern "C" fn mn_d3d_fence_set(obj: *mut c_void, v: u64) {
-    let found = {
-        let state = lock_state();
-        slot_of(&state, obj)
-    };
-    if let Some((slot_ptr, e)) = found {
-        // SAFETY: `slot_ptr` is kept alive by `e`'s ref.
-        unsafe {
-            (*slot_ptr).store(v, Ordering::SeqCst);
-            put(e);
-        }
+    let b = fence_bucket(obj);
+    if FENCE_BUCKETS[b].load(Ordering::Acquire) == 0 {
+        return;
+    }
+    let table = read_fence_table();
+    // SAFETY: Entries are live under `FENCE_TABLE` read lock.
+    if let Some(f) = table.0[b].iter().find(|f| f.obj == obj) {
+        // SAFETY: `f.slot < (*f.e).slots`; `Release` pairs with the guest's `Acquire` mirror reads.
+        unsafe { (*(*f.e).mirror.add(f.slot as usize)).store(v, Ordering::Release) };
     }
 }
 
 /// # Safety
-/// Must be called with `STATE` lock held and `r` pointing to a valid `Relay`.
+/// Must be called with `RELAY_LOCK` held and `r` pointing to a valid `Relay`.
 unsafe fn disarm_locked(r: *mut Relay) -> *mut Events {
-    // SAFETY: Caller holds `STATE`, serializing access to `r.e`, `r.prev`, `r.next`, and `e.relays`.
+    // SAFETY: Caller holds `RELAY_LOCK`, serializing access to `r.e`, `r.prev`, `r.next`, and `e.relays`.
     unsafe {
         let e = (*r).e.load(Ordering::Relaxed);
         if !e.is_null() {
@@ -509,7 +643,7 @@ unsafe fn disarm_locked(r: *mut Relay) -> *mut Events {
             if !prev.is_null() {
                 *(*prev).next.get() = next;
             } else {
-                (*e).relays = next;
+                *(*e).relays.get() = next;
             }
             if !next.is_null() {
                 *(*next).prev.get() = prev;
@@ -525,37 +659,44 @@ unsafe fn disarm_locked(r: *mut Relay) -> *mut Events {
 unsafe extern "C" fn fire(ctx: *mut c_void) {
     let r = ctx.cast::<Relay>();
     let e = {
-        let state = lock_state();
-        // SAFETY: `r` is kept alive until final `mn_win32_unref` calls `end(r)`, and `STATE` is held.
-        let e = unsafe { disarm_locked(r) };
-        // SAFETY: `r.any` and `r.targets` are immutable after arming.
-        if !e.is_null() && unsafe { (*r).any } {
-            // SAFETY: `r.targets` is valid and immutable.
-            for t in unsafe { &(*r).targets } {
+        let _relay = lock_relay();
+        // SAFETY: `r` is kept alive until final `mn_win32_unref` calls `end(r)`, and `RELAY_LOCK` is held.
+        unsafe { disarm_locked(r) }
+    };
+    if e.is_null() {
+        return;
+    }
+    // SAFETY: `r.any`, `r.targets`, and `r.guest_event` are immutable after arming; `r` is
+    // alive because the caller of `fire` holds the relay handle's reference.
+    let any = unsafe { (*r).any };
+    if any {
+        // H6: `any` relays read live fence state; the `FENCE_TABLE` read lock keeps the
+        // matched entries (and their `Events`) alive for the scan.
+        let table = read_fence_table();
+        // SAFETY: `e` is kept alive by the reference `disarm_locked` returned; entries are
+        // live under the read lock.
+        unsafe {
+            for t in (*r).targets.as_slice() {
                 let b = fence_bucket(t.obj);
-                for f in &state.fence_table[b] {
+                for f in &table.0[b] {
                     if f.obj == t.obj && f.e == e {
-                        // SAFETY: `t.obj` is still in `fence_table` under `STATE`, so it is live.
-                        let done = unsafe { mn_d3d_fence_completed(t.obj) };
-                        // SAFETY: `t.slot` belongs to `e`, kept alive by the reference `disarm_locked` returned.
-                        unsafe { mn_d3d_mirror_raise(t.slot.cast::<u64>(), done) };
+                        let done = mn_d3d_fence_completed(t.obj);
+                        mn_d3d_mirror_raise(t.slot.cast::<u64>(), done);
                         break;
                     }
                 }
             }
         }
-        e
-    };
-    if e.is_null() {
-        return;
-    }
-    // SAFETY: `e` is kept alive by the reference taken from `disarm_locked` until `put(e)` below.
-    unsafe {
-        if !(*r).any {
-            for t in &(*r).targets {
+    } else {
+        // SAFETY: `t.slot` belongs to `e`, kept alive by the reference `disarm_locked` returned.
+        unsafe {
+            for t in (*r).targets.as_slice() {
                 mn_d3d_mirror_raise(t.slot.cast::<u64>(), t.value);
             }
         }
+    }
+    // SAFETY: `e` is kept alive by the reference taken from `disarm_locked` until `put(e)`.
+    unsafe {
         if (*r).guest_event != 0 {
             mn_notifyq_post((*e).q, MN_NOTIFY_EVENT, (*r).guest_event);
         }
@@ -568,8 +709,8 @@ unsafe extern "C" fn end(ctx: *mut c_void) {
     // SAFETY: `end` runs only when `MnWin32Handle.refs` drops to zero; Acquire pairs with disarm Release.
     if unsafe { !(*r).e.load(Ordering::Acquire).is_null() } {
         let e = {
-            let _state = lock_state();
-            // SAFETY: `STATE` is held and `r` is exclusively owned by `end`.
+            let _relay = lock_relay();
+            // SAFETY: `RELAY_LOCK` is held and `r` is exclusively owned by `end`.
             unsafe { disarm_locked(r) }
         };
         if !e.is_null() {
@@ -584,7 +725,7 @@ unsafe extern "C" fn end(ctx: *mut c_void) {
 fn relay_alloc(
     guest_event: u64,
     any: bool,
-    targets: Vec<RelayTarget>,
+    targets: RelayTargets,
 ) -> Option<(*mut Relay, *mut c_void)> {
     let r = Box::into_raw(Box::new(Relay {
         e: AtomicPtr::new(ptr::null_mut()),
@@ -604,18 +745,24 @@ fn relay_alloc(
 }
 
 /// # Safety
-/// Must be called with `STATE` held and valid `e` and `r`.
-unsafe fn relay_arm(e: *mut Events, r: *mut Relay) {
-    // SAFETY: Caller holds `STATE` and `e` is live.
+/// Must be called with `RELAY_LOCK` held, and `e` must be live (caller holds a reference).
+/// Returns `false` when the context ended concurrently (hazard 4) — the caller must then
+/// unref the unlinked handle and drop its reference.
+unsafe fn relay_arm_locked(e: *mut Events, r: *mut Relay) -> bool {
+    // SAFETY: Caller holds `RELAY_LOCK` and a reference on `e`.
     unsafe {
-        (*e).refs.fetch_add(1, Ordering::SeqCst);
-        *(*r).prev.get() = ptr::null_mut();
-        *(*r).next.get() = (*e).relays;
-        if !(*e).relays.is_null() {
-            *(*(*e).relays).prev.get() = r;
+        if *(*e).ended.get() {
+            return false;
         }
-        (*e).relays = r;
+        (*e).refs.fetch_add(1, Ordering::Relaxed);
+        *(*r).prev.get() = ptr::null_mut();
+        *(*r).next.get() = *(*e).relays.get();
+        if !(*(*e).relays.get()).is_null() {
+            *(*(*(*e).relays.get())).prev.get() = r;
+        }
+        *(*e).relays.get() = r;
         (*r).e.store(e, Ordering::Release);
+        true
     }
 }
 
@@ -637,43 +784,71 @@ pub unsafe extern "C" fn mn_d3d_event_relay_multi(
     } else {
         0
     };
-    let mut targets = Vec::new();
-    let e_found = {
-        let state = lock_state();
-        let e = of(&state, ctx_id);
-        if !e.is_null() {
-            for i in 0..n {
-                // SAFETY: `i < n` and caller guarantees `objs` and `values` hold `count` entries.
-                let (obj, val) = unsafe { (*objs.add(i), *values.add(i)) };
-                if obj.is_null() {
-                    continue;
-                }
-                let b = fence_bucket(obj);
-                for f in &state.fence_table[b] {
-                    if f.obj == obj && f.e == e {
-                        // SAFETY: `f.slot < (*e).slots` and `mirror` is owned by `e`.
-                        let slot = unsafe { (*e).mirror.add(f.slot as usize) };
-                        targets.push(RelayTarget {
-                            obj,
-                            slot,
-                            value: val,
-                        });
-                        break;
-                    }
+    // H6: lookup + temporary reference under read locks; all heap allocation happens
+    // outside every lock; arming takes `RELAY_LOCK` only for the pointer writes.
+    let e = {
+        let map = read_events_map();
+        let e = map_get(&map, ctx_id);
+        if e.is_null() {
+            eprintln!("mn-d3d: error: an event to set but no notify queue attached");
+            return ptr::null_mut();
+        }
+        // SAFETY: `e` is live under `EVENTS_MAP`; the bump keeps it alive through `relay_alloc`.
+        unsafe { (*e).refs.fetch_add(1, Ordering::Relaxed) };
+        let table = lock_fence_table();
+        let mut targets: Vec<RelayTarget> = Vec::new();
+        for i in 0..n {
+            // SAFETY: `i < n` and caller guarantees `objs` and `values` hold `count` entries.
+            let (obj, val) = unsafe { (*objs.add(i), *values.add(i)) };
+            if obj.is_null() {
+                continue;
+            }
+            let b = fence_bucket(obj);
+            for f in &table.0[b] {
+                if f.obj == obj && f.e == e {
+                    // SAFETY: `f.slot < (*e).slots` and `mirror` is owned by `e`.
+                    let slot = unsafe { (*e).mirror.add(f.slot as usize) };
+                    targets.push(RelayTarget {
+                        obj,
+                        slot,
+                        value: val,
+                    });
+                    break;
                 }
             }
-            let Some((r, h)) = relay_alloc(guest_event, any != 0, targets) else {
-                return ptr::null_mut();
-            };
-            // SAFETY: `STATE` is held and `e` is live.
-            unsafe { relay_arm(e, r) };
-            return h;
         }
-        e
+        let targets = match targets.len() {
+            0 => RelayTargets::Empty,
+            1 => {
+                // SAFETY: `targets` holds exactly one element.
+                RelayTargets::One(unsafe { *targets.get_unchecked(0) })
+            }
+            _ => RelayTargets::Many(targets),
+        };
+        (e, targets)
     };
-    let _ = e_found;
-    eprintln!("mn-d3d: error: an event to set but no notify queue attached");
-    ptr::null_mut()
+    let (e, targets) = e;
+    let Some((r, h)) = relay_alloc(guest_event, any != 0, targets) else {
+        // SAFETY: The temporary lookup reference is dropped; `e` survives on its other refs.
+        unsafe { put(e) };
+        return ptr::null_mut();
+    };
+    let armed = {
+        let _relay = lock_relay();
+        // SAFETY: `RELAY_LOCK` is held and `e` is live (temporary reference).
+        unsafe { relay_arm_locked(e, r) }
+    };
+    if !armed {
+        // SAFETY: `h` was never linked, so its `end` skips disarming; drop the lookup ref.
+        unsafe {
+            mn_win32_unref(h);
+            put(e);
+        }
+        return ptr::null_mut();
+    }
+    // SAFETY: Arming took its own reference on `e`; release the temporary lookup one.
+    unsafe { put(e) };
+    h
 }
 
 /// Creates a Win32 relay event for a single fence completion plus `guest_event`.
@@ -719,22 +894,52 @@ pub extern "C" fn mn_d3d_event_relay(ctx_id: u32, guest_event: u64) -> *mut c_vo
 
 /// Creates a pure mirror relay that raises `obj`'s mirror slot to `value` on completion.
 ///
+/// H6: the hot GPU-signal path (~30/frame) — bucket fast-skip, lookup + temporary reference
+/// under `FENCE_TABLE`(R), single-target relay with no `Vec` allocation, `relay_alloc` outside
+/// all locks, and `RELAY_LOCK` only for the arm pointer writes.
+///
 /// # Safety
 /// `obj` must be null or a valid fence pointer.
 #[cfg_attr(not(test), unsafe(no_mangle))]
 pub unsafe extern "C" fn mn_d3d_fence_relay(obj: *mut c_void, value: u64) -> *mut c_void {
-    let state = lock_state();
     let b = fence_bucket(obj);
-    let Some(f) = state.fence_table[b].iter().find(|f| f.obj == obj) else {
+    if FENCE_BUCKETS[b].load(Ordering::Acquire) == 0 {
+        return ptr::null_mut();
+    }
+    let found = {
+        let table = read_fence_table();
+        // SAFETY: Entries are live under `FENCE_TABLE` read lock.
+        let found = table.0[b].iter().find(|f| f.obj == obj).map(|f| {
+            // SAFETY: `f.slot < (*f.e).slots`; the bump keeps `f.e` alive through `relay_alloc`.
+            unsafe { (*f.e).refs.fetch_add(1, Ordering::Relaxed) };
+            (f.e, (*f.e).mirror.add(f.slot as usize))
+        });
+        found
+    };
+    let Some((e, slot)) = found else {
         return ptr::null_mut();
     };
-    // SAFETY: `f.slot < (*f.e).slots`.
-    let slot = unsafe { (*f.e).mirror.add(f.slot as usize) };
-    let Some((r, h)) = relay_alloc(0, false, vec![RelayTarget { obj, slot, value }]) else {
+    let Some((r, h)) = relay_alloc(0, false, RelayTargets::One(RelayTarget { obj, slot, value }))
+    else {
+        // SAFETY: The temporary lookup reference is dropped; `e` survives on its other refs.
+        unsafe { put(e) };
         return ptr::null_mut();
     };
-    // SAFETY: `STATE` is held and `f.e` is live.
-    unsafe { relay_arm(f.e, r) };
+    let armed = {
+        let _relay = lock_relay();
+        // SAFETY: `RELAY_LOCK` is held and `e` is live (temporary reference).
+        unsafe { relay_arm_locked(e, r) }
+    };
+    if !armed {
+        // SAFETY: `h` was never linked, so its `end` skips disarming; drop the lookup ref.
+        unsafe {
+            mn_win32_unref(h);
+            put(e);
+        }
+        return ptr::null_mut();
+    }
+    // SAFETY: Arming took its own reference on `e`; release the temporary lookup one.
+    unsafe { put(e) };
     h
 }
 

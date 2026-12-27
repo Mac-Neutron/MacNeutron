@@ -93,6 +93,8 @@ struct mn_d3d_args { uint32_t id, flags; uint64_t params; };
 /* A void method sent as a call (flushed, waited for) rather than queued: a descriptor write's MN_D3D_DESCRIPTORS=sync
  * (guest/proxy.cpp). */
 #define MN_D3D_ARG_SYNC 2u
+/* An HRESULT-returning method validated in the guest and queued asynchronously without waiting for a host reply. */
+#define MN_D3D_ARG_ASYNC 4u
 /* A piece of a dynamic resource's memory (IMTLD3D11ContextExt2::GetPieces's, M4 Task 8), as the host answers it: the
  * arena's (blob, offset), which the unix side makes the guest's address in blob (0: none, not in an arena). */
 struct mn_d3d_piece { uint64_t id, blob, offset; uint32_t row_pitch, depth_pitch; };

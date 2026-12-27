@@ -114,6 +114,91 @@ fn current_tid() -> usize {
     unsafe { libc::pthread_self() as usize }
 }
 
+#[cfg(target_arch = "aarch64")]
+fn wfxt_config() -> &'static (bool, u64) {
+    static CFG: OnceLock<(bool, u64)> = OnceLock::new();
+    CFG.get_or_init(|| {
+        extern "C" {
+            fn sysctlbyname(
+                name: *const c_char,
+                oldp: *mut c_void,
+                oldlenp: *mut usize,
+                newp: *const c_void,
+                newlen: usize,
+            ) -> c_int;
+        }
+        let mut val: i32 = 0;
+        let mut len = size_of::<i32>();
+        // SAFETY: `val` and `len` are valid stack outputs for a read-only sysctl query.
+        let has_wfxt = unsafe {
+            sysctlbyname(
+                c"hw.optional.arm.FEAT_WFxT".as_ptr(),
+                (&raw mut val).cast(),
+                &raw mut len,
+                ptr::null(),
+                0,
+            ) == 0
+                && val != 0
+        };
+        let freq: u64 = if has_wfxt {
+            let f: u64;
+            // SAFETY: Reading `cntfrq_el0` is unprivileged and side-effect-free on ARM64.
+            unsafe {
+                core::arch::asm!("mrs {0}, cntfrq_el0", out(reg) f, options(nomem, nostack, preserves_flags));
+            }
+            f
+        } else {
+            0
+        };
+        (has_wfxt && freq != 0, freq)
+    })
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+fn spin_wait_ring_head(hdr: &MnRing, seen_head: u64, remaining_ns: u64) {
+    let &(has_wfxt, freq) = wfxt_config();
+    if has_wfxt && remaining_ns > 0 {
+        let quantum_ns = remaining_ns.min(10_000);
+        let delta = ((quantum_ns as u128 * freq as u128) / 1_000_000_000u128).max(1) as u64;
+        let now_ticks: u64;
+        // SAFETY: Reading `cntvct_el0` is unprivileged and side-effect-free on ARM64.
+        unsafe {
+            core::arch::asm!("mrs {0}, cntvct_el0", out(reg) now_ticks, options(nomem, nostack, preserves_flags));
+        }
+        let deadline = now_ticks.wrapping_add(delta);
+        // SAFETY: `hdr.head` is a live 128-byte-aligned `AtomicU64`; `FEAT_WFxT` was verified via
+        // `sysctlbyname`; `ldxr` arms the cache-line monitor and `wfet` sleeps until a store or
+        // `deadline` ticks without modifying memory or stack state.
+        unsafe {
+            core::arch::asm!(
+                ".arch_extension wfxt",
+                "ldxr {cur}, [{ptr}]",
+                "cmp {cur}, {exp}",
+                "b.ne 2f",
+                "wfet {dl}",
+                "2:",
+                ptr = in(reg) hdr.head.as_ptr(),
+                exp = in(reg) seen_head,
+                dl = in(reg) deadline,
+                cur = out(reg) _,
+                options(nostack),
+            );
+        }
+    } else {
+        // SAFETY: `isb` is a short architectural pipeline pause with no memory/stack side effects.
+        unsafe {
+            core::arch::asm!("isb", options(nostack, preserves_flags));
+        }
+    }
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+#[inline]
+fn spin_wait_ring_head(_hdr: &MnRing, _seen_head: u64, _remaining_ns: u64) {
+    std::hint::spin_loop();
+}
+
 fn error(what: &str, a: u64, b: u64) {
     eprintln!("mn-executor: error: {what} ({a}, {b})");
 }
@@ -284,7 +369,7 @@ impl BlobTable {
     }
 }
 
-#[repr(align(64))]
+#[repr(align(128))]
 struct BlobShard {
     lock: RwLock<BlobTable>,
 }
@@ -356,6 +441,7 @@ struct Ring {
     holder: AtomicUsize,
     trap_waiting: AtomicI32,
     blob_id: u64,
+    blob_hold: *mut c_void,
     hdr: *mut MnRing,
     thread: Mutex<Option<JoinHandle<()>>>,
     wake_lock: Mutex<WakeState>,
@@ -372,21 +458,31 @@ struct Ring {
 }
 
 // SAFETY: `Ring` synchronizes all mutable fields via `drain_lock`, `wake_lock`, `thread`,
-// atomics, or single-owner ring execution; `hdr` points to an attached blob mapped until `stop()`.
+// atomics, or single-owner ring execution; `blob_hold` keeps the `Blob` mapping alive until
+// `Ring::drop`, so `hdr` remains valid for the entire lifetime of `Ring`.
 unsafe impl Send for Ring {}
-// SAFETY: Shared across consumer, vCPU drainer, predrainer, and snapshot callers with proper locking.
+// SAFETY: Shared across consumer, vCPU drainer, predrainer, and snapshot callers with proper
+// locking, while `blob_hold` guarantees the underlying `Blob` mapping outlives every `Arc<Ring>`.
 unsafe impl Sync for Ring {}
 
 impl Ring {
     #[inline]
     fn hdr(&self) -> &MnRing {
-        // SAFETY: `self.hdr` remains mapped while the ring is attached or in a drain/stop section.
+        // SAFETY: `self.blob_hold` retains a reference on the `Blob` until `Ring::drop`, so
+        // `self.hdr` stays mapped for as long as `&self` is alive.
         unsafe { &*self.hdr }
     }
 
     #[inline]
     fn state_ptr(&self) -> *mut c_void {
         self.state.get().cast::<c_void>()
+    }
+}
+
+impl Drop for Ring {
+    fn drop(&mut self) {
+        // SAFETY: `self.blob_hold` was acquired via `blob_hold` in `attach` and is owned uniquely by `self`.
+        unsafe { blob_release(self.blob_hold) };
     }
 }
 
@@ -903,15 +999,20 @@ fn run(state: &ExecutorState, r: &Ring, df: &mut DrainFields, rec: &MnRec) {
             (status as i64).wrapping_neg() as u64,
         );
     }
-    df.view.done(&mut df.tail);
+    // H4: only a publishing record creates a new completion to deliver; gating the fence +
+    // waiter check on it keeps the Dekker pair with `add_waiter` for every publishing record
+    // while skipping ~63/64 redundant `SeqCst` fences (see plan §4.1).
+    let published = df.view.done(&mut df.tail);
     r.finished.store(df.tail, Ordering::Release);
     if r.drained {
         return;
     }
-    fence(Ordering::SeqCst); // done_seq, then nwaiters: pairs with add_waiter
-    if r.nwaiters.load(Ordering::Relaxed) != 0 {
-        let mut w = lock_mutex(&r.wake_lock);
-        complete_waiters(state, r, &mut w, false);
+    if published {
+        fence(Ordering::SeqCst); // done_seq, then nwaiters: pairs with add_waiter
+        if r.nwaiters.load(Ordering::Relaxed) != 0 {
+            let mut w = lock_mutex(&r.wake_lock);
+            complete_waiters(state, r, &mut w, false);
+        }
     }
 }
 
@@ -921,7 +1022,11 @@ fn consume(state: &ExecutorState, r: Arc<Ring>) {
         pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     }
     let spin_ns = state.spin_ns.load(Ordering::Relaxed);
-    let mut idle = now_ns();
+    // H5: `idle` is armed lazily on the busy→idle transition (no per-record `now_ns()`), and
+    // the clock is read only every 64 spin iterations while idle. `spin_ns == 0` skips the
+    // spin block entirely, preserving exact 0-spin without the old per-iteration clock reads.
+    let mut idle: Option<u64> = None;
+    let mut spin_iters: u32 = 0;
     let pool_hooks = state.callbacks.load_pool();
     let progress_hook = state.callbacks.load_progress();
     let mut pool: Option<*mut c_void> = None;
@@ -959,7 +1064,7 @@ fn consume(state: &ExecutorState, r: Arc<Ring>) {
                     batch = 0;
                 }
             }
-            idle = now_ns();
+            idle = None;
             continue;
         }
         if r.stop.load(Ordering::SeqCst) {
@@ -985,9 +1090,36 @@ fn consume(state: &ExecutorState, r: Arc<Ring>) {
             }
             return;
         }
-        if now_ns().wrapping_sub(idle) < spin_ns {
-            std::hint::spin_loop();
-            continue;
+        if spin_ns > 0 {
+            let now = match idle {
+                None => {
+                    idle = Some(now_ns());
+                    spin_iters = 1;
+                    spin_wait_ring_head(df.view.hdr(), df.view.seen, spin_ns);
+                    continue;
+                }
+                Some(since) => {
+                    #[cfg(target_arch = "aarch64")]
+                    let check_clock = wfxt_config().0 || (spin_iters & 63) == 0;
+                    #[cfg(not(target_arch = "aarch64"))]
+                    let check_clock = (spin_iters & 63) == 0;
+                    spin_iters = spin_iters.wrapping_add(1);
+                    if check_clock {
+                        let elapsed = now_ns().wrapping_sub(since);
+                        if elapsed >= spin_ns {
+                            None
+                        } else {
+                            Some(spin_ns - elapsed)
+                        }
+                    } else {
+                        Some(spin_ns)
+                    }
+                }
+            };
+            if let Some(remaining) = now {
+                spin_wait_ring_head(df.view.hdr(), df.view.seen, remaining);
+                continue;
+            }
         }
         if let Some(progress) = progress_hook {
             // SAFETY: `r.state_ptr()` is valid for this consumer ring.
@@ -999,6 +1131,7 @@ fn consume(state: &ExecutorState, r: Arc<Ring>) {
             batch = 0;
         }
         if !df.view.try_park(df.tail) {
+            spin_iters = 0;
             continue;
         }
         let mut w = lock_mutex(&r.wake_lock);
@@ -1008,7 +1141,8 @@ fn consume(state: &ExecutorState, r: Arc<Ring>) {
         w.wake_pending = false;
         drop(w);
         df.view.unpark();
-        idle = now_ns();
+        idle = None;
+        spin_iters = 0;
     }
 }
 
@@ -1019,7 +1153,9 @@ fn wake(r: &Ring) {
 }
 
 fn attach(state: &ExecutorState, ctx_id: u32, blob_id: u64, drained: bool) {
-    let p = blob(ctx_id, blob_id, 0, MN_RING_BLOB_BYTES as u64);
+    let mut hold = ptr::null_mut();
+    // SAFETY: `hold` is a valid out-pointer; retains the ring mapping until `Ring::drop`.
+    let p = unsafe { blob_hold(ctx_id, blob_id, 0, MN_RING_BLOB_BYTES as u64, &raw mut hold) };
     if p.is_null() {
         error("attach: not a free ring blob", ctx_id as u64, blob_id);
         return;
@@ -1027,11 +1163,15 @@ fn attach(state: &ExecutorState, ctx_id: u32, blob_id: u64, drained: bool) {
     {
         let table = read_rwlock(&state.rings_lock);
         if table.find(ctx_id, blob_id).is_some() {
+            // SAFETY: `hold` was acquired above and is not yet transferred to a `Ring`.
+            unsafe { blob_release(hold) };
             error("attach: not a free ring blob", ctx_id as u64, blob_id);
             return;
         }
         let count = table.rings.iter().filter(|r| r.ctx_id == ctx_id).count();
         if count >= MN_MAX_RINGS {
+            // SAFETY: `hold` was acquired above and is not yet transferred to a `Ring`.
+            unsafe { blob_release(hold) };
             error(
                 "attach: the context has its maximum of rings",
                 ctx_id as u64,
@@ -1042,7 +1182,7 @@ fn attach(state: &ExecutorState, ctx_id: u32, blob_id: u64, drained: bool) {
     }
 
     let blob_u8 = p.cast::<u8>();
-    // SAFETY: `blob()` verified `p` spans at least `MN_RING_BLOB_BYTES`.
+    // SAFETY: `blob_hold()` verified `p` spans at least `MN_RING_BLOB_BYTES`.
     let view = unsafe { MnRingView::init(blob_u8) };
     let hdr = view.hdr;
 
@@ -1059,6 +1199,7 @@ fn attach(state: &ExecutorState, ctx_id: u32, blob_id: u64, drained: bool) {
         holder: AtomicUsize::new(0),
         trap_waiting: AtomicI32::new(0),
         blob_id,
+        blob_hold: hold,
         hdr,
         thread: Mutex::new(None),
         wake_lock: Mutex::new(WakeState {
@@ -1282,7 +1423,7 @@ fn drain_others(state: &ExecutorState, r: &Ring, include_queue_ops: bool) {
     let _restore = SkipGuard(prev_skip);
     let me = current_tid();
     for q in &list.0 {
-        if q.holder.load(Ordering::SeqCst) != me {
+        if !q.stopped.load(Ordering::Acquire) && q.holder.load(Ordering::SeqCst) != me {
             if q.in_sync_non_qop.load(Ordering::Acquire) != 0
                 && q.sync_non_qop_end.load(Ordering::Acquire) == q.hdr().head.load(Ordering::Acquire)
             {
@@ -1442,12 +1583,13 @@ fn predrain_one(state: &ExecutorState, q: &Ring, df: &mut DrainFields) -> u32 {
     let pool_hooks = state.callbacks.load_pool();
     let progress_hook = state.callbacks.load_progress();
     let is_qop_hook = state.callbacks.load_is_queue_op();
-    let pool = pool_hooks.map(|(push, _)| {
+    let mut pool = pool_hooks.map(|(push, _)| {
         // SAFETY: `pool_push` returns an opaque autorelease pool token.
         unsafe { push() }
     });
+    let mut batch: u32 = 0;
     let mut done: u32 = 0;
-    while done < 32
+    while done < 128
         && !q.stopped.load(Ordering::Acquire)
         && q.trap_waiting.load(Ordering::Acquire) == 0
     {
@@ -1478,6 +1620,18 @@ fn predrain_one(state: &ExecutorState, q: &Ring, df: &mut DrainFields) -> u32 {
                 unsafe { progress(q.ctx_id, q.state_ptr()) };
             }
         }
+        if let Some((push, pop)) = pool_hooks {
+            batch += 1;
+            if batch == 64 {
+                if let Some(p) = pool.take() {
+                    // SAFETY: `p` was returned by `pool_push` on this thread.
+                    unsafe { pop(p) };
+                }
+                // SAFETY: Refreshing batch pool on this thread.
+                pool = Some(unsafe { push() });
+                batch = 0;
+            }
+        }
     }
     if df.view.broken && !df.broken_said {
         df.broken_said = true;
@@ -1487,7 +1641,7 @@ fn predrain_one(state: &ExecutorState, q: &Ring, df: &mut DrainFields) -> u32 {
             q.blob_id,
         );
     }
-    if let (Some((_, pop)), Some(p)) = (pool_hooks, pool) {
+    if let (Some((_, pop)), Some(p)) = (pool_hooks, pool.take()) {
         // SAFETY: `p` was returned by `pool_push` on this thread.
         unsafe { pop(p) };
     }
@@ -1519,7 +1673,10 @@ fn predrain_pass(state: &ExecutorState, cursor: &mut usize, list: &mut Vec<Arc<R
     }
     let mut total: u32 = 0;
     for q in &*list {
-        if q.trap_waiting.load(Ordering::Acquire) == 0 && !idle(q) {
+        if !q.stopped.load(Ordering::Acquire)
+            && q.trap_waiting.load(Ordering::Acquire) == 0
+            && !idle(q)
+        {
             if let Some(mut guard) = try_take(q) {
                 if !q.stopped.load(Ordering::Acquire) {
                     total += predrain_one(state, q, &mut guard);
@@ -1993,7 +2150,7 @@ pub unsafe fn start_with_dxmt(
     }
 
     let pd = std::env::var("MN_EXECUTOR_PREDRAIN").ok();
-    if pd.as_deref() != Some("1") {
+    if pd.as_deref() == Some("0") {
         return;
     }
     let mut pd_guard = lock_mutex(&state.predrain_lock);
@@ -3612,6 +3769,332 @@ pub(crate) mod tests {
                     MN_RING_BLOB_BYTES as u64,
                 );
             }
+            start_with_dxmt(None, ptr::null(), mock_set_ops, mock_fence_done);
+        }
+    }
+
+    #[test]
+    fn predrain_default_on_disable_by_zero_and_slice_pool_refresh() {
+        let _lock = lock_mutex(&TEST_LOCK);
+
+        let hooks = MnExecutorHooks {
+            pool_push: Some(test_pool_push),
+            pool_pop: Some(test_pool_pop),
+            is_queue_op: Some(test_is_queue_op),
+            needs_drain_others: Some(test_needs_drain_others),
+            ..Default::default()
+        };
+
+        // 1. Unset MN_EXECUTOR_PREDRAIN enables predrain by default.
+        std::env::remove_var("MN_EXECUTOR_PREDRAIN");
+        std::env::set_var("MN_EXECUTOR_SPIN_US", "200");
+        PREDRAIN_WORK_COUNT.store(0, Ordering::SeqCst);
+        // SAFETY: Starts executor with predrain defaulted ON.
+        unsafe {
+            start_with_dxmt(
+                Some(queue_test_handler),
+                &raw const hooks,
+                mock_set_ops,
+                mock_fence_done,
+            );
+            ops().context_create.unwrap()(ops().ctx, 3);
+        }
+        assert!(exec().predrain_active.load(Ordering::Acquire));
+
+        let mut rp = GuestRing::attach(3, 610, true);
+        let rt = GuestRing::attach(3, 611, true);
+        for i in 0..4u64 {
+            rp.send_u64(OP_WORK, i);
+        }
+        trap(3, rt.blob_id);
+        for _ in 0..1000 {
+            if PREDRAIN_WORK_COUNT.load(Ordering::Acquire) >= 4 {
+                break;
+            }
+            std::thread::sleep(Duration::from_micros(500));
+        }
+        assert_eq!(PREDRAIN_WORK_COUNT.load(Ordering::Acquire), 4);
+        assert_eq!(rp.done_seq(), rp.seq);
+
+        // SAFETY: Cleans up context 3 and blobs.
+        unsafe {
+            ops().context_destroy.unwrap()(ops().ctx, 3);
+            ops().blob_destroyed.unwrap()(
+                ops().ctx,
+                3,
+                610,
+                rp.v.hdr.cast(),
+                MN_RING_BLOB_BYTES as u64,
+            );
+            ops().blob_destroyed.unwrap()(
+                ops().ctx,
+                3,
+                611,
+                rt.v.hdr.cast(),
+                MN_RING_BLOB_BYTES as u64,
+            );
+        }
+
+        // 2. MN_EXECUTOR_PREDRAIN=0 disables predrain.
+        std::env::set_var("MN_EXECUTOR_PREDRAIN", "0");
+        // SAFETY: Restarts executor with predrain disabled.
+        unsafe {
+            start_with_dxmt(
+                Some(queue_test_handler),
+                &raw const hooks,
+                mock_set_ops,
+                mock_fence_done,
+            );
+            ops().context_create.unwrap()(ops().ctx, 9);
+        }
+        assert!(!exec().predrain_active.load(Ordering::Acquire));
+
+        // 3. predrain_one drains up to 128 records per slice and refreshes pool every 64 records.
+        let mut rslice = GuestRing::attach(9, 612, true);
+        for i in 0..150u64 {
+            rslice.send_u64(OP_WORK, i);
+        }
+        let ring_arc = {
+            let table = read_rwlock(&exec().rings_lock);
+            table
+                .drained_vec
+                .iter()
+                .find(|(_, q)| q.ctx_id == 9 && q.blob_id == 612)
+                .map(|(_, q)| Arc::clone(q))
+                .expect("attached drained ring")
+        };
+
+        TLS_POOL_PUSHES.with(|c| c.set(0));
+        TLS_POOL_POPS.with(|c| c.set(0));
+        {
+            let mut guard = take(&ring_arc);
+            let first = predrain_one(exec(), &ring_arc, &mut guard);
+            let_go(&ring_arc, guard);
+            assert_eq!(first, 128);
+            assert_eq!(TLS_POOL_DEPTH.with(|c| c.get()), 0);
+            assert!(TLS_POOL_PUSHES.with(|c| c.get()) >= 2);
+            assert_eq!(
+                TLS_POOL_PUSHES.with(|c| c.get()),
+                TLS_POOL_POPS.with(|c| c.get())
+            );
+        }
+        {
+            let mut guard = take(&ring_arc);
+            let second = predrain_one(exec(), &ring_arc, &mut guard);
+            let_go(&ring_arc, guard);
+            assert_eq!(second, 22);
+            assert_eq!(TLS_POOL_DEPTH.with(|c| c.get()), 0);
+            assert_eq!(
+                TLS_POOL_PUSHES.with(|c| c.get()),
+                TLS_POOL_POPS.with(|c| c.get())
+            );
+        }
+        assert_eq!(rslice.done_seq(), rslice.seq);
+
+        // SAFETY: Destroys context 9, frees blob, and resets global executor callbacks.
+        unsafe {
+            ops().context_destroy.unwrap()(ops().ctx, 9);
+            ops().blob_destroyed.unwrap()(
+                ops().ctx,
+                9,
+                612,
+                rslice.v.hdr.cast(),
+                MN_RING_BLOB_BYTES as u64,
+            );
+            start_with_dxmt(None, ptr::null(), mock_set_ops, mock_fence_done);
+        }
+    }
+
+    #[test]
+    fn predrain_concurrent_ring_detach_and_blob_destroy_no_uaf() {
+        const CTX_ID: u32 = 10;
+
+        let _lock = lock_mutex(&TEST_LOCK);
+
+        let hooks = MnExecutorHooks {
+            pool_push: Some(test_pool_push),
+            pool_pop: Some(test_pool_pop),
+            is_queue_op: Some(test_is_queue_op),
+            needs_drain_others: Some(test_needs_drain_others),
+            ..Default::default()
+        };
+
+        std::env::remove_var("MN_EXECUTOR_PREDRAIN");
+        std::env::set_var("MN_EXECUTOR_SPIN_US", "200");
+        // SAFETY: Starts executor with predrain enabled under `TEST_LOCK`.
+        unsafe {
+            start_with_dxmt(
+                Some(queue_test_handler),
+                &raw const hooks,
+                mock_set_ops,
+                mock_fence_done,
+            );
+            ops().context_create.unwrap()(ops().ctx, CTX_ID);
+        }
+        assert!(exec().predrain_active.load(Ordering::Acquire));
+
+        let mut keeper = GuestRing::attach(CTX_ID, 900, true);
+        let keeper_ptr = keeper.v.hdr as usize;
+        let stop_keeper = Arc::new(AtomicBool::new(false));
+        let stop_keeper_c = Arc::clone(&stop_keeper);
+        let keeper_thread = std::thread::spawn(move || {
+            TLS_POOL_PUSHES.with(|c| c.set(0));
+            TLS_POOL_POPS.with(|c| c.set(0));
+            while !stop_keeper_c.load(Ordering::Acquire) {
+                keeper.send_u64(OP_WORK, 1);
+                trap(CTX_ID, keeper.blob_id);
+                assert_eq!(TLS_POOL_DEPTH.with(|c| c.get()), 0);
+                std::thread::yield_now();
+            }
+        });
+
+        let workers: Vec<_> = (0..4usize)
+            .map(|tid| {
+                std::thread::spawn(move || {
+                    TLS_POOL_PUSHES.with(|c| c.set(0));
+                    TLS_POOL_POPS.with(|c| c.set(0));
+                    let mut ptrs = Vec::with_capacity(50);
+                    for iter in 0..50u64 {
+                        let blob_id = 1000 + (tid as u64) * 100 + iter;
+                        let mut r = GuestRing::attach(CTX_ID, blob_id, true);
+                        let p = r.v.hdr.cast::<c_void>();
+                        for j in 0..4u64 {
+                            r.send_u64(OP_WORK, j);
+                        }
+                        if iter % 2 == 0 {
+                            trap(CTX_ID, r.blob_id);
+                        }
+                        ctrl(CTX_ID, MN_CTRL_RING_DETACH, r.blob_id, 0);
+                        // SAFETY: Destroying detached temporary ring blob.
+                        unsafe {
+                            ops().blob_destroyed.unwrap()(
+                                ops().ctx,
+                                CTX_ID,
+                                r.blob_id,
+                                p,
+                                MN_RING_BLOB_BYTES as u64,
+                            );
+                        }
+                        assert_eq!(TLS_POOL_DEPTH.with(|c| c.get()), 0);
+                        ptrs.push(p as usize);
+                    }
+                    ptrs
+                })
+            })
+            .collect();
+
+        let mut all_ptrs = Vec::with_capacity(201);
+        for w in workers {
+            all_ptrs.extend(w.join().unwrap());
+        }
+
+        stop_keeper.store(true, Ordering::Release);
+        keeper_thread.join().unwrap();
+        ctrl(CTX_ID, MN_CTRL_RING_DETACH, 900, 0);
+        // SAFETY: Destroying detached keeper ring blob.
+        unsafe {
+            ops().blob_destroyed.unwrap()(
+                ops().ctx,
+                CTX_ID,
+                900,
+                keeper_ptr as *mut c_void,
+                MN_RING_BLOB_BYTES as u64,
+            );
+        }
+        all_ptrs.push(keeper_ptr);
+
+        // Give predrain a brief settle if it momentarily held an `Arc<Ring>` clone.
+        let deadline = std::time::Instant::now() + Duration::from_millis(500);
+        while std::time::Instant::now() < deadline {
+            if all_ptrs.iter().all(|&p| !mapped(p as *mut c_void)) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        for &p in &all_ptrs {
+            assert!(!mapped(p as *mut c_void));
+        }
+
+        // SAFETY: Destroys context and shuts down predrain thread before releasing `TEST_LOCK`.
+        std::env::set_var("MN_EXECUTOR_PREDRAIN", "0");
+        unsafe {
+            ops().context_destroy.unwrap()(ops().ctx, CTX_ID);
+            start_with_dxmt(None, ptr::null(), mock_set_ops, mock_fence_done);
+        }
+    }
+
+    #[test]
+    fn executor_waiter_publish_gating_and_spin_zero_park() {
+        let _lock = lock_mutex(&TEST_LOCK);
+
+        GATE.store(false, Ordering::SeqCst);
+        FENCES_DONE.store(0, Ordering::SeqCst);
+        LAST_FENCE.store(0, Ordering::SeqCst);
+        std::env::set_var("MN_EXECUTOR_SPIN_US", "0");
+        std::env::set_var("MN_EXECUTOR_PREDRAIN", "0");
+        let hooks = MnExecutorHooks::default();
+        // SAFETY: Valid test handler, hooks, and mock callbacks.
+        unsafe {
+            start_with_dxmt(
+                Some(blocker_handler),
+                &raw const hooks,
+                mock_set_ops,
+                mock_fence_done,
+            );
+            ops().context_create.unwrap()(ops().ctx, 5);
+        }
+
+        let mut ring = GuestRing::attach(5, 60, false);
+        // Record 1 blocks the consumer inside `run()`; records 2..81 queue behind it, so
+        // nothing publishes until the gate opens (H4: in an async burst only record 64 and
+        // the catch-up at 81 publish `done_seq`).
+        ring.send_op(OP_BLOCK);
+        for _ in 0..80 {
+            ring.send_op(MN_OP_NOP);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+
+        // Waiters for an intermediate seq (30) and the final seq (81).
+        let before = FENCES_DONE.load(Ordering::SeqCst);
+        ctrl(5, MN_CTRL_WAIT, 60, 30);
+        // SAFETY: Mock fence submission resolving the pending `MN_CTRL_WAIT`.
+        unsafe { ops().fence.unwrap()(ops().ctx, 5, 0, 90) };
+        ctrl(5, MN_CTRL_WAIT, 60, 81);
+        // SAFETY: Mock fence submission resolving the pending `MN_CTRL_WAIT`.
+        unsafe { ops().fence.unwrap()(ops().ctx, 5, 0, 91) };
+        assert_eq!(FENCES_DONE.load(Ordering::SeqCst), before);
+        assert_eq!(ring.done_seq(), 0);
+
+        GATE.store(true, Ordering::Release);
+        for _ in 0..1000 {
+            if FENCES_DONE.load(Ordering::SeqCst) >= before + 2 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(FENCES_DONE.load(Ordering::SeqCst), before + 2);
+        assert_eq!(LAST_FENCE.load(Ordering::SeqCst), 91);
+        assert_eq!(ring.done_seq(), 81);
+
+        // H5: with `MN_EXECUTOR_SPIN_US=0` the idle consumer parks promptly (no spinning).
+        for _ in 0..1000 {
+            if ring.v.hdr().parked.load(Ordering::Relaxed) == 1 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(ring.v.hdr().parked.load(Ordering::Relaxed), 1);
+
+        // SAFETY: Destroys context 5, frees the ring blob, and resets global executor callbacks.
+        unsafe {
+            ops().context_destroy.unwrap()(ops().ctx, 5);
+            ops().blob_destroyed.unwrap()(
+                ops().ctx,
+                5,
+                ring.blob_id,
+                ring.v.hdr.cast(),
+                MN_RING_BLOB_BYTES as u64,
+            );
             start_with_dxmt(None, ptr::null(), mock_set_ops, mock_fence_done);
         }
     }

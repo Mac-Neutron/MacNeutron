@@ -53,19 +53,19 @@ pub const MN_PROBE_MAGIC: u64 = 0x4d4e_4458_4d54_0001;
 
 const MASK: usize = MN_RING_BYTES - 1;
 
-#[repr(C, align(64))]
+#[repr(C, align(128))]
 pub struct MnRing {
     pub head: AtomicU64,
-    _pad0: [u8; 56],
+    _pad0: [u8; 120],
     pub tail: AtomicU64,
-    _pad1: [u8; 56],
+    _pad1: [u8; 120],
     pub done_seq: AtomicU64,
-    _pad2: [u8; 56],
+    _pad2: [u8; 120],
     pub parked: AtomicU32,
-    _pad3: [u8; 60],
+    _pad3: [u8; 124],
     pub reply_len: AtomicU32,
     pub reply_status: AtomicI32,
-    _pad4: [u8; 56],
+    _pad4: [u8; 120],
 }
 
 #[repr(C)]
@@ -123,12 +123,12 @@ const _: () = {
     assert!(size_of::<MnRec>() == 16);
     assert!(size_of::<MnCtrl>() == 24);
     assert!(offset_of!(MnRing, head) == 0);
-    assert!(offset_of!(MnRing, tail) == 64);
-    assert!(offset_of!(MnRing, done_seq) == 128);
-    assert!(offset_of!(MnRing, parked) == 192);
-    assert!(offset_of!(MnRing, reply_len) == 256);
-    assert!(offset_of!(MnRing, reply_status) == 260);
-    assert!(size_of::<MnRing>() == 320);
+    assert!(offset_of!(MnRing, tail) == 128);
+    assert!(offset_of!(MnRing, done_seq) == 256);
+    assert!(offset_of!(MnRing, parked) == 384);
+    assert!(offset_of!(MnRing, reply_len) == 512);
+    assert!(offset_of!(MnRing, reply_status) == 516);
+    assert!(size_of::<MnRing>() == 640);
     assert!(size_of::<MnRing>() <= MN_RING_DATA);
     assert!(size_of::<MnTestFill>() == 32);
     assert!(size_of::<MnTestSum>() == 24);
@@ -242,20 +242,23 @@ impl MnRingView {
 
     /// Consumer: finishes `cur` (after any reply was written), advancing `*tail` and publishing
     /// `done_seq` and `tail` on sync records, every 64 records, or when caught up to `seen`.
-    pub fn done(&mut self, tail: &mut u64) {
+    /// Returns `true` iff `done_seq` and `tail` were published — callers gate their
+    /// completion-fence / waiter check on this (H4: ~63/64 async records publish nothing).
+    pub fn done(&mut self, tail: &mut u64) -> bool {
         let seq = self.cur.seq;
         let sync = (self.cur.op & MN_REC_SYNC) != 0;
         *tail += rec_size_u64(self.cur.len);
         if !sync {
             self.pending += 1;
             if self.pending < 64 && *tail != self.seen {
-                return;
+                return false;
             }
         }
         self.pending = 0;
         let hdr = self.hdr();
         hdr.done_seq.store(seq, Ordering::Release);
         hdr.tail.store(*tail, Ordering::Release);
+        true
     }
 
     /// Consumer: returns `true` if parked and no record arrived after `tail`; `false` if work arrived.
@@ -598,5 +601,53 @@ mod tests {
             assert!(cv.next(&mut tail).is_none());
             assert!(cv.broken);
         }
+    }
+
+    #[test]
+    fn ring_done_publish_gating() {
+        let blob = TestBlob::new();
+        blob.reset();
+        // SAFETY: `blob.0` is a valid ring blob for producer and consumer views.
+        let mut pv = unsafe { MnRingView::init(blob.0) };
+        // SAFETY: `blob.0` is a valid ring blob for the consumer view.
+        let mut cv = unsafe { MnRingView::init(blob.0) };
+
+        // Publish 100 async records up front so the consumer falls behind `seen` and the
+        // every-64 / catch-up publish rules are exercised deterministically (H4).
+        let mut head = 0u64;
+        for i in 1..=100u32 {
+            let r = pv.reserve(&mut head, 0).unwrap();
+            // SAFETY: `r` points to reserved ring record space.
+            unsafe {
+                (*r).op = MN_OP_NOP;
+                (*r).len = 0;
+                (*r).seq = i as u64;
+            }
+        }
+        pv.publish::<fn()>(head, None);
+
+        let mut tail = 0u64;
+        for i in 1..=100u64 {
+            let rec = cv.next(&mut tail).expect("record");
+            assert_eq!(rec.seq, i);
+            let published = cv.done(&mut tail);
+            // Records 1..63 defer (pending < 64, behind `seen`); record 64 publishes on the
+            // counter; 65..99 defer again; record 100 publishes on catch-up (`tail == seen`).
+            assert_eq!(published, i == 64 || i == 100, "record {i}");
+        }
+
+        // A sync record publishes immediately regardless of `pending`.
+        let r = pv.reserve(&mut head, 0).unwrap();
+        // SAFETY: `r` points to reserved ring record space.
+        unsafe {
+            (*r).op = MN_OP_NOP | MN_REC_SYNC;
+            (*r).len = 0;
+            (*r).seq = 101;
+        }
+        pv.publish::<fn()>(head, None);
+        let rec = cv.next(&mut tail).expect("sync record");
+        assert_eq!(rec.seq, 101);
+        assert!(cv.done(&mut tail));
+        assert_eq!(cv.hdr().done_seq.load(Ordering::Acquire), 101);
     }
 }

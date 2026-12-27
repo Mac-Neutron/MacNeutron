@@ -9,9 +9,9 @@ use super::htable::mn_ht_get;
 use super::invoke::mn_wm_invoke;
 use super::marshal::mn_wm_alloc;
 use super::types::{
-    MnHandle, MnWmCtx, MnWmNode, MnWmState, NtStatus, UnixcallGenericObjCmdNoret, WmtOrigin,
-    WmtScissorRect, WmtSize, WmtViewport, MN_HK_ANY, MN_HK_OBJC, MN_STATUS_INVALID_HANDLE,
-    MN_STATUS_INVALID_PARAMETER, MN_STATUS_UNSUCCESSFUL, MN_WM_MAX_NODES,
+    MN_HK_ANY, MN_HK_OBJC, MN_STATUS_INVALID_HANDLE, MN_STATUS_INVALID_PARAMETER,
+    MN_STATUS_UNSUCCESSFUL, MN_WM_MAX_NODES, MnHandle, MnWmCtx, MnWmNode, MnWmState, NtStatus,
+    UnixcallGenericObjCmdNoret, WmtOrigin, WmtScissorRect, WmtSize, WmtViewport,
 };
 
 #[inline]
@@ -322,6 +322,14 @@ struct WmtcmdComputeExecutecommands {
 }
 
 #[repr(C)]
+struct WmtcmdComputeExecutecommandsIndirect {
+    h: WmtcmdHeader,
+    indirect_command_buffer: u64,
+    indirect_range_buffer: u64,
+    indirect_range_offset: u64,
+}
+
+#[repr(C)]
 struct WmtcmdRenderUseresource {
     h: WmtcmdHeader,
     resource: u64,
@@ -627,6 +635,14 @@ struct WmtcmdRenderExecutecommands {
     length: u32,
 }
 
+#[repr(C)]
+struct WmtcmdRenderExecutecommandsIndirect {
+    h: WmtcmdHeader,
+    indirect_command_buffer: u64,
+    indirect_range_buffer: u64,
+    indirect_range_offset: u64,
+}
+
 pub(crate) static BLIT_NODES: [MnWmNode; 14] = [
     // 0: WMTBlitCommandNop
     node_n(size_of::<WmtcmdHeader>()),
@@ -705,7 +721,7 @@ pub(crate) static BLIT_NODES: [MnWmNode; 14] = [
     ),
 ];
 
-pub(crate) static COMPUTE_NODES: [MnWmNode; 14] = [
+pub(crate) static COMPUTE_NODES: [MnWmNode; 15] = [
     // 0: WMTComputeCommandNop
     node_n(size_of::<WmtcmdHeader>()),
     // 1: WMTComputeCommandDispatch
@@ -764,9 +780,18 @@ pub(crate) static COMPUTE_NODES: [MnWmNode; 14] = [
         size_of::<WmtcmdComputeExecutecommands>(),
         offset_of!(WmtcmdComputeExecutecommands, indirect_command_buffer),
     ),
+    // 14: WMTComputeCommandExecuteCommandsInBufferIndirect
+    node_n2(
+        size_of::<WmtcmdComputeExecutecommandsIndirect>(),
+        offset_of!(
+            WmtcmdComputeExecutecommandsIndirect,
+            indirect_command_buffer
+        ),
+        offset_of!(WmtcmdComputeExecutecommandsIndirect, indirect_range_buffer),
+    ),
 ];
 
-pub(crate) static RENDER_NODES: [MnWmNode; 50] = [
+pub(crate) static RENDER_NODES: [MnWmNode; 51] = [
     // 0: WMTRenderCommandNop
     node_n(size_of::<WmtcmdHeader>()),
     // 1: WMTRenderCommandUseResource
@@ -1008,6 +1033,12 @@ pub(crate) static RENDER_NODES: [MnWmNode; 50] = [
         size_of::<WmtcmdRenderSetsampler>(),
         offset_of!(WmtcmdRenderSetsampler, sampler),
     ),
+    // 50: WMTRenderCommandExecuteCommandsInBufferIndirect
+    node_n2(
+        size_of::<WmtcmdRenderExecutecommandsIndirect>(),
+        offset_of!(WmtcmdRenderExecutecommandsIndirect, indirect_command_buffer),
+        offset_of!(WmtcmdRenderExecutecommandsIndirect, indirect_range_buffer),
+    ),
 ];
 
 pub(crate) fn nodes_for_slot(slot: u32) -> &'static [MnWmNode] {
@@ -1174,7 +1205,7 @@ mod tests {
     use super::super::loader::mn_wm_funcs;
     use super::super::marshal::{mn_wm_ring_end, set_test_arena_for_state};
     use super::super::types::{
-        MnHtRings, WmUnixFn, WmtConstMemoryPointer, MN_OWN_PLUS1, MN_WM_SLOTS,
+        MN_OWN_PLUS1, MN_WM_SLOTS, MnHtRings, WmUnixFn, WmtConstMemoryPointer,
     };
     use super::*;
     use crate::ring::MnMark;
@@ -1192,9 +1223,9 @@ mod tests {
     #[test]
     fn node_table_counts_and_encode_checks() {
         assert_eq!(BLIT_NODES.len(), 14);
-        assert_eq!(COMPUTE_NODES.len(), 14);
-        assert_eq!(RENDER_NODES.len(), 50);
-        assert_eq!(RENDER_NODES.iter().filter(|n| n.size != 0).count(), 47);
+        assert_eq!(COMPUTE_NODES.len(), 15);
+        assert_eq!(RENDER_NODES.len(), 51);
+        assert_eq!(RENDER_NODES.iter().filter(|n| n.size != 0).count(), 48);
         assert_eq!(RENDER_NODES[26].size, 0);
         assert_eq!(RENDER_NODES[27].size, 0);
         assert_eq!(RENDER_NODES[28].size, 0);

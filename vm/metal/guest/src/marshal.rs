@@ -1,6 +1,6 @@
 //! Guest-side record marshaller and scratch blob manager (`vm/metal/wm/marshal.c`).
 
-use core::cell::Cell;
+use core::cell::RefCell;
 use core::ffi::{c_char, c_int, c_void};
 use core::mem::{size_of, transmute};
 use core::ptr;
@@ -64,6 +64,15 @@ mod tr_api {
     use core::sync::atomic::{AtomicU64, Ordering};
 
     static NEXT_ID: AtomicU64 = AtomicU64::new(100);
+    static FREED: AtomicU64 = AtomicU64::new(0);
+
+    /// Test-only: how many blobs `mn_blob_free` has released since the last reset.
+    pub(super) fn freed_count() -> u64 {
+        FREED.load(Ordering::Relaxed)
+    }
+    pub(super) fn reset_freed() {
+        FREED.store(0, Ordering::Relaxed);
+    }
 
     pub(super) unsafe fn mn_blob_alloc(size: u64, b: *mut MnBlob) -> c_int {
         let sz = size.div_ceil(MN_PAGE as u64) * (MN_PAGE as u64);
@@ -86,6 +95,7 @@ mod tr_api {
     }
 
     pub(super) unsafe fn mn_blob_free(b: *mut MnBlob) -> c_int {
+        FREED.fetch_add(1, Ordering::Relaxed);
         // SAFETY: `b.ptr` came from `libc::calloc` above.
         unsafe {
             libc::free((*b).ptr);
@@ -325,10 +335,12 @@ pub unsafe extern "C" fn mn_wm_listener_queue(h: MnHandle, blob_id: *mut u64) ->
     }
 }
 
-#[derive(Clone, Copy)]
 struct Scratch {
     cur: MnBlob,
-    old: MnBlob,
+    /// G1: blobs superseded by a growth, kept until `mn_wm_scratch_done`. Freeing one
+    /// mid-pack would be a synchronous ring call (`mn_blob_free` -> `MN_OP_BLOB_RELEASE`)
+    /// that clobbers an uncommitted direct-pack slot, so `scratch_alloc` only retires.
+    retired: Vec<MnBlob>,
     used: u64,
 }
 
@@ -341,77 +353,79 @@ impl Scratch {
             ptr: ptr::null_mut(),
             low: 0,
         },
-        old: MnBlob {
-            gem: 0,
-            blob_id: AlignU64(0),
-            size: AlignU64(0),
-            ptr: ptr::null_mut(),
-            low: 0,
-        },
+        retired: Vec::new(),
         used: 0,
     };
 }
 
 thread_local! {
-    static SCR: Cell<Scratch> = const { Cell::new(Scratch::ZERO) };
+    static SCR: RefCell<Scratch> = const { RefCell::new(Scratch::ZERO) };
 }
 
 unsafe fn scratch_alloc(len: u64, blob: &mut u64, off: &mut u64) -> *mut u8 {
-    let mut s = SCR.with(Cell::get);
-    let mut at = (s.used.wrapping_add(63)) & !63u64;
-    // SAFETY: Manages thread-local scratch blobs via `tr_api`.
+    // SAFETY: Manages thread-local scratch blobs via `tr_api`; `mn_blob_alloc` never
+    // re-enters `SCR`, and no blob is freed while this borrow is held.
     unsafe {
-        if s.cur.ptr.is_null() || at > s.cur.size.0 || len > s.cur.size.0 - at {
-            let mut size = s.cur.size.0.saturating_mul(2);
-            if size < len.saturating_add(64) {
-                size = len.saturating_add(64);
-            }
-            if size < (4u64 << 20) {
-                size = 4u64 << 20;
-            }
-            let mut b = MnBlob::default();
-            if tr_api::mn_blob_alloc(size, &raw mut b) != 0 {
-                return ptr::null_mut();
-            }
-            if s.used != 0 {
-                if !s.old.ptr.is_null() {
-                    tr_api::mn_blob_free(&raw mut s.old);
+        SCR.with(|cell| {
+            let mut s = cell.borrow_mut();
+            let mut at = (s.used.wrapping_add(63)) & !63u64;
+            if s.cur.ptr.is_null() || at > s.cur.size.0 || len > s.cur.size.0 - at {
+                let mut size = s.cur.size.0.saturating_mul(2);
+                if size < len.saturating_add(64) {
+                    size = len.saturating_add(64);
                 }
-                s.old = s.cur;
-            } else if !s.cur.ptr.is_null() {
-                tr_api::mn_blob_free(&raw mut s.cur);
+                if size < (4u64 << 20) {
+                    size = 4u64 << 20;
+                }
+                let mut b = MnBlob::default();
+                if tr_api::mn_blob_alloc(size, &raw mut b) != 0 {
+                    return ptr::null_mut();
+                }
+                // Retire (never free) the superseded blob: its region data may still be
+                // referenced by the record being packed.
+                if !s.cur.ptr.is_null() {
+                    let old = s.cur;
+                    s.retired.push(old);
+                }
+                s.cur = b;
+                at = 0;
             }
-            s.cur = b;
-            at = 0;
-        }
-        s.used = at + len;
-        *blob = s.cur.blob_id.0;
-        *off = at;
-        let ptr = s.cur.ptr.cast::<u8>().add(at as usize);
-        SCR.with(|c| c.set(s));
-        ptr
+            s.used = at + len;
+            *blob = s.cur.blob_id.0;
+            *off = at;
+            s.cur.ptr.cast::<u8>().add(at as usize)
+        })
     }
 }
 
 /// Resets thread-local scratch blob state in a forked child process.
 #[unsafe(no_mangle)]
 pub extern "C" fn mn_wm_forget() {
-    SCR.with(|c| c.set(Scratch::ZERO));
+    let retired = SCR.with(|c| {
+        let mut s = c.borrow_mut();
+        s.cur = Scratch::ZERO.cur;
+        s.used = 0;
+        core::mem::take(&mut s.retired)
+    });
+    // The child never closes the parent's GEM handles; leak the descriptors instead.
+    core::mem::forget(retired);
 }
 
-/// Marks the current thread's scratch blob allocations reusable and frees any superseded blob.
+/// Marks the current thread's scratch blob allocations reusable and frees superseded blobs.
 #[unsafe(no_mangle)]
 pub extern "C" fn mn_wm_scratch_done() {
-    let mut s = SCR.with(Cell::get);
-    s.used = 0;
-    if !s.old.ptr.is_null() {
-        // SAFETY: `s.old` was allocated by `tr_api::mn_blob_alloc`.
+    let retired = SCR.with(|c| {
+        let mut s = c.borrow_mut();
+        s.used = 0;
+        core::mem::take(&mut s.retired)
+    });
+    // SAFETY: Freed outside the `SCR` borrow; each blob came from `tr_api::mn_blob_alloc`,
+    // and `mn_blob_free`'s ring call cannot re-enter `SCR`.
+    for mut b in retired {
         unsafe {
-            tr_api::mn_blob_free(&raw mut s.old);
+            tr_api::mn_blob_free(&raw mut b);
         }
-        s.old = Scratch::ZERO.old;
     }
-    SCR.with(|c| c.set(s));
 }
 
 /// Appends `n` bytes from `p` (padded to 8 bytes with zeroes) into record buffer `o`.
@@ -1421,5 +1435,57 @@ mod tests {
             );
         }
         let _ = MN_WM_QUEUED;
+    }
+
+    // G1: a scratch growth must never free a blob mid-pack — `mn_blob_free` is a
+    // synchronous ring call that would clobber an uncommitted direct-pack slot.
+    // Superseded blobs are retired and freed only by `mn_wm_scratch_done`.
+    #[cfg(not(all(target_os = "linux", feature = "transport")))]
+    #[test]
+    fn scratch_alloc_defers_blob_free_until_scratch_done() {
+        tr_api::reset_freed();
+        // SAFETY: The test owns the thread-local scratch lifecycle.
+        unsafe {
+            let mut blob = 0u64;
+            let mut off = 0u64;
+            // First alloc: a 4 MiB blob A; write a recognizable pattern into it.
+            let a = scratch_alloc(3_000_000, &mut blob, &mut off);
+            assert!(!a.is_null());
+            assert_eq!(blob, SCR.with(|c| c.borrow().cur.blob_id.0));
+            ptr::write_bytes(a, 0x5A, 1024);
+            assert_eq!(tr_api::freed_count(), 0);
+
+            // Growth 1 (A -> 8 MiB): A is retired, still mapped, data intact.
+            let a2 = scratch_alloc(2_000_000, &mut blob, &mut off);
+            assert!(!a2.is_null());
+            assert_ne!(a2, a);
+            assert_eq!(tr_api::freed_count(), 0, "growth freed a blob mid-pack");
+            assert_eq!(
+                core::slice::from_raw_parts(a, 1024).iter().filter(|&&x| x == 0x5A).count(),
+                1024,
+                "retired blob was unmapped"
+            );
+
+            // Growth 2 (-> 16 MiB): B is retired too; still zero frees.
+            let _b2 = scratch_alloc(9_000_000, &mut blob, &mut off);
+            assert_eq!(tr_api::freed_count(), 0, "second growth freed a blob mid-pack");
+            assert_eq!(SCR.with(|c| c.borrow().retired.len()), 2);
+
+            // `mn_wm_scratch_done` releases exactly the two retired blobs.
+            mn_wm_scratch_done();
+            assert_eq!(tr_api::freed_count(), 2);
+            assert_eq!(SCR.with(|c| c.borrow().retired.len()), 0);
+            assert_eq!(SCR.with(|c| c.borrow().used), 0);
+
+            // Idempotent: nothing left to free.
+            mn_wm_scratch_done();
+            assert_eq!(tr_api::freed_count(), 2);
+
+            // `mn_wm_forget` (forked child) must not free the retained blob either.
+            let _c = scratch_alloc(1000, &mut blob, &mut off);
+            mn_wm_forget();
+            assert_eq!(tr_api::freed_count(), 2, "forget freed a parent blob");
+            assert!(SCR.with(|c| c.borrow().cur.ptr.is_null()));
+        }
     }
 }

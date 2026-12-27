@@ -14,7 +14,7 @@ use super::marshal::{
     mn_wm_batch_pool_pop, mn_wm_batch_pool_push, mn_wm_host_call, mn_wm_ring_end,
 };
 use super::memory::mn_wm_ctx_end;
-use super::present::mn_wm_present_probe;
+use super::present::{mn_wm_present_probe, probing};
 use super::types::{MnHtRings, MnWmCtx, MN_OP_WM, MN_STATUS_UNSUCCESSFUL, MN_WM_NOTIFY_ATTACH};
 
 #[cfg(not(test))]
@@ -228,6 +228,11 @@ pub unsafe extern "C" fn mn_wm_present_probe_of(
     cmdbuf: *mut c_void,
     drawable: *mut c_void,
 ) {
+    // H3: probing off (the common case) or a null object makes `mn_wm_present_probe` a no-op;
+    // bail before taking the global `CTXS` lock and scanning for `ctx_id`.
+    if !probing() || cmdbuf.is_null() || drawable.is_null() {
+        return;
+    }
     let guard = lock_ctxs();
     let wm = guard
         .iter()
@@ -269,6 +274,29 @@ unsafe extern "C" fn ring_end(_ctx_id: u32, ring_state: *mut c_void) {
     unsafe { mn_wm_ring_end(ring_state) };
 }
 
+/// winemac's mn_window_hide(), resolved lazily via dlsym (NULL is not cached, so a late mn_wm_load resolves
+/// cleanly). Matches the dlsym pattern in vm/d3d/host/src/window.rs and vm/host/src/input.rs.
+static HIDE_FN: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+
+/// Hides the VM window (winemac's mn_window_hide) when the guest's last GPU context ends, so it does not linger
+/// frozen through the power-off tail. A no-op until winemac.so is loaded (the symbol resolves then).
+fn hide_window_if_loaded() {
+    let mut hide = HIDE_FN.load(Ordering::Acquire);
+    if hide.is_null() {
+        // SAFETY: RTLD_DEFAULT and a static NUL-terminated symbol name are valid for dlsym.
+        hide = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"mn_window_hide".as_ptr()) };
+        if !hide.is_null() {
+            HIDE_FN.store(hide, Ordering::Release);
+        }
+    }
+    if !hide.is_null() {
+        // SAFETY: mn_window_hide has the C signature void (*)(void).
+        let f: unsafe extern "C" fn() = unsafe { core::mem::transmute(hide) };
+        // SAFETY: calling the resolved mn_window_hide, a non-blocking dispatch onto the main queue.
+        unsafe { f() };
+    }
+}
+
 unsafe extern "C" fn context_end(ctx_id: u32) {
     let removed = {
         let mut guard = lock_ctxs();
@@ -290,6 +318,12 @@ unsafe extern "C" fn context_end(ctx_id: u32) {
         mn_ht_free((*c).wm.ht);
         mn_wm_ctx_end(&raw mut (*c).wm);
         drop(Box::from_raw(c));
+    }
+    // The guest's last GPU context ended (the game exited or crashed): hide the VM window so it does not linger
+    // frozen through the power-off tail. A secondary context ending while another is live leaves CTXS non-empty,
+    // and winemac's SHOW_EPOCH guards a hide already in flight against a new context attaching meanwhile.
+    if lock_ctxs().is_empty() {
+        hide_window_if_loaded();
     }
 }
 
@@ -388,5 +422,54 @@ mod tests {
             mn_wm_hooks.ring_end.unwrap()(777, ring_state.as_mut_ptr().cast());
             mn_wm_hooks.context_end.unwrap()(777);
         }
+    }
+
+    static HIDE_CALLS: AtomicU32 = AtomicU32::new(0);
+
+    /// Stands in for winemac's mn_window_hide so the test observes the hide without the dylib loaded.
+    unsafe extern "C" fn mock_mn_window_hide() {
+        HIDE_CALLS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn hide_window_only_when_the_last_context_ends() {
+        let _guard = super::super::tests::test_lock();
+        // A counting mock stands in for winemac's mn_window_hide (the real slot is restored afterward).
+        let prev = HIDE_FN.swap(mock_mn_window_hide as *mut c_void, Ordering::SeqCst);
+        HIDE_CALLS.store(0, Ordering::SeqCst);
+        let mut ring_a = [0u64; 8];
+        let mut ring_b = [0u64; 8];
+        // Two live contexts (ctx 801, ctx 802), each cached in its own ring_state.
+        // SAFETY: valid 8-word ring_state buffers.
+        unsafe {
+            assert!(!mn_wm_context(801, ring_a.as_mut_ptr().cast()).is_null());
+            assert!(!mn_wm_context(802, ring_b.as_mut_ptr().cast()).is_null());
+        }
+        // Ending one while the other is live must not hide the window.
+        // SAFETY: context_end with a live ctx_id while another context is still live.
+        unsafe { mn_wm_hooks.context_end.unwrap()(801) };
+        assert_eq!(
+            HIDE_CALLS.load(Ordering::SeqCst),
+            0,
+            "hid while ctx 802 was still live"
+        );
+        // An unknown context must not hide.
+        // SAFETY: context_end with an ctx_id that was never created.
+        unsafe { mn_wm_hooks.context_end.unwrap()(999) };
+        assert_eq!(
+            HIDE_CALLS.load(Ordering::SeqCst),
+            0,
+            "hid on an unknown context"
+        );
+        // Ending the last context hides exactly once.
+        // SAFETY: context_end with the last live ctx_id.
+        unsafe { mn_wm_hooks.context_end.unwrap()(802) };
+        assert_eq!(
+            HIDE_CALLS.load(Ordering::SeqCst),
+            1,
+            "did not hide when the last context ended"
+        );
+        // Restore the real (initially null) slot so later runs dlsym cleanly.
+        HIDE_FN.store(prev, Ordering::SeqCst);
     }
 }

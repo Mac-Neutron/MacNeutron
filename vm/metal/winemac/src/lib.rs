@@ -6,13 +6,13 @@ use std::ffi::{c_int, c_void, OsStr};
 use std::mem::size_of;
 use std::os::unix::fs::OpenOptionsExt;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 
 use block2::DynBlock;
 use dispatch2::DispatchQueue;
 use objc2::encode::{Encode, Encoding, RefEncode};
 use objc2::rc::{Allocated, Retained};
-use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{class, define_class, msg_send, sel, AnyThread, DefinedClass, MainThreadOnly, Message};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
@@ -281,6 +281,10 @@ const fn build_keymap() -> [u16; 128] {
 static KEYMAP: [u16; 128] = build_keymap();
 
 static INPUT_SINK: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+
+/// Bumped each time a Metal view attaches ([create_metal_view]), so a queued [mn_window_hide] from a previous
+/// context's teardown aborts instead of hiding a window a new context is about to render into (launcher -> game).
+static SHOW_EPOCH: AtomicU64 = AtomicU64::new(0);
 
 #[unsafe(no_mangle)]
 pub extern "C" fn mn_window_set_input_sink(sink: Option<unsafe extern "C" fn(u16, u16, i32)>) {
@@ -813,6 +817,13 @@ fn desired_max_drawables() -> NSUInteger {
     desired_max_drawables_from(v.as_deref(), &MAX_DRAWABLES_WARNED)
 }
 
+/// Direct-to-display backing layer properties: opaque, no transaction present, no display sync.
+///
+/// Returned as `(opaque, presents_with_transaction, display_sync_enabled)`.
+const fn backing_layer_direct_to_display() -> (bool, bool, bool) {
+    (true, false, false)
+}
+
 struct MNMetalViewIvars {
     device: Retained<AnyObject>,
 }
@@ -832,12 +843,21 @@ define_class!(
             // SAFETY: `CGColorGetConstantColor(kCGColorBlack)` returns an immortal constant `CGColorRef`.
             let black = unsafe { CGColorGetConstantColor(kCGColorBlack) };
             let max_d = desired_max_drawables();
+            let (opaque, presents_with_transaction, display_sync) =
+                backing_layer_direct_to_display();
             // SAFETY: `layer` is a `CAMetalLayer` accepting these property setters.
             unsafe {
                 let _: () = msg_send![&*layer, setDevice: &*self.ivars().device];
                 let _: () = msg_send![&*layer, setFramebufferOnly: true];
                 let _: () = msg_send![&*layer, setBackgroundColor: black];
                 let _: () = msg_send![&*layer, setMaximumDrawableCount: max_d];
+                let _: () = msg_send![&*layer, setOpaque: opaque];
+                let _: () = msg_send![&*layer, setPresentsWithTransaction: presents_with_transaction];
+                let supports: Bool =
+                    msg_send![&*layer, respondsToSelector: sel!(setDisplaySyncEnabled:)];
+                if supports.as_bool() {
+                    let _: () = msg_send![&*layer, setDisplaySyncEnabled: display_sync];
+                }
             }
             layer
         }
@@ -1267,6 +1287,43 @@ pub extern "C" fn mn_window_set_wanted_capture(on: c_int) {
     });
 }
 
+/// Whether [mn_window_hide] should hide the window when the guest's last GPU context ends: ON unless
+/// MN_WINDOW_HIDE_ON_EXIT=0. Read per call (not cached) so tests and window-test.m can toggle it.
+fn hide_on_exit_enabled_from(v: Option<&OsStr>) -> bool {
+    v != Some(OsStr::new("0"))
+}
+
+/// Hides the VM window once the guest's last GPU context ends (the game exited or crashed), so it does not linger
+/// showing a frozen frame through the power-off tail. wm/dispatch.rs calls it via dlsym when its context table
+/// empties. Releases any captured mouse/keyboard, then orders the window out; a no-op with no window or the
+/// kill-switch off. Runs on the caller's thread (libkrun's virtio-gpu worker), so the AppKit work is dispatched
+/// to the main thread. A [SHOW_EPOCH] bumped by a newer [create_metal_view] aborts a hide already in flight, so a
+/// launcher -> game handoff never blanks the window the game is attaching to.
+#[unsafe(no_mangle)]
+pub extern "C" fn mn_window_hide() {
+    if !hide_on_exit_enabled_from(std::env::var_os("MN_WINDOW_HIDE_ON_EXIT").as_deref()) {
+        return;
+    }
+    let epoch = SHOW_EPOCH.load(Ordering::Acquire);
+    DispatchQueue::main().exec_async(move || {
+        if SHOW_EPOCH.load(Ordering::Acquire) != epoch {
+            return;
+        }
+        let win = WINDOW.with(|w| w.borrow().clone());
+        let Some(win) = win else {
+            return;
+        };
+        GAME_WANTS_CAPTURE.set(false);
+        // SAFETY: main thread; downcast the content view to release any keys/capture the game held.
+        if let Some(cv) = win.contentView() {
+            if let Some(iv) = cv.downcast_ref::<MNInputView>() {
+                iv.release_all_impl();
+            }
+        }
+        win.orderOut(None);
+    });
+}
+
 /// # Safety
 /// `hwnd` is an opaque guest window handle passed through to `MacDrvWinData`.
 unsafe extern "C" fn get_win_data(hwnd: *mut c_void) -> *mut MacDrvWinData {
@@ -1313,6 +1370,9 @@ unsafe extern "C" fn release_win_data(d: *mut MacDrvWinData) {
 unsafe extern "C" fn create_metal_view(v: *mut c_void, device: *mut c_void) -> *mut c_void {
     let area_addr = v as usize;
     let dev_addr = device as usize;
+    // A new view is attaching: bump the epoch so any mn_window_hide() queued from a previous context's teardown
+    // aborts instead of hiding the window this view is about to render into (launcher -> game handoff).
+    SHOW_EPOCH.fetch_add(1, Ordering::AcqRel);
     let view_addr = on_main_rs(move || {
         let Some(mtm) = MainThreadMarker::new() else {
             std::process::abort();
@@ -1352,6 +1412,13 @@ unsafe extern "C" fn create_metal_view(v: *mut c_void, device: *mut c_void) -> *
         }
         sync_window_to_active(mtm);
         view.setFrame(area.bounds());
+        // Re-show a window a previous context's mn_window_hide() ordered out (launcher -> game handoff).
+        if let Some(win) = WINDOW.with(|w| w.borrow().clone()) {
+            if !win.isVisible() {
+                win.makeKeyAndOrderFront(None);
+                NSApplication::sharedApplication(mtm).activate();
+            }
+        }
         // Return +1 retained pointer owned by `release_metal_view`.
         Retained::into_raw(view) as usize
     });
@@ -1451,6 +1518,22 @@ mod tests {
             3
         );
         assert!(warned.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn hide_on_exit_env_parsing() {
+        // ON unless MN_WINDOW_HIDE_ON_EXIT=0, the repo's default-ON kill-switch convention.
+        assert!(hide_on_exit_enabled_from(None));
+        assert!(hide_on_exit_enabled_from(Some(OsStr::new(""))));
+        assert!(hide_on_exit_enabled_from(Some(OsStr::new("1"))));
+        assert!(!hide_on_exit_enabled_from(Some(OsStr::new("0"))));
+    }
+
+    #[test]
+    fn window_hide_without_a_window_is_a_noop() {
+        // WINDOW is None on this thread (no NSWindow was created): mn_window_hide dispatches onto the main queue
+        // and must return without blocking or panicking. The kill-switch itself is hide_on_exit_env_parsing.
+        mn_window_hide();
     }
 
     #[test]
@@ -1593,4 +1676,19 @@ mod tests {
         let f = map_guest_abs(0.3, 0.7, None, Some((5120, 1440)));
         assert!((f.0 - 0.3).abs() < 1e-9 && (f.1 - 0.7).abs() < 1e-9);
     }
+    #[test]
+    fn backing_layer_direct_to_display_properties() {
+        assert_eq!(backing_layer_direct_to_display(), (true, false, false));
+        let cls = class!(CAMetalLayer);
+        // SAFETY: `CAMetalLayer` responds to these property setters.
+        unsafe {
+            let opaque: Bool = msg_send![cls, instancesRespondToSelector: sel!(setOpaque:)];
+            assert!(opaque.as_bool());
+            let presents: Bool = msg_send![cls, instancesRespondToSelector: sel!(setPresentsWithTransaction:)];
+            assert!(presents.as_bool());
+            let sync: Bool = msg_send![cls, instancesRespondToSelector: sel!(setDisplaySyncEnabled:)];
+            assert!(sync.as_bool());
+        }
+    }
+
 }

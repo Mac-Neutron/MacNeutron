@@ -294,3 +294,157 @@ fn concurrent_events_end_vs_unref_and_set_event() {
         assert_eq!(mn_d3d_events_live(), 0);
     }
 }
+
+#[test]
+fn drawable_after_events_end_and_attach_replacement() {
+    let _g = crate::test_lock();
+    reset_mirror();
+    G_POSTS.store(0, Ordering::SeqCst);
+
+    // Overflow path (`ctx_id >= EVENTS_MAP_FAST`).
+    let mut ctx = make_ctx(70);
+    // SAFETY: `ctx` and `G_MIRROR` are valid.
+    assert_eq!(
+        unsafe { mn_d3d_events_attach(&raw mut ctx, 1, 2, (1024 * 8) as u64) },
+        0
+    );
+    assert_eq!(mn_d3d_events_live(), 1);
+    mn_d3d_drawable(70, 0);
+    assert_eq!(mirror_at(0), 1);
+
+    // Hazard 3: re-attach replaces the entry and drops the old map reference — `live` stays
+    // 1 (the old `Events` is freed), and new counts route to the replacement.
+    let mut ctx2 = make_ctx(70);
+    // SAFETY: `ctx2` and `G_MIRROR` are valid.
+    assert_eq!(
+        unsafe { mn_d3d_events_attach(&raw mut ctx2, 1, 3, (1024 * 8) as u64) },
+        0
+    );
+    assert_eq!(mn_d3d_events_live(), 1);
+    reset_mirror();
+    mn_d3d_drawable(70, 1);
+    assert_eq!(mirror_at(1), 1);
+    assert_eq!(mirror_at(0), 0);
+
+    // Hazard 1: after `events_end`, drawable/shown_event find no entry and no-op safely.
+    mn_d3d_events_end(70);
+    assert_eq!(mn_d3d_events_live(), 0);
+    let posts_before = G_POSTS.load(Ordering::SeqCst);
+    mn_d3d_drawable(70, 0);
+    mn_d3d_drawable(70, 1);
+    assert_eq!(G_POSTS.load(Ordering::SeqCst), posts_before);
+    assert_eq!(mn_d3d_shown_event(70, 0x555), -1);
+
+    // Fast path (`ctx_id < EVENTS_MAP_FAST`) replacement behaves identically.
+    let mut fctx = make_ctx(5);
+    // SAFETY: `fctx` and `G_MIRROR` are valid.
+    assert_eq!(
+        unsafe { mn_d3d_events_attach(&raw mut fctx, 1, 4, (1024 * 8) as u64) },
+        0
+    );
+    let mut fctx2 = make_ctx(5);
+    // SAFETY: `fctx2` and `G_MIRROR` are valid.
+    assert_eq!(
+        unsafe { mn_d3d_events_attach(&raw mut fctx2, 1, 5, (1024 * 8) as u64) },
+        0
+    );
+    assert_eq!(mn_d3d_events_live(), 1);
+    mn_d3d_drawable(5, 0);
+    assert_eq!(mirror_at(0), 1);
+    mn_d3d_events_end(5);
+    assert_eq!(mn_d3d_events_live(), 0);
+}
+
+#[test]
+fn concurrent_drawable_fence_ops_vs_events_end_and_attach() {
+    let _g = crate::test_lock();
+
+    for iter in 0..20u64 {
+        reset_mirror();
+        let mut ctx = make_ctx(1);
+        // SAFETY: `ctx` and `G_MIRROR` are valid.
+        assert_eq!(
+            unsafe { mn_d3d_events_attach(&raw mut ctx, 1, 2, (1024 * 8) as u64) },
+            0
+        );
+        let mut objs = [ptr::null_mut::<c_void>(); 8];
+        for (i, o) in objs.iter_mut().enumerate() {
+            *o = ptr::without_provenance_mut(0x30_0000 + iter as usize * 256 + i * 16);
+            // SAFETY: `*o` is a unique opaque fence key.
+            assert_ne!(unsafe { mn_d3d_fence_new(1, *o, i as u64) }, u64::MAX);
+        }
+        mn_d3d_shown_event(1, 0x777);
+
+        // Plain addresses (Send + Sync) — the scoped workers reconstruct pointers from them.
+        let key0 = objs[0].addr();
+        let key1 = objs[1].addr();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        // W1/W2/W3 race the teardown; scoped threads borrow `stop`/`objs` directly and the
+        // scope guarantees joins before the `live()` assertion below.
+        std::thread::scope(|scope| {
+            // W1: drawable counters + shown-event arming races.
+            scope.spawn(|| {
+                let mut i = 0u64;
+                while !stop.load(Ordering::Acquire) {
+                    mn_d3d_drawable(1, (i % 2) as c_int);
+                    i += 1;
+                }
+            });
+            // W2: fence raise/set races the teardown sweep.
+            scope.spawn(|| {
+                let mut i = 0u64;
+                while !stop.load(Ordering::Acquire) {
+                    // SAFETY: `key0` is the address of a registered (or already-swept) fence key.
+                    let k = key0 as *mut c_void;
+                    unsafe {
+                        if i % 2 == 0 {
+                            mn_d3d_fence_raise(k, i);
+                        } else {
+                            mn_d3d_fence_set(k, i);
+                        }
+                    }
+                    i += 1;
+                }
+            });
+            // W3: relay create → fire → done + fence_gone races `events_end` (hazards 2 & 4).
+            scope.spawn(|| {
+                let mut i = 0u64;
+                while !stop.load(Ordering::Acquire) {
+                    // SAFETY: `key1` is the address of a registered fence key until W3 removes it.
+                    let k = key1 as *mut c_void;
+                    unsafe {
+                        let h = mn_d3d_fence_relay(k, i + 1);
+                        if !h.is_null() {
+                            mn_win32_set_event(h);
+                            mn_win32_unref(h);
+                        }
+                        if i % 8 == 7 {
+                            mn_d3d_fence_gone(k);
+                        }
+                    }
+                    i += 1;
+                }
+            });
+
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            // Teardown races all three workers; every reference must still balance out.
+            mn_d3d_events_end(1);
+            stop.store(true, Ordering::Release);
+            // The scope joins all workers on exit.
+        });
+        assert_eq!(mn_d3d_events_live(), 0);
+
+        // Re-attach after the race: fresh state, ops work, second teardown is clean.
+        // SAFETY: `ctx` and `G_MIRROR` are valid.
+        assert_eq!(
+            unsafe { mn_d3d_events_attach(&raw mut ctx, 1, 2, (1024 * 8) as u64) },
+            0
+        );
+        mn_d3d_drawable(1, 0);
+        let h = mn_d3d_event_relay(1, 0x99);
+        assert!(!h.is_null());
+        mn_win32_unref(h);
+        mn_d3d_events_end(1);
+        assert_eq!(mn_d3d_events_live(), 0);
+    }
+}

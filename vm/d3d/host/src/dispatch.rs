@@ -18,6 +18,7 @@ use mn_metal_host::executor::MnExecutorHooks;
 use mn_metal_host::ring::{MN_EINVAL, MN_ENOSYS};
 #[cfg(not(test))]
 use mn_metal_host::wm::dispatch::mn_wm_present_probe_of;
+use mn_metal_host::wm::present::ShownHandler;
 use mn_metal_host::wm::dispatch::{
     mn_wm_context, mn_wm_dispatch, mn_wm_dispatch_test, mn_wm_hooks,
 };
@@ -30,7 +31,7 @@ use mn_metal_host::wm::marshal::{
 };
 use mn_metal_host::wm::present::mn_wm_present_count;
 #[cfg(not(test))]
-use mn_metal_host::wm::present::{mn_wm_on_shown, mn_wm_present_native};
+use mn_metal_host::wm::present::mn_wm_present_native;
 use mn_metal_host::wm::types::{
     MnHandle, MnWmCall, MnWmCtx, MN_HK_D3D, MN_OWN_PLUS1, MN_STATUS_INVALID_HANDLE, WMF_HANDLE_IN,
     WMF_HANDLE_OUT,
@@ -109,6 +110,45 @@ static LOADED: AtomicBool = AtomicBool::new(false);
 static SLOW_LOG: AtomicBool = AtomicBool::new(false);
 static TRACE_ENABLED: AtomicBool = AtomicBool::new(false);
 static TRACE_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// H2: per-context presented-handler blocks — one `RcBlock` per context (cloned per present
+/// with an atomic refcount bump) instead of a fresh heap block allocation per native present.
+/// The mutex is held only for the brief lookup/insert; `addPresentedHandler:` runs outside it.
+/// Entries are evicted by `context_end`; drawables presented before eviction keep their own
+/// block reference, exactly as with the previous per-present allocation.
+static SHOWN_HANDLERS: Mutex<Vec<(u32, ShownHandler)>> = Mutex::new(Vec::new());
+
+/// Returns the cached presented-handler block for `ctx_id`, creating and inserting it on
+/// first use. Only one `(fn_ptr, ctx)` pair is ever expected per `ctx_id` (production
+/// registers `shown` with the `ctx_id` integer); concurrent creators race harmlessly —
+/// the loser's block is dropped via its refcount.
+fn shown_handler_for(
+    ctx_id: u32,
+    fn_ptr: unsafe extern "C" fn(ctx: *mut c_void),
+    ctx: *mut c_void,
+) -> ShownHandler {
+    if let Some(h) = lock_mu(&SHOWN_HANDLERS)
+        .iter()
+        .find(|(id, _)| *id == ctx_id)
+        .map(|(_, h)| h.clone())
+    {
+        return h;
+    }
+    // SAFETY: `fn_ptr`/`ctx` must stay valid for as long as any drawable retains the handler;
+    // callers pass a context-lifetime callback and a plain `ctx_id` integer reinterpreted as
+    // an opaque pointer (see `present`/`shown`).
+    let h = unsafe { ShownHandler::new(fn_ptr, ctx) };
+    let mut handlers = lock_mu(&SHOWN_HANDLERS);
+    if let Some((_, existing)) = handlers.iter().find(|(id, _)| *id == ctx_id) {
+        return existing.clone();
+    }
+    handlers.push((ctx_id, h.clone()));
+    h
+}
+
+/// Drops the cached presented-handler block for `ctx_id` (called from `context_end`).
+fn evict_shown_handler(ctx_id: u32) {
+    lock_mu(&SHOWN_HANDLERS).retain(|(id, _)| *id != ctx_id);
+}
 
 #[repr(C, align(8))]
 struct AlignedBuf([u8; 64]);
@@ -242,14 +282,11 @@ pub(crate) unsafe extern "C" fn present(cmdbuf: *mut c_void, drawable: *mut c_vo
         return;
     }
     mn_d3d_drawable(ctx_id, 0);
-    // SAFETY: `drawable` is a valid `MTLDrawable`; `shown` expects `ctx_id` as an opaque integer pointer.
-    unsafe {
-        mn_wm_on_shown(
-            drawable,
-            Some(shown),
-            ptr::without_provenance_mut(ctx_id as usize),
-        )
-    };
+    // H2: reuse one cached block per context instead of allocating a fresh `RcBlock` per
+    // present; the block calls `shown` with the `ctx_id` integer reinterpreted as a pointer.
+    let handler = shown_handler_for(ctx_id, shown, ptr::without_provenance_mut(ctx_id as usize));
+    // SAFETY: `drawable` is a valid `MTLDrawable` per the native present hook.
+    unsafe { handler.attach(drawable) };
 }
 
 fn load_once() {
@@ -714,11 +751,16 @@ unsafe fn d3d(ctx_id: u32, ring: *mut c_void, id: u32, io: CallIo) -> i32 {
         PRESENTER.store(unsafe { (*c).ctx_id }, Ordering::SeqCst);
         HOOKED.set(false);
     }
-    // SAFETY: `c` is valid.
-    mn_d3d_memory_begin(
-        unsafe { (*c).ctx_id },
-        c_int::from(arena_backed && !reply.is_null()),
-    );
+    // H8: skip the TLS memory-tracking churn when nothing can allocate from an arena
+    // (`!arena_backed`) or the call is async (no reply to size arenas for). Untracked calls
+    // leave `CALL` at its baseline (`creation == false`, `need == 0`), which
+    // `mn_d3d_memory_end` restores after every tracked call, so the arena hooks never observe
+    // stale state; `mn_d3d_memory_largest`/`_want` are only reachable from arena-rule methods.
+    let track_mem = arena_backed && !reply.is_null();
+    if track_mem {
+        // SAFETY: `c` is valid.
+        mn_d3d_memory_begin(unsafe { (*c).ctx_id }, 1);
+    }
     let time_call = presenting || SLOW_LOG.load(Ordering::Relaxed);
     let t0 = if time_call { now_us() } else { 0 };
     // SAFETY: All pointers/lengths match `mn_wm_host_call_table` contract.
@@ -738,7 +780,7 @@ unsafe fn d3d(ctx_id: u32, ring: *mut c_void, id: u32, io: CallIo) -> i32 {
             }
         }
     }
-    let need = mn_d3d_memory_end();
+    let need = if track_mem { mn_d3d_memory_end() } else { 0 };
     if presenting && s == 0 && !HOOKED.get() {
         // SAFETY: `c` is valid.
         unsafe { mn_wm_present_count(c) };
@@ -909,6 +951,7 @@ unsafe extern "C" fn context_end(ctx_id: u32) {
     mn_d3d_arenas_end(ctx_id);
     mn_d3d_events_end(ctx_id);
     mn_d3d_windows_end(ctx_id);
+    evict_shown_handler(ctx_id);
     slow_out();
     trace_out(ctx_id);
 }

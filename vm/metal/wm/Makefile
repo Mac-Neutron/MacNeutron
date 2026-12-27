@@ -20,7 +20,8 @@ LIBHOST_CORE := $(W)/cargo-target-metal-wm-core/release/libmn_metal_host.a
 LIBHOST_FULL := $(W)/cargo-target-metal-wm-full/release/libmn_metal_host.a
 HOST_SRCS := $(wildcard ../host/Cargo.toml ../host/src/*.rs ../host/src/wm/*.rs)
 GUEST_SRCS := $(wildcard ../guest/Cargo.toml ../guest/src/*.rs)
-HOST_RUSTFLAGS := --remap-path-prefix=$(ROOT)=. --remap-path-prefix=$(HOME)=~
+MACNEUTRON_CPU ?= apple-m5
+HOST_RUSTFLAGS := --remap-path-prefix=$(ROOT)=. --remap-path-prefix=$(HOME)=~ -Ctarget-cpu=$(if $(filter generic,$(MACNEUTRON_CPU)),apple-m1,$(MACNEUTRON_CPU))
 
 $(LIBHOST): $(HOST_SRCS) ../../../Cargo.lock
 	mkdir -p $(CARGO_TARGET)

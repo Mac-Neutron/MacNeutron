@@ -109,7 +109,7 @@ ID3D12DeviceRemovedExtendedData1::* refuse
 ID3D12DeviceRemovedExtendedData2::* refuse
 # A resource's newer interfaces are asked of the host (a swapchain's GetBuffer may want them: 3DMark's Steel Nomad).
 ID3D12Resource1::GetProtectedResourceSession refuse
-ID3D12Resource2::GetDesc1 sync
+ID3D12Resource2::GetDesc1 wrap
 ID3D12Heap1::* refuse
 ID3D12MetaCommand::* refuse
 ID3D12ShaderCacheSession::* refuse
@@ -201,6 +201,8 @@ IDXGIObject::SetPrivateDataInterface wrap
 # Map: the arena's (blob, offset) the host's pointer is at (host/native.cpp); the guest answers its own address of it.
 ID3D12Resource::Map data out bytes=16
 ID3D12Resource::Map own
+ID3D12Resource::Unmap wrap
+ID3D12Resource::GetGPUVirtualAddress wrap
 ID3D12Resource::WriteToSubresource special
 ID3D12Resource::ReadFromSubresource special
 # Its data in and out as bytes; D3D12_FEATURE_FEATURE_LEVELS's requested levels (a pointer, the one DXMT follows) travel
@@ -224,19 +226,41 @@ ID3D12CommandQueue::Wait submit
 ID3D12Device::CreateConstantBufferView wrap
 ID3D12Device::CreateShaderResourceView wrap
 ID3D12Device::CreateUnorderedAccessView wrap
-ID3D12Device::CreateRenderTargetView submit
-ID3D12Device::CreateDepthStencilView submit
+ID3D12Device::CreateRenderTargetView wrap
+ID3D12Device::CreateDepthStencilView wrap
 ID3D12Device::CreateSampler wrap
 ID3D12Device8::CreateSamplerFeedbackUnorderedAccessView submit
 ID3D12Device::CopyDescriptors wrap
 ID3D12Device::CopyDescriptorsSimple wrap
 ID3D12DescriptorHeap::GetCPUDescriptorHandleForHeapStart wrap
+ID3D12DescriptorHeap::GetGPUDescriptorHandleForHeapStart wrap
+ID3D12DescriptorHeap::GetDesc wrap
+ID3D12Device::CreateDescriptorHeap wrap
+ID3D12Device::GetDescriptorHandleIncrementSize wrap
+ID3D12Device::CreateCommandAllocator wrap
+ID3D12Device::CreateCommandList wrap
+ID3D12Device4::CreateCommandList1 wrap
+ID3D12GraphicsCommandList::Close wrap
+ID3D12GraphicsCommandList::Reset wrap
+ID3D12CommandAllocator::Reset wrap
+IMTLD3D12DeviceExt::CreateTemporalScaler wrap
+IMTLD3D12CommandListExt::TemporalUpscale wrap
 # Answers kept in the guest (M5 revisited: guest/proxy.cpp): the removed reason until the forwarding's removed device,
 # a queue's timestamp frequency, a resource's description, an adapter's video memory for 100 ms.
 ID3D12Device::GetDeviceRemovedReason wrap
 ID3D12CommandQueue::GetTimestampFrequency wrap
 ID3D12CommandQueue::GetDesc wrap
 ID3D12Resource::GetDesc wrap
+ID3D12Device::CreateCommittedResource wrap
+ID3D12Device4::CreateCommittedResource1 wrap
+ID3D12Device8::CreateCommittedResource2 wrap
+ID3D12Device10::CreateCommittedResource3 wrap
+ID3D12Device::CreatePlacedResource wrap
+ID3D12Device8::CreatePlacedResource1 wrap
+ID3D12Device10::CreatePlacedResource2 wrap
+ID3D12Device::CreateReservedResource wrap
+ID3D12Device4::CreateReservedResource1 wrap
+ID3D12Device10::CreateReservedResource2 wrap
 IDXGIAdapter3::QueryVideoMemoryInfo wrap
 IDXGIAdapter3::SetVideoMemoryReservation wrap
 
@@ -306,8 +330,12 @@ ID3D12GraphicsCommandList::ClearDepthStencilView rects in count=rect_count
 ID3D12GraphicsCommandList::ClearRenderTargetView rects in count=rect_count
 ID3D12GraphicsCommandList::ClearUnorderedAccessViewUint rects in count=rect_count
 ID3D12GraphicsCommandList::ClearUnorderedAccessViewFloat rects in count=rect_count
+ID3D12GraphicsCommandList::OMSetRenderTargets wrap
+ID3D12GraphicsCommandList::ClearDepthStencilView wrap
+ID3D12GraphicsCommandList::ClearRenderTargetView wrap
 ID3D12GraphicsCommandList::ClearUnorderedAccessViewUint wrap
 ID3D12GraphicsCommandList::ClearUnorderedAccessViewFloat wrap
+ID3D12GraphicsCommandList4::BeginRenderPass wrap
 ID3D12GraphicsCommandList::SetMarker data in size=size
 ID3D12GraphicsCommandList::BeginEvent data in size=size
 ID3D12CommandQueue::SetMarker data in size=size

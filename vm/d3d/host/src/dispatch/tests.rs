@@ -516,3 +516,87 @@ fn fast_path_null_self_handle_returns_invalid_handle() {
         mn_vm_hooks.context_end.unwrap()(43);
     }
 }
+
+#[test]
+fn untracked_dispatch_leaves_memory_call_baseline() {
+    let _g = crate::test_lock();
+    static STUB_CALLS: AtomicU64 = AtomicU64::new(0);
+    unsafe extern "C" fn count_stub(_params: *mut c_void) -> u32 {
+        STUB_CALLS.fetch_add(1, Ordering::Relaxed);
+        0
+    }
+    STUB_CALLS.store(0, Ordering::Relaxed);
+    // Baseline: no pending memory-tracking state on this thread.
+    assert_eq!(mn_d3d_memory_end(), 0);
+    assert_eq!(crate::memory::mn_d3d_memory_largest(), 0);
+
+    let mut ring = [0u64; 8];
+    // Method 24 (`::TestExport`) is not fast-path eligible and skips the self-handle check;
+    // zero handles need no translation, so the stub runs on both async and sync dispatches.
+    let params = [0u64; 4];
+    let mut reply = [0u8; 32]; // sync replies must fit `params_size` (32 B)
+    let mut reply_len = 0u32;
+    unsafe {
+        mn_d3d_set_dir(c"/tmp".as_ptr());
+        MOCK_STUBS[24] = Some(count_stub);
+    }
+
+    // H8: non-arena methods skip `mn_d3d_memory_begin`/`_end` entirely (async: no reply;
+    // sync: not arena-backed). Both must return the stub status, never MN_D3D_NEED_ARENA,
+    // and leave the TLS `CALL` state at its baseline.
+    let rc_async = unsafe {
+        mn_vm_dispatch(
+            44,
+            ring.as_mut_ptr().cast(),
+            MN_OP_D3D + 24,
+            params.as_ptr().cast(),
+            size_of::<[u64; 4]>() as u32,
+            ptr::null_mut(),
+            0,
+            &raw mut reply_len,
+        )
+    };
+    let rc_sync = unsafe {
+        mn_vm_dispatch(
+            44,
+            ring.as_mut_ptr().cast(),
+            MN_OP_D3D + 24,
+            params.as_ptr().cast(),
+            size_of::<[u64; 4]>() as u32,
+            reply.as_mut_ptr().cast(),
+            reply.len() as u32,
+            &raw mut reply_len,
+        )
+    };
+    assert_eq!(rc_async, 0);
+    assert_eq!(rc_sync, 0);
+    assert_eq!(STUB_CALLS.load(Ordering::Relaxed), 2);
+    assert_eq!(mn_d3d_memory_end(), 0);
+    assert_eq!(crate::memory::mn_d3d_memory_largest(), 0);
+
+    unsafe {
+        MOCK_STUBS[24] = None;
+        mn_vm_hooks.ring_end.unwrap()(44, ring.as_mut_ptr().cast());
+        mn_vm_hooks.context_end.unwrap()(44);
+    }
+}
+
+#[test]
+fn shown_handler_cache_identity_and_eviction() {
+    let _g = crate::test_lock();
+    unsafe extern "C" fn noop(_ctx: *mut c_void) {}
+    let ctx = ptr::without_provenance_mut::<c_void>(7);
+    // H2: the same ctx_id reuses one cached block (clone = refcount bump, no allocation).
+    let h1 = shown_handler_for(77, noop, ctx);
+    let h2 = shown_handler_for(77, noop, ctx);
+    assert_eq!(h1.block_ptr(), h2.block_ptr());
+    // A different ctx_id gets its own block.
+    let h3 = shown_handler_for(78, noop, ctx);
+    assert_ne!(h1.block_ptr(), h3.block_ptr());
+    // Eviction (wired into `context_end`) drops the cache entry; the next lookup allocates.
+    evict_shown_handler(77);
+    let h4 = shown_handler_for(77, noop, ctx);
+    assert_ne!(h1.block_ptr(), h4.block_ptr());
+    evict_shown_handler(78);
+    evict_shown_handler(77);
+}

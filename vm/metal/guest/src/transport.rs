@@ -334,6 +334,26 @@ unsafe extern "C" fn wake_cb(ctx: *mut c_void) {
     }
 }
 
+/// G2: publishes `t.head` — the drained case is a single Release store (drained rings
+/// never park a consumer, so the wrapper's wake machinery is dead weight per record).
+#[inline]
+unsafe fn publish_ring(t: &mut ThreadRing) {
+    if t.drained {
+        // SAFETY: `t.v.hdr` is valid for the lifetime of `ThreadRing`.
+        unsafe { (*t.v.hdr).head.0.store(t.head, Ordering::Release) };
+    } else {
+        // SAFETY: `t.v` is valid and `wake_cb` is safe with `t` as its context.
+        unsafe {
+            mn_ring_publish(
+                &raw mut t.v,
+                t.head,
+                Some(wake_cb),
+                (t as *mut ThreadRing).cast(),
+            );
+        }
+    }
+}
+
 #[inline]
 unsafe fn put_with<F: FnOnce(*mut u8)>(t: &mut ThreadRing, op: u32, len: u32, fill: F) -> u64 {
     let mut r;
@@ -359,12 +379,7 @@ unsafe fn put_with<F: FnOnce(*mut u8)>(t: &mut ThreadRing, op: u32, len: u32, fi
         if len != 0 {
             fill(r.add(1).cast::<u8>());
         }
-        mn_ring_publish(
-            &raw mut t.v,
-            t.head,
-            if t.drained { None } else { Some(wake_cb) },
-            (t as *mut ThreadRing).cast(),
-        );
+        publish_ring(t);
     }
     t.seq
 }
@@ -790,6 +805,70 @@ pub(crate) unsafe fn mn_queue_with<F: FnOnce(*mut u8)>(op: u32, len: u32, fill: 
         put_with(&mut *t, op, len, fill);
     }
     0
+}
+
+/// G1: packs one record directly into this thread's ring slot (two-phase peek/commit),
+/// removing the generic path's record-buffer copy. `pack` fills the peeked slot and
+/// decides async/sync/retry; the protocol lives in [`crate::d3d_unix::pack_send_proto`].
+///
+/// # Safety
+/// `pack` must only write the `cap` payload bytes it is given and must not call back
+/// into this thread's ring (a nested ring call would advance `head` under the slot).
+#[cfg(feature = "d3d-unix")]
+pub(crate) unsafe fn mn_pack_send<F>(min_cap: u32, mut pack: F) -> c_int
+where
+    F: FnMut(*mut u8, u32) -> crate::d3d_unix::PackDecision,
+{
+    // SAFETY: `ring()` returns null or a valid thread-local `ThreadRing` that stays
+    // alive for the call (thread-local, detached only at thread exit).
+    unsafe {
+        let t = ring();
+        if t.is_null() {
+            return -libc::ENODEV;
+        }
+        let ctx = t;
+        crate::d3d_unix::pack_send_proto(
+            &raw mut (*ctx).v,
+            &raw mut (*ctx).head,
+            &raw mut (*ctx).seq,
+            min_cap,
+            // Ring full: drained rings flush (trap) like `put_with`; others yield.
+            // (The closure bodies inherit this function's unsafe context.)
+            || {
+                // SAFETY: `ctx` is this thread's live `ThreadRing`.
+                let t = &mut *ctx;
+                if t.drained {
+                    flush(t);
+                } else {
+                    libc::sched_yield();
+                }
+                true
+            },
+            // Publish exactly like `put_with` (G2: the drained store is inlined).
+            |_v, head| {
+                // SAFETY: `ctx` is this thread's live `ThreadRing`; `head` is its new head.
+                let t = &mut *ctx;
+                if t.drained {
+                    (*t.v.hdr).head.0.store(head, Ordering::Release);
+                } else {
+                    mn_ring_publish(&raw mut t.v, head, Some(wake_cb), ctx.cast());
+                }
+            },
+            // Sync completion: drained flushes and checks `done_seq`; others fence-wait.
+            |_v, seq, op| {
+                // SAFETY: `ctx` is this thread's live `ThreadRing`.
+                let t = &mut *ctx;
+                if t.drained {
+                    flush(t);
+                    done_seq(t) >= seq
+                } else {
+                    wait_done(t, seq, op_spin_us(op));
+                    true
+                }
+            },
+            &mut pack,
+        )
+    }
 }
 
 unsafe fn queue_inner(op: u32, p: *const c_void, len: u32, flush_now: bool) -> c_int {

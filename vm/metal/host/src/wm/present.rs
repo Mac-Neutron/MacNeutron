@@ -81,7 +81,7 @@ const MTL_COMMAND_BUFFER_STATUS_COMPLETED: usize = 4;
 static WINDOW_FRAMES: AtomicU64 = AtomicU64::new(0);
 static UNCOUNTED: AtomicU64 = AtomicU64::new(0);
 
-fn probing() -> bool {
+pub(super) fn probing() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("MN_PRESENT_PROBE").is_some_and(|v| v == "1"))
 }
@@ -331,13 +331,18 @@ pub unsafe extern "C" fn mn_wm_present_probe(
     cmdbuf: *mut c_void,
     drawable: *mut c_void,
 ) {
+    // H3: bail before touching `c` when probing is off or either object is null — the probe
+    // below is a no-op in exactly those cases, so this only skips the `presented` load.
+    if !probing() || cmdbuf.is_null() || drawable.is_null() {
+        return;
+    }
     let frame = if c.is_null() {
         0
     } else {
         // SAFETY: Caller guarantees `c` points to a valid `MnWmCtx`.
         unsafe { (*c).presented.load(Ordering::Relaxed) }
     };
-    if probing() && frame % 60 == 30 && !cmdbuf.is_null() && !drawable.is_null() {
+    if frame % 60 == 30 {
         // SAFETY: Caller guarantees `cmdbuf` and `drawable` are valid Metal objects when non-null.
         unsafe {
             probe(
@@ -391,6 +396,60 @@ pub unsafe extern "C" fn mn_wm_on_shown(
     // SAFETY: `drawable` is a valid `id<MTLDrawable>` and `blk` is a valid presented handler block.
     unsafe {
         let _: () = msg_send![drawable.cast::<AnyObject>(), addPresentedHandler: &*blk];
+    }
+}
+
+/// Reusable Metal `MTLDrawable` presented-handler block.
+///
+/// Wraps an immutable heap block capturing only `Copy` scalars, so one instance can be cached
+/// per context and cloned on every present (an atomic `_Block_copy` refcount bump, no heap
+/// allocation) instead of allocating a fresh block per present.
+#[derive(Clone)]
+pub struct ShownHandler(RcBlock<dyn Fn(NonNull<AnyObject>)>);
+
+// SAFETY: `ShownHandler` wraps an immutable heap-allocated ObjC block capturing only `Copy`
+// scalars (`fn_ptr` and `ctx_addr`); ObjC blocks refcount atomically via `_Block_copy` /
+// `_Block_release`, and invoking the same immutable block concurrently is thread-safe.
+unsafe impl Send for ShownHandler {}
+// SAFETY: Cloning and invoking the immutable `Fn` heap block concurrently is thread-safe
+// (atomic refcounting, no captured mutable state).
+unsafe impl Sync for ShownHandler {}
+
+impl ShownHandler {
+    /// Allocates one reusable heap block calling `fn_ptr(ctx)`.
+    ///
+    /// # Safety
+    /// `fn_ptr` must be safe to call with `ctx` from Metal's presented-handler queue for as
+    /// long as any drawable retains this handler.
+    pub unsafe fn new(fn_ptr: unsafe extern "C" fn(ctx: *mut c_void), ctx: *mut c_void) -> Self {
+        let ctx_addr = ctx as usize;
+        let blk = RcBlock::new(move |_d: NonNull<AnyObject>| {
+            // SAFETY: Caller guarantees `fn_ptr` and `ctx` remain valid when the handler fires.
+            unsafe { fn_ptr(ctx_addr as *mut c_void) };
+        });
+        Self(blk)
+    }
+
+    /// Registers this cached handler on `drawable` via `addPresentedHandler:`.
+    ///
+    /// # Safety
+    /// `drawable` must be null or a valid `id<MTLDrawable>`.
+    pub unsafe fn attach(&self, drawable: *mut c_void) {
+        if drawable.is_null() {
+            return;
+        }
+        // SAFETY: `drawable` is a valid `id<MTLDrawable>` and `&*self.0` is a valid heap block.
+        unsafe {
+            let _: () = msg_send![drawable.cast::<AnyObject>(), addPresentedHandler: &*self.0];
+        }
+    }
+
+    /// Returns the underlying ObjC block pointer.
+    ///
+    /// Only meaningful for identity comparison (tests asserting a cached handler is reused
+    /// rather than reallocated); never dereference or free it.
+    pub fn block_ptr(&self) -> *const c_void {
+        RcBlock::as_ptr(&self.0).cast::<c_void>()
     }
 }
 
@@ -523,5 +582,27 @@ mod tests {
             Some(v) => std::env::set_var("MN_MAX_DRAWABLES", v),
             None => std::env::remove_var("MN_MAX_DRAWABLES"),
         }
+    }
+
+    #[test]
+    fn shown_handler_clone_shares_block_and_fires() {
+        static HIT: AtomicU64 = AtomicU64::new(0);
+        unsafe extern "C" fn record(ctx: *mut c_void) {
+            HIT.store(ctx as usize as u64, Ordering::SeqCst);
+        }
+        let ctx = ptr::without_provenance_mut::<c_void>(0x1234);
+        // SAFETY: `record` only stores an integer; safe to call with any ctx from any thread.
+        let h = unsafe { ShownHandler::new(record, ctx) };
+        let c = h.clone();
+        // Clone bumps the block refcount — it must not allocate a new block (H2).
+        assert_eq!(h.block_ptr(), c.block_ptr());
+        // Invoking the cached block runs the captured callback with the captured ctx.
+        // SAFETY: The block ignores its drawable argument, so `NonNull::dangling()` is never
+        // dereferenced; the callback only stores an integer.
+        h.0.call((NonNull::<AnyObject>::dangling(),));
+        assert_eq!(HIT.load(Ordering::SeqCst), 0x1234);
+        // A null drawable is a no-op by contract.
+        // SAFETY: Null drawable is explicitly allowed by `attach`'s contract.
+        unsafe { h.attach(ptr::null_mut()) };
     }
 }

@@ -560,7 +560,12 @@ pub unsafe extern "C" fn mn_ht_get(
             let s = e.state.load(Ordering::Acquire);
             if (s & BOUND) != 0 && s_gen(s) == mn_h_gen(h) && kind_ok(s_kind(s), kind) {
                 let o = e.obj.load(Ordering::Acquire);
-                if e.state.load(Ordering::Acquire) == s {
+                // H7: the re-check may be `Relaxed` — the `Acquire` load above already
+                // prevents this state load from being reordered before the payload read,
+                // and writers invalidate `state` (Release) before mutating `obj` on unbind
+                // and store `obj` (Release) before publishing `state` on bind, so a matching
+                // re-check implies the payload is consistent with `s`.
+                if e.state.load(Ordering::Relaxed) == s {
                     if !ok.is_null() {
                         // SAFETY: Caller passed writable `ok`.
                         unsafe { *ok = 1 };

@@ -9,6 +9,8 @@
  *   place      mn_window_place resizes the window to match the active guest window's resolution and aspect ratio,
  *              the view fills the window across resizes, and un-captured EV_ABS maps to the guest's virtual monitor
  *   release    slot 73 on the last view leaves no metal view in the window
+ *   hide       mn_window_hide orders the window out (the game exited); MN_WINDOW_HIDE_ON_EXIT=0 keeps it visible,
+ *              and a new metal view re-shows it (launcher -> game)
  *   capture    Control+Option captures the mouse: a move with deltas reaches the input sink as EV_REL; without the
  *              chord, a move is EV_ABS; the chord again lets it go
  *   no-quit    once the window shows (a Dock icon), AppKit's quit (the Dock's Quit, logout) is refused: it would end
@@ -149,6 +151,57 @@ static void release(void) {
     struct unixcall_generic_obj_noret r = {view1};
     CHECK(W(73, &r) == 0);
     CHECK(metal_views().count == 0);
+}
+
+/* mn_window_hide orders the window out when the guest's last GPU context ends (the game exited), so it does not
+ * linger frozen through the power-off tail. MN_WINDOW_HIDE_ON_EXIT=0 keeps it visible (the kill-switch), and a new
+ * metal view re-shows it, so a launcher -> game handoff never renders into a hidden window. */
+static void hide(void) {
+    void (*hide_fn)(void) = dlsym(RTLD_DEFAULT, "mn_window_hide");
+    CHECK(hide_fn != NULL); /* winemac.so exports mn_window_hide */
+    if (!hide_fn) return;
+
+    const char *prev_raw = getenv("MN_WINDOW_HIDE_ON_EXIT");
+    char *prev = prev_raw ? strdup(prev_raw) : NULL;
+
+    // The first view makes the window (the_window) and shows it.
+    struct unixcall_create_metal_view_from_hwnd v = {0x6001, (obj_handle_t)device, 0, 0};
+    CHECK(W(72, &v) == 0 && v.ret_view && v.ret_layer);
+
+    // The kill-switch off: a hide is a no-op, the window stays visible.
+    setenv("MN_WINDOW_HIDE_ON_EXIT", "0", 1);
+    hide_fn();
+    __block BOOL vis = YES;
+    on_main(^{ vis = content.window.isVisible; });
+    CHECK(vis);
+
+    // Default (on): a hide orders the window out.
+    unsetenv("MN_WINDOW_HIDE_ON_EXIT");
+    hide_fn();
+    __block BOOL vis_off = YES;
+    on_main(^{ vis_off = content.window.isVisible; });
+    CHECK(!vis_off);
+
+    // A new view re-shows it (launcher -> game handoff).
+    struct unixcall_create_metal_view_from_hwnd v2 = {0x6002, (obj_handle_t)device, 0, 0};
+    CHECK(W(72, &v2) == 0 && v2.ret_view && v2.ret_layer);
+    __block BOOL vis_re = NO;
+    on_main(^{ vis_re = content.window.isVisible; });
+    CHECK(vis_re);
+
+    // Leave no views behind.
+    struct unixcall_generic_obj_noret r = {v.ret_view};
+    CHECK(W(73, &r) == 0);
+    struct unixcall_generic_obj_noret r2 = {v2.ret_view};
+    CHECK(W(73, &r2) == 0);
+    CHECK(metal_views().count == 0);
+
+    if (prev) {
+        setenv("MN_WINDOW_HIDE_ON_EXIT", prev, 1);
+        free(prev);
+    } else {
+        unsetenv("MN_WINDOW_HIDE_ON_EXIT");
+    }
 }
 
 /* The window's input sink (mn_window_set_input_sink): the last events, as macneutron-vm's input.c would get them. */
@@ -411,7 +464,7 @@ static void *run(void *arg) {
     struct { const char *name; void (*fn)(void); } tests[] = {
         {"view", view},       {"two-views", two_views}, {"place", place},
         {"capture", capture}, {"no-quit", no_quit},     {"release", release},
-        {"attach-lifecycle", attach_lifecycle}, {"max-drawables", max_drawables},
+        {"hide", hide},       {"attach-lifecycle", attach_lifecycle}, {"max-drawables", max_drawables},
     };
     for (size_t i = 0; i < sizeof tests / sizeof *tests; i++) {
         @autoreleasepool {

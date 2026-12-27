@@ -20,11 +20,11 @@
 #define MN_ATTACHED 0x41545441u   /* reply_len after the host attached the ring ("ATTA") */
 
 struct mn_ring {
-    _Alignas(64) _Atomic uint64_t head;     /* bytes the guest has published */
-    _Alignas(64) _Atomic uint64_t tail;     /* bytes the host has consumed */
-    _Alignas(64) _Atomic uint64_t done_seq; /* the last record the host finished */
-    _Alignas(64) _Atomic uint32_t parked;   /* 1: the consumer sleeps, send MN_CTRL_WAKE; 2: it was sent */
-    _Alignas(64) uint32_t reply_len;        /* the last synchronous record's reply, in the reply area */
+    _Alignas(128) _Atomic uint64_t head;     /* bytes the guest has published */
+    _Alignas(128) _Atomic uint64_t tail;     /* bytes the host has consumed */
+    _Alignas(128) _Atomic uint64_t done_seq; /* the last record the host finished */
+    _Alignas(128) _Atomic uint32_t parked;   /* 1: the consumer sleeps, send MN_CTRL_WAKE; 2: it was sent */
+    _Alignas(128) uint32_t reply_len;        /* the last synchronous record's reply, in the reply area */
     int32_t reply_status;
 };
 
@@ -77,10 +77,10 @@ enum { MN_E2BIG = -7, MN_EINVAL = -22, MN_ENOSYS = -38 };
 /* The x86-64 guest and the arm64 host must agree on every byte of these. */
 _Static_assert(sizeof(struct mn_rec) == 16, "mn_rec");
 _Static_assert(sizeof(struct mn_ctrl) == 24, "mn_ctrl");
-_Static_assert(offsetof(struct mn_ring, head) == 0 && offsetof(struct mn_ring, tail) == 64 &&
-               offsetof(struct mn_ring, done_seq) == 128 && offsetof(struct mn_ring, parked) == 192 &&
-               offsetof(struct mn_ring, reply_len) == 256 && offsetof(struct mn_ring, reply_status) == 260 &&
-               sizeof(struct mn_ring) == 320 && sizeof(struct mn_ring) <= MN_RING_DATA, "mn_ring");
+_Static_assert(offsetof(struct mn_ring, head) == 0 && offsetof(struct mn_ring, tail) == 128 &&
+               offsetof(struct mn_ring, done_seq) == 256 && offsetof(struct mn_ring, parked) == 384 &&
+               offsetof(struct mn_ring, reply_len) == 512 && offsetof(struct mn_ring, reply_status) == 516 &&
+               sizeof(struct mn_ring) == 640 && sizeof(struct mn_ring) <= MN_RING_DATA, "mn_ring");
 _Static_assert(sizeof(struct mn_test_fill) == 32 && sizeof(struct mn_test_sum) == 24 &&
                sizeof(struct mn_test_hold) == 16, "test op payloads");
 

@@ -31,11 +31,30 @@ static D3D12_BACKOFF: AtomicU64 = AtomicU64::new(0);
 static D3D12_PRESENT_ENTER_US: AtomicU64 = AtomicU64::new(0);
 static D3D12_PRESENT_EXIT_US: AtomicU64 = AtomicU64::new(0);
 static D3D12_HAD_QUEUE_WORK: AtomicU32 = AtomicU32::new(0);
+static D3D12_GAMEPLAY_CADENCE: AtomicU32 = AtomicU32::new(0);
 
 fn reset_present_backoff() {
     D3D12_SLOW_STREAK.store(0, Ordering::Release);
     D3D12_FAST_STREAK.store(0, Ordering::Release);
     D3D12_BACKOFF.store(0, Ordering::Release);
+}
+
+fn reset_swapchain_pacing_state() {
+    reset_present_backoff();
+    D3D12_PRESENT_ENTER_US.store(0, Ordering::Release);
+    D3D12_PRESENT_EXIT_US.store(0, Ordering::Release);
+    D3D12_HAD_QUEUE_WORK.store(0, Ordering::Release);
+    D3D12_GAMEPLAY_CADENCE.store(0, Ordering::Release);
+}
+
+fn current_app_gap_us() -> u64 {
+    let prev_exit = D3D12_PRESENT_EXIT_US.load(Ordering::Acquire);
+    let enter = D3D12_PRESENT_ENTER_US.load(Ordering::Acquire);
+    if prev_exit != 0 && enter > prev_exit {
+        enter - prev_exit
+    } else {
+        0
+    }
 }
 
 /// Returns the global non-test present counter used for dynamic piece refill pacing.
@@ -45,8 +64,9 @@ pub extern "C" fn mn_proxy_presents_count() -> u64 {
 }
 
 /// Increments the global present counter unless `DXGI_PRESENT_TEST` is set.
-/// Also records guest `Present()` entry timestamp and immediately clears any latched
-/// `D3D12_BACKOFF` when the inter-present application gap matches gameplay cadence.
+/// Also records guest `Present()` entry timestamp, resets latched `D3D12_BACKOFF` and arms
+/// `D3D12_GAMEPLAY_CADENCE = 2` when the inter-present application gap matches gameplay
+/// cadence (`>= 2.5 ms`), or decrements `D3D12_GAMEPLAY_CADENCE` by 1 on `< 2.5 ms` re-entry.
 #[unsafe(no_mangle)]
 pub extern "C" fn mn_proxy_note_present(flags: u32) {
     if (flags & DXGI_PRESENT_TEST) == 0 {
@@ -54,8 +74,14 @@ pub extern "C" fn mn_proxy_note_present(flags: u32) {
         let now = now_us();
         D3D12_PRESENT_ENTER_US.store(now, Ordering::Release);
         let prev_exit = D3D12_PRESENT_EXIT_US.load(Ordering::Acquire);
-        if prev_exit != 0 && now.saturating_sub(prev_exit) >= D3D12_FLOOD_APP_GAP_US {
-            reset_present_backoff();
+        if prev_exit != 0 {
+            if now.saturating_sub(prev_exit) >= D3D12_FLOOD_APP_GAP_US {
+                reset_present_backoff();
+                D3D12_GAMEPLAY_CADENCE.store(2, Ordering::Release);
+            } else {
+                let _ = D3D12_GAMEPLAY_CADENCE
+                    .try_update(Ordering::AcqRel, Ordering::Acquire, |c| Some(c.saturating_sub(1)));
+            }
         }
     }
 }
@@ -69,14 +95,13 @@ pub extern "C" fn mn_proxy_note_queue_execute() {
 
 /// Returns the maximum unshown drawables permitted ahead of a guest present.
 ///
-/// For D3D12 on a 3-drawable `CAMetalLayer` (`default_max_unshown == 2`), reserves 1 free
-/// drawable slot (`d3d12_base = 1`, allowing 2 unshown drawables in `CAImageQueue` after
-/// `Present` increments `d0` plus 1 free drawable so `CAImageQueue` never evicts an
-/// uncomposited drawable when GPU-bound `< 120 FPS`). Waitable-paced D3D12 swapchains
-/// that executed queue work stay at `d3d12_base`; otherwise D3D12 swapchains back off by
-/// up to `D3D12_MAX_BACKOFF` (`1`, down to `0`) during synthetic present floods (`< 1.0 ms`
-/// inter-present gap when waitable-paced, `< 2.5 ms` otherwise) when consecutive slow
-/// queued host presents are observed.
+/// Gameplay (`waitable_paced` with queue work or `>= 1.0 ms` inter-present gap, or active
+/// `D3D12_GAMEPLAY_CADENCE != 0`) uses the full drawable budget (`max_unshown = 2` on a
+/// 3-drawable `CAMetalLayer`). Cold-start or synthetic tight-loop floods (`< 2.5 ms`
+/// non-waitable or `< 1.0 ms` zero-work waitable) start at `default_max_unshown - 1` (`1` when
+/// `default_max_unshown >= 2`), step `D3D12_BACKOFF` to `D3D12_MAX_BACKOFF` (`1`, throttling
+/// `max_unshown` down to `0`) on 2 consecutive slow presents, and recover `1 -> 0` after 60
+/// consecutive fast presents (or clear immediately at gameplay cadence).
 #[unsafe(no_mangle)]
 pub extern "C" fn mn_proxy_max_unshown_drawables(
     default_max_unshown: u64,
@@ -85,17 +110,18 @@ pub extern "C" fn mn_proxy_max_unshown_drawables(
 ) -> u64 {
     if is_d3d12 == 0 {
         default_max_unshown
+    } else if (waitable_paced != 0 && D3D12_HAD_QUEUE_WORK.load(Ordering::Acquire) != 0)
+        || (waitable_paced != 0 && current_app_gap_us() >= D3D12_WAITABLE_FLOOD_GAP_US)
+        || D3D12_GAMEPLAY_CADENCE.load(Ordering::Acquire) != 0
+    {
+        default_max_unshown
     } else {
-        let d3d12_base = if default_max_unshown >= 2 {
+        let flood_base = if default_max_unshown >= 2 {
             default_max_unshown - 1
         } else {
             default_max_unshown
         };
-        if waitable_paced != 0 && D3D12_HAD_QUEUE_WORK.load(Ordering::Acquire) != 0 {
-            d3d12_base
-        } else {
-            d3d12_base.saturating_sub(D3D12_BACKOFF.load(Ordering::Acquire).min(1))
-        }
+        flood_base.saturating_sub(D3D12_BACKOFF.load(Ordering::Acquire).min(1))
     }
 }
 
@@ -110,11 +136,34 @@ pub extern "C" fn mn_proxy_record_present_latency(
     minimised: u8,
     flags: u32,
 ) {
+    record_present_latency_at(
+        host_us,
+        now_us(),
+        had_unshown,
+        is_d3d12,
+        waitable_paced,
+        minimised,
+        flags,
+    )
+}
+
+/// G8: internal variant taking the caller-supplied `now` — the present path reads the clock
+/// once and reuses it for both `host_us` and the exit timestamp (the ns-level difference is
+/// immaterial to the µs-granularity gap math). Also makes the cadence/gap logic deterministically
+/// testable, which the internal clock read prevented.
+pub(crate) fn record_present_latency_at(
+    host_us: u64,
+    now: u64,
+    had_unshown: u8,
+    is_d3d12: u8,
+    waitable_paced: u8,
+    minimised: u8,
+    flags: u32,
+) {
     if is_d3d12 == 0 || minimised != 0 || (flags & DXGI_PRESENT_TEST) != 0 {
         return;
     }
     let had_queue_work = D3D12_HAD_QUEUE_WORK.swap(0, Ordering::AcqRel) != 0;
-    let now = now_us();
     let prev_exit = D3D12_PRESENT_EXIT_US.swap(now, Ordering::AcqRel);
     let enter = D3D12_PRESENT_ENTER_US.load(Ordering::Acquire);
     let app_gap_us = if prev_exit != 0 && enter > prev_exit {
@@ -129,6 +178,7 @@ pub extern "C" fn mn_proxy_record_present_latency(
     };
     if (waitable_paced != 0 && had_queue_work) || app_gap_us >= flood_gap_us {
         reset_present_backoff();
+        D3D12_GAMEPLAY_CADENCE.store(2, Ordering::Release);
         return;
     }
     if host_us > D3D12_SLOW_PRESENT_US {
@@ -170,10 +220,11 @@ pub unsafe extern "C" fn mn_proxy_frequency_get(proxy: *mut MnProxy, out: *mut u
     }
     // SAFETY: [Category 3/4 — Dereference] `proxy` and `obj` are live.
     let o = unsafe { &*((*proxy).obj.cast::<MnObj>()) };
-    let guard = o.inner.lock().unwrap_or_else(|e| e.into_inner());
-    if guard.frequency != 0 {
+    // G10: lock-free write-once cache; `Acquire` pairs with the `Release` store in `_set`.
+    let freq = o.frequency.load(Ordering::Acquire);
+    if freq != 0 {
         // SAFETY: [Category 3/6 — Dereference] `out` is non-null and writable.
-        unsafe { *out = guard.frequency };
+        unsafe { *out = freq };
         1
     } else {
         0
@@ -191,8 +242,8 @@ pub unsafe extern "C" fn mn_proxy_frequency_set(proxy: *mut MnProxy, freq: u64) 
     }
     // SAFETY: [Category 3/4 — Dereference] `proxy` and `obj` are live.
     let o = unsafe { &*((*proxy).obj.cast::<MnObj>()) };
-    let mut guard = o.inner.lock().unwrap_or_else(|e| e.into_inner());
-    guard.frequency = freq;
+    // G10: last-write-wins, same semantics as the old mutex-protected store.
+    o.frequency.store(freq, Ordering::Release);
 }
 
 /// Returns `1` and copies the cached 56-byte `D3D12_RESOURCE_DESC` into `out_desc` if known.
@@ -209,11 +260,11 @@ pub unsafe extern "C" fn mn_proxy_resource_desc_get(
     }
     // SAFETY: [Category 3/4 — Dereference] `proxy` and `obj` are live.
     let o = unsafe { &*((*proxy).obj.cast::<MnObj>()) };
-    let guard = o.inner.lock().unwrap_or_else(|e| e.into_inner());
-    if guard.desc12_known {
+    // G10: `OnceLock::get` yields a reference valid for `obj`'s lifetime — no lock needed.
+    if let Some(d) = o.desc12.get() {
         // SAFETY: [Category 3/10 — Copy] Caller guarantees `out_desc` is writable for 56 bytes.
         unsafe {
-            ptr::copy_nonoverlapping(guard.desc12.as_ptr(), out_desc.cast::<u8>(), 56);
+            ptr::copy_nonoverlapping(d.as_ptr(), out_desc.cast::<u8>(), 56);
         }
         1
     } else {
@@ -221,7 +272,8 @@ pub unsafe extern "C" fn mn_proxy_resource_desc_get(
     }
 }
 
-/// Caches a 56-byte `D3D12_RESOURCE_DESC` on `proxy`'s `MnObj`.
+/// Caches a 56-byte `D3D12_RESOURCE_DESC` on `proxy`'s `MnObj` (from a `GetDesc` miss).
+/// Leaves `desc12_1_known` untouched because `D3D12_RESOURCE_DESC` lacks `SamplerFeedbackMipRegion`.
 ///
 /// # Safety
 /// `proxy` must be a valid `MnProxy`; `desc` must be readable for 56 bytes.
@@ -233,11 +285,229 @@ pub unsafe extern "C" fn mn_proxy_resource_desc_set(proxy: *mut MnProxy, desc: *
     let mut buf = [0u8; 56];
     // SAFETY: [Category 3/10 — Copy] Caller guarantees `desc` is readable for 56 bytes.
     unsafe { ptr::copy_nonoverlapping(desc.cast::<u8>(), buf.as_mut_ptr(), 56) };
+    let dim = u32::from_ne_bytes(buf[0..4].try_into().unwrap());
     // SAFETY: [Category 3/4 — Dereference] `proxy` and `obj` are live.
     let o = unsafe { &*((*proxy).obj.cast::<MnObj>()) };
-    let mut guard = o.inner.lock().unwrap_or_else(|e| e.into_inner());
-    guard.desc12 = buf;
-    guard.desc12_known = true;
+    if dim != 1 {
+        o.gpu_va.store(u64::MAX, Ordering::Release);
+    }
+    // G10: write-once — first `set` wins; later sets carry the same immutable desc.
+    let _ = o.desc12.set(buf);
+}
+
+/// Returns `1` and copies the cached 64-byte `D3D12_RESOURCE_DESC1` into `out_desc` if known.
+///
+/// Layout (verified against `d3d12.h`): bytes `0..52` match `D3D12_RESOURCE_DESC`, and
+/// `SamplerFeedbackMipRegion` (`D3D12_MIP_REGION`, 12 bytes, align 4) sits at bytes `52..64`.
+///
+/// # Safety
+/// `proxy` must be a valid `MnProxy`; `out_desc` must be writable for 64 bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mn_proxy_resource_desc1_get(
+    proxy: *mut MnProxy,
+    out_desc: *mut c_void,
+) -> u8 {
+    if proxy.is_null() || out_desc.is_null() {
+        return 0;
+    }
+    // SAFETY: [Category 3/4 — Dereference] `proxy` and `obj` are live.
+    let o = unsafe { &*((*proxy).obj.cast::<MnObj>()) };
+    // G10: `OnceLock::get` yields a reference valid for `obj`'s lifetime — no lock needed.
+    if let Some(d) = o.desc12_1.get() {
+        // SAFETY: [Category 3/10 — Copy] Caller guarantees `out_desc` is writable for 64 bytes.
+        unsafe {
+            ptr::copy_nonoverlapping(d.as_ptr(), out_desc.cast::<u8>(), 64);
+        }
+        1
+    } else {
+        0
+    }
+}
+
+/// Caches a 64-byte `D3D12_RESOURCE_DESC1` on `proxy`'s `MnObj` (from a `GetDesc1` miss)
+/// and unconditionally populates the 56-byte `desc12` prefix (`0..52`, zeroing tail padding `52..56`).
+///
+/// # Safety
+/// `proxy` must be a valid `MnProxy`; `desc` must be readable for 64 bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mn_proxy_resource_desc1_set(proxy: *mut MnProxy, desc: *const c_void) {
+    if proxy.is_null() || desc.is_null() {
+        return;
+    }
+    let mut buf64 = [0u8; 64];
+    // SAFETY: [Category 3/10 — Copy] Caller guarantees `desc` is readable for 64 bytes.
+    unsafe { ptr::copy_nonoverlapping(desc.cast::<u8>(), buf64.as_mut_ptr(), 64) };
+    let mut buf56 = [0u8; 56];
+    buf56[..52].copy_from_slice(&buf64[..52]);
+    let dim = u32::from_ne_bytes(buf56[0..4].try_into().unwrap());
+    // SAFETY: [Category 3/4 — Dereference] `proxy` and `obj` are live.
+    let o = unsafe { &*((*proxy).obj.cast::<MnObj>()) };
+    if dim != 1 {
+        o.gpu_va.store(u64::MAX, Ordering::Release);
+    }
+    // G10: write-once; a concurrent `resource_desc_set` may already hold an identical
+    // `desc12` (padding bytes 52..56 are never read), so a failed `set` is harmless.
+    let _ = o.desc12_1.set(buf64);
+    let _ = o.desc12.set(buf56);
+}
+
+fn normalize_resource_desc_prefix(buf: &mut [u8]) {
+    // D3D12_RESOURCE_DESC / D3D12_RESOURCE_DESC1 share identical field offsets across 0..52:
+    //   0..4:   Dimension (u32)
+    //   8..16:  Alignment (u64)
+    //   16..24: Width (u64)
+    //   24..28: Height (u32)
+    //   28..30: DepthOrArraySize (u16)
+    //   30..32: MipLevels (u16)
+    //   36..40: SampleDesc.Count (u32)
+    let dim = u32::from_ne_bytes(buf[0..4].try_into().unwrap());
+    let alignment = u64::from_ne_bytes(buf[8..16].try_into().unwrap());
+    let width = u64::from_ne_bytes(buf[16..24].try_into().unwrap());
+    let height = u32::from_ne_bytes(buf[24..28].try_into().unwrap());
+    let depth_or_array = u16::from_ne_bytes(buf[28..30].try_into().unwrap());
+    let mip_levels = u16::from_ne_bytes(buf[30..32].try_into().unwrap());
+    let sample_count = u32::from_ne_bytes(buf[36..40].try_into().unwrap());
+
+    if alignment == 0 {
+        let resolved_align: u64 = if dim != 1 && sample_count > 1 {
+            4 * 1024 * 1024 // D3D12_DEFAULT_MSAA_RESOURCE_PLACEMENT_ALIGNMENT
+        } else {
+            65_536 // D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT
+        };
+        buf[8..16].copy_from_slice(&resolved_align.to_ne_bytes());
+    }
+    if mip_levels == 0 && dim != 1 {
+        let max_dim = match dim {
+            2 => width,
+            3 => width.max(u64::from(height)),
+            4 => width.max(u64::from(height)).max(u64::from(depth_or_array)),
+            _ => 1,
+        };
+        let resolved_mips = (64 - max_dim.max(1).leading_zeros()) as u16;
+        buf[30..32].copy_from_slice(&resolved_mips.to_ne_bytes());
+    }
+}
+
+/// Caches both `desc12` and `desc12_1` on `proxy`'s `MnObj` from a `Create*Resource*` call.
+///
+/// When `is_desc1 == 0`, reads a 56-byte `D3D12_RESOURCE_DESC` and zeroes `SamplerFeedbackMipRegion`
+/// (`52..64`) in `desc12_1`. When `is_desc1 != 0`, reads a 64-byte `D3D12_RESOURCE_DESC1` and
+/// preserves `SamplerFeedbackMipRegion` (`52..64`) while copying `0..52` into `desc12`.
+///
+/// # Safety
+/// `proxy` must be a valid `MnProxy`; `desc` must be readable for 56 (or 64 when `is_desc1 != 0`) bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mn_proxy_resource_desc_set_from_create(
+    proxy: *mut MnProxy,
+    desc: *const c_void,
+    is_desc1: u8,
+) {
+    if proxy.is_null() || desc.is_null() {
+        return;
+    }
+    let mut buf64 = [0u8; 64];
+    if is_desc1 != 0 {
+        // SAFETY: [Category 3/10 — Copy] Caller guarantees `desc` is readable for 64 bytes.
+        unsafe { ptr::copy_nonoverlapping(desc.cast::<u8>(), buf64.as_mut_ptr(), 64) };
+    } else {
+        // SAFETY: [Category 3/10 — Copy] Caller guarantees `desc` is readable for 56 bytes.
+        unsafe { ptr::copy_nonoverlapping(desc.cast::<u8>(), buf64.as_mut_ptr(), 52) };
+    }
+    normalize_resource_desc_prefix(&mut buf64[..52]);
+    let mut buf56 = [0u8; 56];
+    buf56[..52].copy_from_slice(&buf64[..52]);
+    let dim = u32::from_ne_bytes(buf56[0..4].try_into().unwrap());
+    // SAFETY: [Category 3/4 — Dereference] `proxy` and `obj` are live.
+    let o = unsafe { &*((*proxy).obj.cast::<MnObj>()) };
+    if dim != 1 {
+        o.gpu_va.store(u64::MAX, Ordering::Release);
+    }
+    // G10: write-once — creation-time descs are immutable, first `set` wins.
+    let _ = o.desc12.set(buf56);
+    let _ = o.desc12_1.set(buf64);
+}
+
+/// Copies the cached 16-byte `D3D12_DESCRIPTOR_HEAP_DESC` into `out_desc` if known (`1`), else `0`.
+///
+/// # Safety
+/// `proxy` must be a valid `MnProxy`; `out_desc` must be writable for 16 bytes.
+#[allow(dead_code)]
+pub(crate) unsafe fn mn_proxy_heap_desc_get(proxy: *mut MnProxy, out_desc: *mut c_void) -> u8 {
+    if proxy.is_null() || out_desc.is_null() {
+        return 0;
+    }
+    // SAFETY: [Category 3/4 — Dereference] `proxy` and `obj` are live.
+    let o = unsafe { &*((*proxy).obj.cast::<MnObj>()) };
+    // G10: `OnceLock::get` yields a reference valid for `obj`'s lifetime — no lock needed.
+    if let Some(d) = o.heap_desc12.get() {
+        // SAFETY: [Category 3/10 — Copy] Caller guarantees `out_desc` is writable for 16 bytes.
+        unsafe {
+            ptr::copy_nonoverlapping(d.as_ptr(), out_desc.cast::<u8>(), 16);
+        }
+        1
+    } else {
+        0
+    }
+}
+
+/// Caches a 16-byte `D3D12_DESCRIPTOR_HEAP_DESC` on `proxy`'s `MnObj`, zeroing `NodeMask` (`12..16`).
+///
+/// # Safety
+/// `proxy` must be a valid `MnProxy`; `desc` must be readable for 16 bytes.
+#[allow(dead_code)]
+pub(crate) unsafe fn mn_proxy_heap_desc_set(proxy: *mut MnProxy, desc: *const c_void) {
+    if proxy.is_null() || desc.is_null() {
+        return;
+    }
+    let mut buf = [0u8; 16];
+    // SAFETY: [Category 3/10 — Copy] Caller guarantees `desc` is readable for 16 bytes.
+    unsafe { ptr::copy_nonoverlapping(desc.cast::<u8>(), buf.as_mut_ptr(), 16) };
+    buf[12..16].fill(0);
+    // SAFETY: [Category 3/4 — Dereference] `proxy` and `obj` are live.
+    let o = unsafe { &*((*proxy).obj.cast::<MnObj>()) };
+    // G10: write-once — first `set` wins.
+    let _ = o.heap_desc12.set(buf);
+}
+
+/// Copies the cached 56-byte `MTL_TEMPORAL_SCALER_D3D12_DESC` into `out_desc` if known (`1`), else `0`.
+///
+/// # Safety
+/// `proxy` must be a valid `MnProxy`; `out_desc` must be writable for 56 bytes.
+#[allow(dead_code)]
+pub(crate) unsafe fn mn_proxy_scaler_desc_get(proxy: *mut MnProxy, out_desc: *mut c_void) -> u8 {
+    if proxy.is_null() || out_desc.is_null() {
+        return 0;
+    }
+    // SAFETY: [Category 3/4 — Dereference] `proxy` and `obj` are live.
+    let o = unsafe { &*((*proxy).obj.cast::<MnObj>()) };
+    // G10: `OnceLock::get` yields a reference valid for `obj`'s lifetime — no lock needed.
+    if let Some(d) = o.scaler_desc.get() {
+        // SAFETY: [Category 3/10 — Copy] Caller guarantees `out_desc` is writable for 56 bytes.
+        unsafe {
+            ptr::copy_nonoverlapping(d.as_ptr(), out_desc.cast::<u8>(), 56);
+        }
+        1
+    } else {
+        0
+    }
+}
+
+/// Caches a 56-byte `MTL_TEMPORAL_SCALER_D3D12_DESC` on `proxy`'s `MnObj`.
+///
+/// # Safety
+/// `proxy` must be a valid `MnProxy`; `desc` must be readable for 56 bytes.
+#[allow(dead_code)]
+pub(crate) unsafe fn mn_proxy_scaler_desc_set(proxy: *mut MnProxy, desc: *const c_void) {
+    if proxy.is_null() || desc.is_null() {
+        return;
+    }
+    let mut buf = [0u8; 56];
+    // SAFETY: [Category 3/10 — Copy] Caller guarantees `desc` is readable for 56 bytes.
+    unsafe { ptr::copy_nonoverlapping(desc.cast::<u8>(), buf.as_mut_ptr(), 56) };
+    // SAFETY: [Category 3/4 — Dereference] `proxy` and `obj` are live.
+    let o = unsafe { &*((*proxy).obj.cast::<MnObj>()) };
+    // G10: write-once — first `set` wins.
+    let _ = o.scaler_desc.set(buf);
 }
 
 /// Returns `1` and copies the cached 16-byte `D3D12_COMMAND_QUEUE_DESC` into `out_desc` if known.
@@ -251,11 +521,11 @@ pub unsafe extern "C" fn mn_proxy_queue_desc_get(proxy: *mut MnProxy, out_desc: 
     }
     // SAFETY: [Category 3/4 — Dereference] `proxy` and `obj` are live.
     let o = unsafe { &*((*proxy).obj.cast::<MnObj>()) };
-    let guard = o.inner.lock().unwrap_or_else(|e| e.into_inner());
-    if guard.queue_desc12_known {
+    // G10: `OnceLock::get` yields a reference valid for `obj`'s lifetime — no lock needed.
+    if let Some(d) = o.queue_desc12.get() {
         // SAFETY: [Category 3/10 — Copy] Caller guarantees `out_desc` is writable for 16 bytes.
         unsafe {
-            ptr::copy_nonoverlapping(guard.queue_desc12.as_ptr(), out_desc.cast::<u8>(), 16);
+            ptr::copy_nonoverlapping(d.as_ptr(), out_desc.cast::<u8>(), 16);
         }
         1
     } else {
@@ -277,9 +547,8 @@ pub unsafe extern "C" fn mn_proxy_queue_desc_set(proxy: *mut MnProxy, desc: *con
     unsafe { ptr::copy_nonoverlapping(desc.cast::<u8>(), buf.as_mut_ptr(), 16) };
     // SAFETY: [Category 3/4 — Dereference] `proxy` and `obj` are live.
     let o = unsafe { &*((*proxy).obj.cast::<MnObj>()) };
-    let mut guard = o.inner.lock().unwrap_or_else(|e| e.into_inner());
-    guard.queue_desc12 = buf;
-    guard.queue_desc12_known = true;
+    // G10: write-once — first `set` wins.
+    let _ = o.queue_desc12.set(buf);
 }
 
 /// Checks the 100ms-cached `DXGI_QUERY_VIDEO_MEMORY_INFO` (32 bytes) for `node == 0` and `group < 2`.
@@ -454,7 +723,7 @@ pub unsafe extern "C" fn mn_proxy_set_pace(proxy: *mut MnProxy, pace: *mut c_voi
         return;
     }
     if !pace.is_null() {
-        reset_present_backoff();
+        reset_swapchain_pacing_state();
     }
     // SAFETY: [Category 3/4 — Dereference] `proxy` and `obj` are live.
     let o = unsafe { &*((*proxy).obj.cast::<MnObj>()) };
@@ -782,7 +1051,7 @@ pub unsafe extern "C" fn mn_proxy_resized(proxy: *mut MnProxy, count: u32) {
     if proxy.is_null() {
         return;
     }
-    reset_present_backoff();
+    reset_swapchain_pacing_state();
     // SAFETY: [Category 3/4 — Dereference] `proxy` and `obj` are live.
     let o = unsafe { &*((*proxy).obj.cast::<MnObj>()) };
     let mut guard = o.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -1221,6 +1490,7 @@ mod tests {
         prev_backoff: u64,
         prev_enter_us: u64,
         prev_exit_us: u64,
+        prev_gameplay_cadence: u32,
     }
 
     impl ThrottleStateGuard {
@@ -1232,6 +1502,7 @@ mod tests {
                 prev_backoff: D3D12_BACKOFF.swap(0, Ordering::AcqRel),
                 prev_enter_us: D3D12_PRESENT_ENTER_US.swap(0, Ordering::AcqRel),
                 prev_exit_us: D3D12_PRESENT_EXIT_US.swap(0, Ordering::AcqRel),
+                prev_gameplay_cadence: D3D12_GAMEPLAY_CADENCE.swap(0, Ordering::AcqRel),
             }
         }
     }
@@ -1244,18 +1515,25 @@ mod tests {
             D3D12_BACKOFF.store(self.prev_backoff, Ordering::Release);
             D3D12_PRESENT_ENTER_US.store(self.prev_enter_us, Ordering::Release);
             D3D12_PRESENT_EXIT_US.store(self.prev_exit_us, Ordering::Release);
+            D3D12_GAMEPLAY_CADENCE.store(self.prev_gameplay_cadence, Ordering::Release);
         }
     }
 
     #[test]
-    fn d3d12_drawable_unthrottled_reserves_one_free_drawable_slot() {
+    fn d3d12_drawable_unthrottled_uses_full_drawable_budget_and_flood_base_on_cold_start() {
         let _guard = test_lock();
         let _state = ThrottleStateGuard::new();
 
         assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 0);
+        // Cold-start / flood state (D3D12_GAMEPLAY_CADENCE == 0) starts at flood_base (1).
         assert_eq!(mn_proxy_max_unshown_drawables(2, 1, 0), 1);
         assert_eq!(mn_proxy_max_unshown_drawables(1, 1, 0), 1);
         assert_eq!(mn_proxy_max_unshown_drawables(2, 0, 0), 2);
+
+        // Active gameplay cadence grants the full drawable budget.
+        D3D12_GAMEPLAY_CADENCE.store(2, Ordering::Release);
+        assert_eq!(mn_proxy_max_unshown_drawables(2, 1, 0), 2);
+        assert_eq!(mn_proxy_max_unshown_drawables(1, 1, 0), 1);
     }
 
     #[test]
@@ -1275,6 +1553,39 @@ mod tests {
         assert_eq!(mn_proxy_max_unshown_drawables(2, 1, 0), 1);
         assert_eq!(mn_proxy_max_unshown_drawables(1, 1, 0), 1);
         assert_eq!(mn_proxy_max_unshown_drawables(2, 0, 0), 2);
+    }
+
+    #[test]
+    fn record_present_latency_at_matches_wrapper_and_drives_cadence() {
+        let _guard = test_lock();
+
+        // G8: `_at` reproduces the wrapper's step-up transitions (the wrapper is now just
+        // `_at` with a fresh clock read).
+        {
+            let _state = ThrottleStateGuard::new();
+            for _ in 0..D3D12_THROTTLE_STREAK {
+                record_present_latency_at(D3D12_SLOW_PRESENT_US + 1, now_us(), 1, 1, 0, 0, 0);
+            }
+            assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), D3D12_MAX_BACKOFF);
+        }
+        {
+            let _state = ThrottleStateGuard::new();
+            for _ in 0..D3D12_THROTTLE_STREAK {
+                mn_proxy_record_present_latency(D3D12_SLOW_PRESENT_US + 1, 1, 1, 0, 0, 0);
+            }
+            assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), D3D12_MAX_BACKOFF);
+        }
+
+        // The supplied `now` deterministically drives the gameplay-cadence reset (previously
+        // untestable because the clock was read internally).
+        let _state = ThrottleStateGuard::new();
+        let t1 = now_us();
+        record_present_latency_at(D3D12_SLOW_PRESENT_US + 1, t1, 1, 1, 0, 0, 0);
+        assert_eq!(D3D12_SLOW_STREAK.load(Ordering::Acquire), 1);
+        D3D12_PRESENT_ENTER_US.store(t1 + D3D12_FLOOD_APP_GAP_US * 2, Ordering::Release);
+        record_present_latency_at(D3D12_FAST_PRESENT_US, t1 + 1, 1, 1, 0, 0, 0);
+        assert_eq!(D3D12_GAMEPLAY_CADENCE.load(Ordering::Acquire), 2);
+        assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 0);
     }
 
     #[test]
@@ -1302,6 +1613,8 @@ mod tests {
         let _guard = test_lock();
         let _state = ThrottleStateGuard::new();
 
+        assert_eq!(mn_proxy_max_unshown_drawables(2, 1, 0), 1);
+
         mn_proxy_record_present_latency(D3D12_SLOW_PRESENT_US + 1, 1, 1, 0, 0, 0);
         assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 0);
         assert_eq!(mn_proxy_max_unshown_drawables(2, 1, 0), 1);
@@ -1326,7 +1639,8 @@ mod tests {
         let _guard = test_lock();
         let _state = ThrottleStateGuard::new();
 
-        // Engage full backoff (1).
+        // Engage full backoff (1) on cold-start flood (1 -> 0).
+        assert_eq!(mn_proxy_max_unshown_drawables(2, 1, 0), 1);
         for _ in 0..2 {
             mn_proxy_record_present_latency(D3D12_SLOW_PRESENT_US + 1, 1, 1, 0, 0, 0);
         }
@@ -1353,7 +1667,8 @@ mod tests {
         assert_eq!(D3D12_FAST_STREAK.load(Ordering::Acquire), 0);
         assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 1);
 
-        // 60 consecutive <= 3_500 us presents (even with had_unshown == 0) recover backoff 1 -> 0.
+        // 60 consecutive <= 3_500 us presents (even with had_unshown == 0) recover backoff 1 -> 0
+        // and restore max_unshown 0 -> 1.
         for _ in 0..D3D12_RECOVER_STREAK {
             mn_proxy_record_present_latency(D3D12_FAST_PRESENT_US, 0, 1, 0, 0, 0);
         }
@@ -1361,20 +1676,27 @@ mod tests {
         assert_eq!(D3D12_FAST_STREAK.load(Ordering::Acquire), 0);
         assert_eq!(mn_proxy_max_unshown_drawables(2, 1, 0), 1);
 
-        // reset_present_backoff() clears D3D12_BACKOFF, D3D12_SLOW_STREAK, and D3D12_FAST_STREAK to 0.
+        // reset_present_backoff() clears ONLY D3D12_BACKOFF, D3D12_SLOW_STREAK, and D3D12_FAST_STREAK.
         D3D12_BACKOFF.store(1, Ordering::Release);
         D3D12_SLOW_STREAK.store(1, Ordering::Release);
         D3D12_FAST_STREAK.store(12, Ordering::Release);
+        D3D12_GAMEPLAY_CADENCE.store(2, Ordering::Release);
         reset_present_backoff();
         assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 0);
         assert_eq!(D3D12_SLOW_STREAK.load(Ordering::Acquire), 0);
         assert_eq!(D3D12_FAST_STREAK.load(Ordering::Acquire), 0);
+        assert_eq!(D3D12_GAMEPLAY_CADENCE.load(Ordering::Acquire), 2);
     }
 
     #[test]
     fn d3d12_drawable_backoff_never_latches_and_clears_at_gameplay_cadence() {
         let _guard = test_lock();
         let _state = ThrottleStateGuard::new();
+        install_mock_callbacks();
+
+        let mut ifaces = [0u64; 9];
+        ifaces[0] = 1 << 0;
+        let sc = unsafe { mn_proxy_out(880, 0, ptr::null(), ifaces.as_ptr()) }.cast::<MnProxy>();
 
         // Latch backoff via consecutive slow flood presents (app_gap_us == 0).
         D3D12_BACKOFF.store(1, Ordering::Release);
@@ -1385,16 +1707,19 @@ mod tests {
         D3D12_PRESENT_EXIT_US.store(now_us().max(1), Ordering::Release);
         std::thread::sleep(std::time::Duration::from_millis(4));
 
-        // Entering Present() after >= 2.5 ms of guest app work clears latched backoff immediately.
+        // Entering Present() after >= 2.5 ms of guest app work clears latched backoff immediately
+        // and arms D3D12_GAMEPLAY_CADENCE = 2, granting max_unshown == 2.
         mn_proxy_note_present(0);
         assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 0);
         assert_eq!(D3D12_SLOW_STREAK.load(Ordering::Acquire), 0);
-        assert_eq!(mn_proxy_max_unshown_drawables(2, 1, 0), 1);
+        assert_eq!(D3D12_GAMEPLAY_CADENCE.load(Ordering::Acquire), 2);
+        assert_eq!(mn_proxy_max_unshown_drawables(2, 1, 0), 2);
 
         // Complete that frame and run additional slow presents at gameplay cadence (>= 2.5 ms gap).
         mn_proxy_record_present_latency(D3D12_SLOW_PRESENT_US + 5_000, 1, 1, 0, 0, 0);
         assert_eq!(D3D12_SLOW_STREAK.load(Ordering::Acquire), 0);
         assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 0);
+        assert_eq!(D3D12_GAMEPLAY_CADENCE.load(Ordering::Acquire), 2);
 
         for _ in 0..3 {
             std::thread::sleep(std::time::Duration::from_millis(4));
@@ -1403,7 +1728,53 @@ mod tests {
         }
         assert_eq!(D3D12_SLOW_STREAK.load(Ordering::Acquire), 0);
         assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 0);
+        assert_eq!(D3D12_GAMEPLAY_CADENCE.load(Ordering::Acquire), 2);
+        assert_eq!(mn_proxy_max_unshown_drawables(2, 1, 0), 2);
+
+        // Single transient < 2.5 ms RHI catch-up frame decrements D3D12_GAMEPLAY_CADENCE 2 -> 1
+        // and keeps max_unshown == 2.
+        mn_proxy_note_present(0);
+        assert_eq!(D3D12_GAMEPLAY_CADENCE.load(Ordering::Acquire), 1);
+        assert_eq!(mn_proxy_max_unshown_drawables(2, 1, 0), 2);
+        mn_proxy_record_present_latency(D3D12_FAST_PRESENT_US, 1, 1, 0, 0, 0);
+
+        // 2nd consecutive < 2.5 ms flood frame decrements D3D12_GAMEPLAY_CADENCE 1 -> 0 and
+        // drops back to max_unshown == 1.
+        mn_proxy_note_present(0);
+        assert_eq!(D3D12_GAMEPLAY_CADENCE.load(Ordering::Acquire), 0);
         assert_eq!(mn_proxy_max_unshown_drawables(2, 1, 0), 1);
+
+        // Re-arm gameplay cadence, then verify mn_proxy_set_pace (non-null) and mn_proxy_resized
+        // reset all swapchain pacing state (including D3D12_GAMEPLAY_CADENCE -> 0).
+        D3D12_GAMEPLAY_CADENCE.store(2, Ordering::Release);
+        D3D12_BACKOFF.store(1, Ordering::Release);
+        D3D12_HAD_QUEUE_WORK.store(1, Ordering::Release);
+        unsafe { mn_proxy_set_pace(sc, ptr::null_mut()) };
+        assert_eq!(D3D12_GAMEPLAY_CADENCE.load(Ordering::Acquire), 2);
+        assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 1);
+        unsafe { mn_proxy_set_pace(sc, 0x1000_usize as *mut c_void) };
+        assert_eq!(D3D12_GAMEPLAY_CADENCE.load(Ordering::Acquire), 0);
+        assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 0);
+        assert_eq!(D3D12_HAD_QUEUE_WORK.load(Ordering::Acquire), 0);
+        assert_eq!(D3D12_PRESENT_ENTER_US.load(Ordering::Acquire), 0);
+        assert_eq!(D3D12_PRESENT_EXIT_US.load(Ordering::Acquire), 0);
+
+        D3D12_GAMEPLAY_CADENCE.store(2, Ordering::Release);
+        D3D12_BACKOFF.store(1, Ordering::Release);
+        D3D12_HAD_QUEUE_WORK.store(1, Ordering::Release);
+        D3D12_PRESENT_ENTER_US.store(123, Ordering::Release);
+        D3D12_PRESENT_EXIT_US.store(100, Ordering::Release);
+        unsafe { mn_proxy_resized(sc, 3) };
+        assert_eq!(D3D12_GAMEPLAY_CADENCE.load(Ordering::Acquire), 0);
+        assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 0);
+        assert_eq!(D3D12_HAD_QUEUE_WORK.load(Ordering::Acquire), 0);
+        assert_eq!(D3D12_PRESENT_ENTER_US.load(Ordering::Acquire), 0);
+        assert_eq!(D3D12_PRESENT_EXIT_US.load(Ordering::Acquire), 0);
+        assert_eq!(mn_proxy_max_unshown_drawables(2, 1, 0), 1);
+
+        unsafe {
+            assert_eq!(mn_proxy_release(sc), 0);
+        }
     }
 
     #[test]
@@ -1411,9 +1782,11 @@ mod tests {
         let _guard = test_lock();
         let _state = ThrottleStateGuard::new();
 
-        // 2 consecutive slow queued sub-millisecond flood presents (< 1.0 ms inter-present gap)
-        // step D3D12_BACKOFF to 1 even when waitable-paced.
+        // Cold-start zero-queue-work waitable flood starts at flood_base (1), and 2 consecutive
+        // slow queued sub-millisecond flood presents (< 1.0 ms inter-present gap) step
+        // D3D12_BACKOFF to 1 (max_unshown 1 -> 0).
         mn_proxy_note_present(0);
+        assert_eq!(mn_proxy_max_unshown_drawables(2, 1, 1), 1);
         mn_proxy_record_present_latency(9_000, 1, 1, 1, 0, 0);
         assert_eq!(D3D12_SLOW_STREAK.load(Ordering::Acquire), 1);
         assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 0);
@@ -1431,15 +1804,18 @@ mod tests {
         assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 1);
 
         // Once app_gap_us >= D3D12_WAITABLE_FLOOD_GAP_US (>= 1.0 ms, even below the 2.5 ms
-        // non-waitable threshold), waitable latency recording immediately clears backoff and streak.
+        // non-waitable threshold), waitable max_unshown immediately grants 2 and latency recording
+        // clears backoff/streaks and arms D3D12_GAMEPLAY_CADENCE = 2.
         D3D12_PRESENT_EXIT_US.store(now_us().max(1), Ordering::Release);
         std::thread::sleep(std::time::Duration::from_micros(1_500));
         mn_proxy_note_present(0);
+        assert_eq!(mn_proxy_max_unshown_drawables(2, 1, 1), 2);
         mn_proxy_record_present_latency(9_000, 1, 1, 1, 0, 0);
         assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 0);
         assert_eq!(D3D12_SLOW_STREAK.load(Ordering::Acquire), 0);
         assert_eq!(D3D12_FAST_STREAK.load(Ordering::Acquire), 0);
-        assert_eq!(mn_proxy_max_unshown_drawables(2, 1, 1), 1);
+        assert_eq!(D3D12_GAMEPLAY_CADENCE.load(Ordering::Acquire), 2);
+        assert_eq!(mn_proxy_max_unshown_drawables(2, 1, 1), 2);
 
         // Sustained >= 1.0 ms waitable gameplay frames never latch backoff.
         for _ in 0..3 {
@@ -1449,7 +1825,7 @@ mod tests {
         }
         assert_eq!(D3D12_SLOW_STREAK.load(Ordering::Acquire), 0);
         assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 0);
-        assert_eq!(mn_proxy_max_unshown_drawables(2, 1, 1), 1);
+        assert_eq!(mn_proxy_max_unshown_drawables(2, 1, 1), 2);
     }
 
     #[test]
@@ -1464,32 +1840,35 @@ mod tests {
         D3D12_FAST_STREAK.store(5, Ordering::Release);
         mn_proxy_note_queue_execute();
         mn_proxy_note_present(0);
-        assert_eq!(mn_proxy_max_unshown_drawables(2, 1, 1), 1);
+        assert_eq!(mn_proxy_max_unshown_drawables(2, 1, 1), 2);
         mn_proxy_record_present_latency(12_000, 1, 1, 1, 0, 0);
         assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 0);
         assert_eq!(D3D12_SLOW_STREAK.load(Ordering::Acquire), 0);
         assert_eq!(D3D12_FAST_STREAK.load(Ordering::Acquire), 0);
+        assert_eq!(D3D12_GAMEPLAY_CADENCE.load(Ordering::Acquire), 2);
 
         // 2. 10 consecutive slow waitable frames with queue work and sub-ms re-entry never
         // increment D3D12_SLOW_STREAK or D3D12_BACKOFF.
         for _ in 0..10 {
             mn_proxy_note_queue_execute();
             mn_proxy_note_present(0);
-            assert_eq!(mn_proxy_max_unshown_drawables(2, 1, 1), 1);
+            assert_eq!(mn_proxy_max_unshown_drawables(2, 1, 1), 2);
             mn_proxy_record_present_latency(12_000, 1, 1, 1, 0, 0);
             assert_eq!(D3D12_SLOW_STREAK.load(Ordering::Acquire), 0);
             assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 0);
         }
 
-        // 3. Zero-queue-work waitable floods (no mn_proxy_note_queue_execute()) still latch
-        // D3D12_BACKOFF = 1 on the 2nd slow present.
+        // 3. Zero-queue-work waitable floods (no mn_proxy_note_queue_execute()) drain
+        // D3D12_GAMEPLAY_CADENCE (2 -> 1 -> 0) and latch D3D12_BACKOFF = 1 on the 2nd slow present.
         mn_proxy_note_present(0);
-        assert_eq!(mn_proxy_max_unshown_drawables(2, 1, 1), 1);
+        assert_eq!(D3D12_GAMEPLAY_CADENCE.load(Ordering::Acquire), 1);
+        assert_eq!(mn_proxy_max_unshown_drawables(2, 1, 1), 2);
         mn_proxy_record_present_latency(12_000, 1, 1, 1, 0, 0);
         assert_eq!(D3D12_SLOW_STREAK.load(Ordering::Acquire), 1);
         assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 0);
 
         mn_proxy_note_present(0);
+        assert_eq!(D3D12_GAMEPLAY_CADENCE.load(Ordering::Acquire), 0);
         assert_eq!(mn_proxy_max_unshown_drawables(2, 1, 1), 1);
         mn_proxy_record_present_latency(12_000, 1, 1, 1, 0, 0);
         assert_eq!(D3D12_BACKOFF.load(Ordering::Acquire), 1);
@@ -1510,6 +1889,201 @@ mod tests {
             assert_eq!(mn_proxy_get_pace(sc), fake_pace);
             assert_eq!(mn_proxy_take_pace(sc), fake_pace);
             assert!(mn_proxy_get_pace(sc).is_null());
+            assert_eq!(mn_proxy_release(sc), 0);
+        }
+    }
+
+    #[test]
+    fn resource_desc_and_desc1_cache_consistency_and_feedback_preservation() {
+        let _guard = test_lock();
+        install_mock_callbacks();
+
+        let mut ifaces = [0u64; 9];
+        ifaces[0] = 1 << 0;
+
+        // 1. GetDesc miss populates desc12 ONLY and leaves desc12_1_known = false (strict correctness).
+        let res_a = unsafe { mn_proxy_out(900, 0, ptr::null(), ifaces.as_ptr()) }.cast::<MnProxy>();
+        let mut desc56 = [0u8; 56];
+        desc56[0..4].copy_from_slice(&3u32.to_ne_bytes()); // TEXTURE2D
+        desc56[8..16].copy_from_slice(&65_536u64.to_ne_bytes());
+        desc56[16..24].copy_from_slice(&128u64.to_ne_bytes());
+        desc56[24..28].copy_from_slice(&64u32.to_ne_bytes());
+        desc56[28..30].copy_from_slice(&1u16.to_ne_bytes());
+        desc56[30..32].copy_from_slice(&1u16.to_ne_bytes());
+        desc56[36..40].copy_from_slice(&1u32.to_ne_bytes());
+        unsafe { mn_proxy_resource_desc_set(res_a, desc56.as_ptr().cast()) };
+
+        let mut out56 = [0u8; 56];
+        let mut out64 = [0xAAu8; 64];
+        assert_eq!(
+            unsafe { mn_proxy_resource_desc_get(res_a, out56.as_mut_ptr().cast()) },
+            1
+        );
+        assert_eq!(out56, desc56);
+        assert_eq!(
+            unsafe { mn_proxy_resource_desc1_get(res_a, out64.as_mut_ptr().cast()) },
+            0
+        );
+
+        // GetDesc1 miss populates BOTH desc12_1 (preserving SamplerFeedbackMipRegion at 52..64) and desc12.
+        let mut desc64 = [0u8; 64];
+        desc64[..52].copy_from_slice(&desc56[..52]);
+        desc64[52..56].copy_from_slice(&4u32.to_ne_bytes()); // Width
+        desc64[56..60].copy_from_slice(&8u32.to_ne_bytes()); // Height
+        desc64[60..64].copy_from_slice(&1u32.to_ne_bytes()); // Depth
+        unsafe { mn_proxy_resource_desc1_set(res_a, desc64.as_ptr().cast()) };
+
+        assert_eq!(
+            unsafe { mn_proxy_resource_desc1_get(res_a, out64.as_mut_ptr().cast()) },
+            1
+        );
+        assert_eq!(out64, desc64);
+        assert_eq!(
+            unsafe { mn_proxy_resource_desc_get(res_a, out56.as_mut_ptr().cast()) },
+            1
+        );
+        assert_eq!(&out56[..52], &desc64[..52]);
+        assert_eq!(&out56[52..56], &[0u8; 4]);
+
+        // 2. CreateCommittedResource (is_desc1 = 0) normalizes Alignment=0 / MipLevels=0 and zeroes SamplerFeedbackMipRegion.
+        let res_b = unsafe { mn_proxy_out(901, 0, ptr::null(), ifaces.as_ptr()) }.cast::<MnProxy>();
+        let mut create56 = [0u8; 56];
+        create56[0..4].copy_from_slice(&3u32.to_ne_bytes()); // TEXTURE2D
+        create56[16..24].copy_from_slice(&32u64.to_ne_bytes()); // Width = 32
+        create56[24..28].copy_from_slice(&16u32.to_ne_bytes()); // Height = 16
+        create56[28..30].copy_from_slice(&1u16.to_ne_bytes()); // DepthOrArraySize = 1
+        create56[36..40].copy_from_slice(&1u32.to_ne_bytes()); // SampleDesc.Count = 1
+        create56[52..56].copy_from_slice(&0xDEAD_BEEFu32.to_ne_bytes()); // caller tail padding garbage
+        unsafe { mn_proxy_resource_desc_set_from_create(res_b, create56.as_ptr().cast(), 0) };
+
+        assert_eq!(
+            unsafe { mn_proxy_resource_desc1_get(res_b, out64.as_mut_ptr().cast()) },
+            1
+        );
+        assert_eq!(u64::from_ne_bytes(out64[8..16].try_into().unwrap()), 65_536);
+        assert_eq!(u16::from_ne_bytes(out64[30..32].try_into().unwrap()), 6); // log2(32) + 1
+        assert_eq!(&out64[52..64], &[0u8; 12]);
+        assert_eq!(
+            unsafe { mn_proxy_resource_desc_get(res_b, out56.as_mut_ptr().cast()) },
+            1
+        );
+        assert_eq!(&out56[..52], &out64[..52]);
+
+        // 3. CreateCommittedResource2 (is_desc1 = 1) preserves SamplerFeedbackMipRegion and populates desc12.
+        let res_c = unsafe { mn_proxy_out(902, 0, ptr::null(), ifaces.as_ptr()) }.cast::<MnProxy>();
+        let mut create64 = [0u8; 64];
+        create64[0..4].copy_from_slice(&3u32.to_ne_bytes()); // TEXTURE2D
+        create64[16..24].copy_from_slice(&64u64.to_ne_bytes());
+        create64[24..28].copy_from_slice(&64u32.to_ne_bytes());
+        create64[28..30].copy_from_slice(&1u16.to_ne_bytes());
+        create64[30..32].copy_from_slice(&1u16.to_ne_bytes());
+        create64[36..40].copy_from_slice(&4u32.to_ne_bytes()); // MSAA 4x -> 4 MiB alignment
+        create64[52..56].copy_from_slice(&16u32.to_ne_bytes());
+        create64[56..60].copy_from_slice(&16u32.to_ne_bytes());
+        create64[60..64].copy_from_slice(&2u32.to_ne_bytes());
+        unsafe { mn_proxy_resource_desc_set_from_create(res_c, create64.as_ptr().cast(), 1) };
+
+        assert_eq!(
+            unsafe { mn_proxy_resource_desc1_get(res_c, out64.as_mut_ptr().cast()) },
+            1
+        );
+        assert_eq!(
+            u64::from_ne_bytes(out64[8..16].try_into().unwrap()),
+            4 * 1024 * 1024
+        );
+        assert_eq!(&out64[52..64], &create64[52..64]);
+        assert_eq!(
+            unsafe { mn_proxy_resource_desc_get(res_c, out56.as_mut_ptr().cast()) },
+            1
+        );
+        assert_eq!(&out56[..52], &out64[..52]);
+
+        unsafe {
+            assert_eq!(mn_proxy_release(res_a), 0);
+            assert_eq!(mn_proxy_release(res_b), 0);
+            assert_eq!(mn_proxy_release(res_c), 0);
+        }
+    }
+
+    #[test]
+    fn desc_caches_concurrent_set_get_stress() {
+        let _guard = test_lock();
+        install_mock_callbacks();
+
+        let mut ifaces = [0u64; 9];
+        ifaces[0] = 1 << 0;
+        let sc = unsafe { mn_proxy_out(910, 0, ptr::null(), ifaces.as_ptr()) }.cast::<MnProxy>();
+
+        // One immutable desc shared by every writer thread (padding 52..56 stays zero so
+        // `resource_desc_set` and `resource_desc1_set` produce identical `desc12` values).
+        let mut desc56 = [0u8; 56];
+        desc56[0..4].copy_from_slice(&3u32.to_ne_bytes()); // TEXTURE2D
+        desc56[16..24].copy_from_slice(&128u64.to_ne_bytes());
+        desc56[24..28].copy_from_slice(&64u32.to_ne_bytes());
+        desc56[28..30].copy_from_slice(&1u16.to_ne_bytes());
+        desc56[30..32].copy_from_slice(&1u16.to_ne_bytes());
+        desc56[36..40].copy_from_slice(&1u32.to_ne_bytes());
+        let mut desc64 = [0u8; 64];
+        desc64[..52].copy_from_slice(&desc56[..52]);
+        desc64[52..60].copy_from_slice(&7u64.to_ne_bytes());
+        desc64[60..64].copy_from_slice(&9u32.to_ne_bytes());
+        let freq: u64 = 0x0000_0123_4567_89AB;
+
+        struct SendProxy(*mut MnProxy);
+        // SAFETY: The main thread holds the only `mn_proxy_release` until every worker
+        // joins; the G10 accessors synchronize their own state (atomics / `OnceLock`).
+        unsafe impl Send for SendProxy {}
+
+        let mut handles = Vec::new();
+        for t in 0..4u64 {
+            let p = SendProxy(sc);
+            handles.push(std::thread::spawn(move || {
+                // Bind the whole wrapper (precise capture would otherwise grab the
+                // non-`Send` raw-pointer field directly).
+                let p = p;
+                // SAFETY: Per above; `p.0` stays live until join.
+                unsafe {
+                    for _ in 0..200 {
+                        match t {
+                            0 => mn_proxy_resource_desc_set(p.0, desc56.as_ptr().cast()),
+                            1 => mn_proxy_resource_desc1_set(p.0, desc64.as_ptr().cast()),
+                            2 => mn_proxy_frequency_set(p.0, freq),
+                            _ => {
+                                let mut out56 = [0xAAu8; 56];
+                                let mut out64 = [0xAAu8; 64];
+                                let mut outf = 0u64;
+                                if mn_proxy_resource_desc_get(p.0, out56.as_mut_ptr().cast()) == 1
+                                {
+                                    assert_eq!(out56, desc56);
+                                }
+                                if mn_proxy_resource_desc1_get(p.0, out64.as_mut_ptr().cast()) == 1
+                                {
+                                    assert_eq!(out64, desc64);
+                                }
+                                if mn_proxy_frequency_get(p.0, &raw mut outf) == 1 {
+                                    assert_eq!(outf, freq);
+                                }
+                            }
+                        }
+                    }
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        // Final state: every cache holds the immutable value.
+        let mut out56 = [0u8; 56];
+        let mut out64 = [0u8; 64];
+        let mut outf = 0u64;
+        unsafe {
+            assert_eq!(mn_proxy_resource_desc_get(sc, out56.as_mut_ptr().cast()), 1);
+            assert_eq!(out56, desc56);
+            assert_eq!(mn_proxy_resource_desc1_get(sc, out64.as_mut_ptr().cast()), 1);
+            assert_eq!(out64, desc64);
+            assert_eq!(mn_proxy_frequency_get(sc, &raw mut outf), 1);
+            assert_eq!(outf, freq);
             assert_eq!(mn_proxy_release(sc), 0);
         }
     }

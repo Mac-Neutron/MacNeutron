@@ -8,7 +8,7 @@ use core::mem::{size_of, transmute_copy};
 use core::ptr;
 use core::sync::atomic::{AtomicI32, Ordering};
 use std::collections::HashMap;
-use std::sync::{OnceLock, RwLock};
+use std::sync::RwLock;
 
 use mn_d3d_guest::formats::{data_fits, res_of, subresources, D3d11Box, MnRes};
 use mn_metal_host::wm::marshal::TableInvokeFn;
@@ -173,11 +173,35 @@ struct Identity {
     bindings: u32,
 }
 
-static IDENTITIES: OnceLock<RwLock<HashMap<usize, Identity, FxBuildHasher>>> = OnceLock::new();
+const IDENTITY_SHARDS: usize = 64;
+
+#[repr(align(128))]
+struct IdentityShard(RwLock<Option<HashMap<usize, Identity, FxBuildHasher>>>);
+
+impl IdentityShard {
+    const fn new() -> Self {
+        Self(RwLock::new(None))
+    }
+}
+
+// H9: shard the COM identity map by pointer so a QI-binding write only blocks lookups for
+// keys sharing its shard (mirrors the executor's `BlobShard` pattern). Untouched shards
+// stay allocation-free (`None`).
+static IDENTITIES: [IdentityShard; IDENTITY_SHARDS] =
+    [const { IdentityShard::new() }; IDENTITY_SHARDS];
 
 #[inline]
-fn identities() -> &'static RwLock<HashMap<usize, Identity, FxBuildHasher>> {
-    IDENTITIES.get_or_init(|| RwLock::new(HashMap::with_hasher(FxBuildHasher)))
+fn identity_shard_index(key: usize) -> usize {
+    let mut x = key as u64;
+    x ^= x >> 33;
+    x = x.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    x ^= x >> 33;
+    (x as usize) & (IDENTITY_SHARDS - 1)
+}
+
+#[inline]
+fn identity_shard(key: usize) -> &'static IdentityShard {
+    &IDENTITIES[identity_shard_index(key)]
 }
 
 // ---- COM vtable call helpers ----
@@ -249,8 +273,9 @@ pub extern "C" fn mn_d3d_identity_of(ctx_id: u32, obj: *mut c_void) -> u64 {
     if obj.is_null() {
         return 0;
     }
-    let map = identities().read().unwrap_or_else(|e| e.into_inner());
-    match map.get(&(obj as usize)) {
+    let key = obj as usize;
+    let guard = identity_shard(key).0.read().unwrap_or_else(|e| e.into_inner());
+    match guard.as_ref().and_then(|m| m.get(&key)) {
         Some(id) if id.ctx_id == ctx_id => id.handle,
         _ => 0,
     }
@@ -262,8 +287,10 @@ pub extern "C" fn mn_d3d_identity_add(ctx_id: u32, obj: *mut c_void, handle: u64
     if obj.is_null() {
         return;
     }
-    let mut map = identities().write().unwrap_or_else(|e| e.into_inner());
-    let entry = map.entry(obj as usize).or_insert(Identity {
+    let key = obj as usize;
+    let mut guard = identity_shard(key).0.write().unwrap_or_else(|e| e.into_inner());
+    let map = guard.get_or_insert_with(|| HashMap::with_hasher(FxBuildHasher));
+    let entry = map.entry(key).or_insert(Identity {
         ctx_id,
         handle,
         bindings: 0,
@@ -277,12 +304,14 @@ pub extern "C" fn mn_d3d_identity_drop(obj: *mut c_void) {
     if obj.is_null() {
         return;
     }
-    let mut map = identities().write().unwrap_or_else(|e| e.into_inner());
     let key = obj as usize;
-    if let Some(entry) = map.get_mut(&key) {
-        entry.bindings = entry.bindings.saturating_sub(1);
-        if entry.bindings == 0 {
-            map.remove(&key);
+    let mut guard = identity_shard(key).0.write().unwrap_or_else(|e| e.into_inner());
+    if let Some(map) = guard.as_mut() {
+        if let Some(entry) = map.get_mut(&key) {
+            entry.bindings = entry.bindings.saturating_sub(1);
+            if entry.bindings == 0 {
+                map.remove(&key);
+            }
         }
     }
 }
@@ -2669,6 +2698,64 @@ mod tests {
         mn_d3d_identity_drop(obj1);
         assert_eq!(mn_d3d_identity_of(7, obj1), 0);
         mn_d3d_identity_drop(obj2);
+    }
+
+    #[test]
+    fn identity_shards_isolate_keys() {
+        // H9: find two keys landing in different shards. Keys stay >= 100_000 so they
+        // cannot collide with `identity_map_concurrent_add_drop_of`'s 1..=1024 range
+        // (tests run in parallel and share the global shard array).
+        let mut first: Option<(usize, usize)> = None;
+        let mut second = None;
+        for k in 100_000..104_096usize {
+            let s = identity_shard_index(k);
+            match first {
+                None => first = Some((k, s)),
+                Some((_, fs)) if s != fs => {
+                    second = Some(k);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let (ka, _) = first.expect("a first key");
+        let kb = second.expect("a second key in another shard");
+        let obja = ka as *mut c_void;
+        let objb = kb as *mut c_void;
+        mn_d3d_identity_add(7, obja, 11);
+        mn_d3d_identity_add(7, objb, 22);
+        assert_eq!(mn_d3d_identity_of(7, obja), 11);
+        assert_eq!(mn_d3d_identity_of(7, objb), 22);
+        // Draining one shard's key must not touch the other.
+        mn_d3d_identity_drop(obja);
+        assert_eq!(mn_d3d_identity_of(7, obja), 0);
+        assert_eq!(mn_d3d_identity_of(7, objb), 22);
+        mn_d3d_identity_drop(objb);
+        assert_eq!(mn_d3d_identity_of(7, objb), 0);
+    }
+
+    #[test]
+    fn identity_map_concurrent_add_drop_of() {
+        // H9: hammer disjoint key ranges from several threads; every binding must
+        // observe itself and end removed (no panics, deadlocks, or cross-talk).
+        const THREADS: usize = 4;
+        const PER: usize = 256;
+        let handles: Vec<_> = (0..THREADS)
+            .map(|t| {
+                std::thread::spawn(move || {
+                    for i in 0..PER {
+                        let key = (t * PER + i + 1) as *mut c_void;
+                        mn_d3d_identity_add(7, key, i as u64 + 1);
+                        assert_eq!(mn_d3d_identity_of(7, key), i as u64 + 1);
+                        mn_d3d_identity_drop(key);
+                        assert_eq!(mn_d3d_identity_of(7, key), 0);
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
     }
 
     #[test]

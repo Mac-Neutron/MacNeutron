@@ -4,7 +4,8 @@ use core::cell::RefCell;
 use core::ffi::{c_char, c_void};
 use core::mem::{size_of, transmute_copy};
 use core::ptr;
-use std::sync::Once;
+use core::sync::atomic::{fence, Ordering};
+use std::sync::{Once, OnceLock};
 
 use crate::formats::{described_ok, res_of, subresource_bytes, D3d11Box, MnRes};
 
@@ -12,20 +13,27 @@ use super::barriers::{legacy_barriers, D3d12BarrierGroup, D3d12ResourceBarrier};
 use super::cache::{
     mn_proxy_frequency_get, mn_proxy_frequency_set, mn_proxy_get_background,
     mn_proxy_get_buffer_count, mn_proxy_get_cached_fullscreen, mn_proxy_get_pace,
-    mn_proxy_get_source_size, mn_proxy_mirror_load, mn_proxy_mirror_store,
-    mn_proxy_note_queue_execute, mn_proxy_queue_desc_get, mn_proxy_queue_desc_set,
-    mn_proxy_record_present_latency, mn_proxy_resized, mn_proxy_resource_desc_get,
-    mn_proxy_resource_desc_set, mn_proxy_set_background, mn_proxy_set_buffer_count,
-    mn_proxy_set_latency, mn_proxy_set_mirror, mn_proxy_set_pace, mn_proxy_set_source_size,
-    mn_proxy_store_cached_buffer, mn_proxy_swapchain_presented, mn_proxy_take_cached_buffer,
-    mn_proxy_update_fullscreen_cache, mn_proxy_video_memory_get, mn_proxy_video_memory_invalidate,
-    mn_proxy_video_memory_set, mn_proxy_window_of,
+    mn_proxy_get_source_size, mn_proxy_heap_desc_get, mn_proxy_heap_desc_set,
+    mn_proxy_mirror_load, mn_proxy_mirror_store, mn_proxy_note_queue_execute,
+    mn_proxy_queue_desc_get, mn_proxy_queue_desc_set, record_present_latency_at,
+    mn_proxy_resized, mn_proxy_resource_desc1_get, mn_proxy_resource_desc1_set,
+    mn_proxy_resource_desc_get, mn_proxy_resource_desc_set,
+    mn_proxy_resource_desc_set_from_create, mn_proxy_scaler_desc_get, mn_proxy_scaler_desc_set,
+    mn_proxy_set_background, mn_proxy_set_buffer_count, mn_proxy_set_latency, mn_proxy_set_mirror,
+    mn_proxy_set_pace, mn_proxy_set_source_size, mn_proxy_store_cached_buffer,
+    mn_proxy_swapchain_presented, mn_proxy_take_cached_buffer, mn_proxy_update_fullscreen_cache,
+    mn_proxy_video_memory_get, mn_proxy_video_memory_invalidate, mn_proxy_video_memory_set,
+    mn_proxy_window_of,
 };
 use super::descriptors::{
+    begin_global_drain, desc_thread_id, descriptor_reads_guard, end_global_drain,
     mn_proxy_call_descriptor_write, mn_proxy_clear_uav_begin, mn_proxy_clear_uav_end,
     mn_proxy_copy_descriptors, mn_proxy_copy_descriptors_simple, mn_proxy_descriptor_inc,
     mn_proxy_heap_start_cached, mn_proxy_heap_start_record, mn_proxy_set_descriptor_inc,
-    MnSpanSnap,
+    needs_handoff_state, rollback_stamp, stamp_state, MnSpanSnap,
+    D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+    D3D12_DESCRIPTOR_HEAP_TYPE_DSV, D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+    D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER,
 };
 use super::pacing::{
     drain, end_pacing, latency_object, on_event, pace_after, pace_before, spend, start_pacing,
@@ -43,9 +51,10 @@ use super::private_data::{
     mn_proxy_set_private_data_interface,
 };
 use super::registry::{
-    mn_proxy_add_ref, mn_proxy_install_idle_fence, mn_proxy_mt_enter, mn_proxy_mt_leave,
-    mn_proxy_proxy_for_iface_name, mn_proxy_query_interface, mn_proxy_record, mn_proxy_release,
-    mn_proxy_take_idle_fence,
+    hold_by_handle, mn_proxy_add_ref, mn_proxy_install_idle_fence, mn_proxy_mt_enter,
+    mn_proxy_mt_leave, mn_proxy_proxy_for_iface_name, mn_proxy_query_interface, mn_proxy_record,
+    mn_proxy_record_flags, mn_proxy_release, mn_proxy_take_idle_fence, root_obj_of, MnObj,
+    LIST_STATE_CLOSED, LIST_STATE_OPEN,
 };
 use super::shared_fence::{open_shared_fence, share_fence};
 use super::win32::{SetEvent, Sleep};
@@ -54,15 +63,22 @@ use super::{
     mn_proxy_call, mn_proxy_hr, mn_proxy_iid, mn_proxy_is_device_removed,
     mn_proxy_is_ours, mn_proxy_now_us, mn_proxy_tracing, mn_proxy_unhandled, MnGuid, MnProxy,
     DXGI_ERROR_INVALID_CALL, DXGI_ERROR_WAS_STILL_DRAWING, E_FAIL, E_INVALIDARG,
-    E_OUTOFMEMORY, E_POINTER, MN_D3D_ARG_HANDOFF, S_OK,
+    E_OUTOFMEMORY, E_POINTER, MN_D3D_ARG_ASYNC, MN_D3D_ARG_HANDOFF, MN_D3D_OP_TRACE, S_OK,
 };
 
 #[cfg(has_proxies)]
 use super::proxies::*;
 
 #[cfg(not(has_proxies))]
+#[allow(non_upper_case_globals)]
 mod fallback_ids {
     pub const MN_D3D_ID_ID3D12Resource_Map: u32 = 0;
+    pub const MN_D3D_ID_ID3D12Resource_Unmap: u32 = 0;
+    pub const MN_D3D_ID_ID3D12Device_CreateCommandList: u32 = 0;
+    pub const MN_D3D_ID_ID3D12GraphicsCommandList_Close: u32 = 0;
+    pub const MN_D3D_ID_ID3D12GraphicsCommandList_Reset: u32 = 0;
+    pub const MN_D3D_ID_ID3D12CommandAllocator_Reset: u32 = 0;
+    pub const MN_D3D_ID_IMTLD3D12CommandListExt_TemporalUpscale: u32 = 0;
     pub const MN_D3D_ID_ID3D12Device_CreateFence: u32 = 0;
     pub const MN_D3D_ID_ID3D12Fence_GetCompletedValue: u32 = 0;
     pub const MN_D3D_ID_ID3D12Fence_Signal: u32 = 0;
@@ -92,6 +108,8 @@ mod fallback_ids {
     pub const MN_D3D_ID_ID3D12Device_CreateConstantBufferView: u32 = 0;
     pub const MN_D3D_ID_ID3D12Device_CreateShaderResourceView: u32 = 0;
     pub const MN_D3D_ID_ID3D12Device_CreateUnorderedAccessView: u32 = 0;
+    pub const MN_D3D_ID_ID3D12Device_CreateRenderTargetView: u32 = 0;
+    pub const MN_D3D_ID_ID3D12Device_CreateDepthStencilView: u32 = 0;
     pub const MN_D3D_ID_ID3D12Device_CreateSampler: u32 = 0;
     pub const MN_D3D_ID_ID3D12Device_CopyDescriptors: u32 = 0;
     pub const MN_D3D_ID_ID3D12Device_CopyDescriptorsSimple: u32 = 0;
@@ -499,6 +517,7 @@ static mut PX_EXECUTE: *const c_void = ptr::null();
 static mut PX_REMOVED_REASON: *const c_void = ptr::null();
 static mut PX_FREQUENCY: *const c_void = ptr::null();
 static mut PX_RESOURCE_DESC: *const c_void = ptr::null();
+static mut PX_RESOURCE_DESC1: *const c_void = ptr::null();
 static mut PX_QUEUE_DESC: *const c_void = ptr::null();
 static mut PX_EXECUTE_COMMAND_LISTS: *const c_void = ptr::null();
 static mut PX_VIDEO_MEMORY: *const c_void = ptr::null();
@@ -507,6 +526,34 @@ static mut PX_HEAP_START: *const c_void = ptr::null();
 static mut PX_OM_UAV: *const c_void = ptr::null();
 static mut PX_CLEAR_UAV_UINT: *const c_void = ptr::null();
 static mut PX_CLEAR_UAV_FLOAT: *const c_void = ptr::null();
+static mut PX_OM_SET_RENDER_TARGETS: *const c_void = ptr::null();
+static mut PX_CLEAR_DSV: *const c_void = ptr::null();
+static mut PX_CLEAR_RTV: *const c_void = ptr::null();
+static mut PX_BEGIN_RENDER_PASS: *const c_void = ptr::null();
+static mut PX_CREATE_COMMITTED_RESOURCE: *const c_void = ptr::null();
+static mut PX_CREATE_COMMITTED_RESOURCE1: *const c_void = ptr::null();
+static mut PX_CREATE_COMMITTED_RESOURCE2: *const c_void = ptr::null();
+static mut PX_CREATE_COMMITTED_RESOURCE3: *const c_void = ptr::null();
+static mut PX_CREATE_PLACED_RESOURCE: *const c_void = ptr::null();
+static mut PX_CREATE_PLACED_RESOURCE1: *const c_void = ptr::null();
+static mut PX_CREATE_PLACED_RESOURCE2: *const c_void = ptr::null();
+static mut PX_CREATE_RESERVED_RESOURCE: *const c_void = ptr::null();
+static mut PX_CREATE_RESERVED_RESOURCE1: *const c_void = ptr::null();
+static mut PX_CREATE_RESERVED_RESOURCE2: *const c_void = ptr::null();
+static mut PX_GPU_VIRTUAL_ADDRESS: *const c_void = ptr::null();
+static mut PX_UNMAP12: *const c_void = ptr::null();
+static mut PX_HEAP_DESC: *const c_void = ptr::null();
+static mut PX_GPU_HEAP_START: *const c_void = ptr::null();
+static mut PX_CREATE_DESCRIPTOR_HEAP: *const c_void = ptr::null();
+static mut PX_DESCRIPTOR_INCREMENT_SIZE: *const c_void = ptr::null();
+static mut PX_CREATE_COMMAND_ALLOCATOR: *const c_void = ptr::null();
+static mut PX_CREATE_COMMAND_LIST: *const c_void = ptr::null();
+static mut PX_CREATE_COMMAND_LIST1: *const c_void = ptr::null();
+static mut PX_LIST_CLOSE: *const c_void = ptr::null();
+static mut PX_LIST_RESET: *const c_void = ptr::null();
+static mut PX_ALLOCATOR_RESET: *const c_void = ptr::null();
+static mut PX_CREATE_TEMPORAL_SCALER: *const c_void = ptr::null();
+static mut PX_TEMPORAL_UPSCALE: *const c_void = ptr::null();
 
 // ---- Special & Wrapped Method Implementations ----
 
@@ -524,6 +571,20 @@ unsafe extern "system" fn map(
     read_range: *const c_void,
     data: *mut *mut c_void,
 ) -> i32 {
+    if sub == 0 && !this.is_null() && unsafe { mn_proxy_is_ours(this.cast()) } != 0 {
+        let o = unsafe { &*((*this).obj.cast::<MnObj>()) };
+        let cached = o.mapped_buf_ptr.load(Ordering::Acquire);
+        if cached != 0 {
+            if !data.is_null() {
+                unsafe { *data = cached as *mut c_void };
+            }
+            if mn_proxy_tracing() != 0 {
+                let mut trace_args = [MN_D3D_ID_ID3D12Resource_Map, 2u32];
+                unsafe { mn_proxy_call(MN_D3D_OP_TRACE, 0, trace_args.as_mut_ptr().cast()) };
+            }
+            return S_OK;
+        }
+    }
     let mut p: mn_d3d_p_ID3D12Resource_Map = unsafe { core::mem::zeroed() };
     let mut at = [0u64; 2];
     p.self_ = this as usize as u64;
@@ -546,7 +607,35 @@ unsafe extern "system" fn map(
     if !data.is_null() {
         unsafe { *data = if hr >= 0 { at[0] as usize as *mut c_void } else { ptr::null_mut() } };
     }
+    if sub == 0
+        && hr >= 0
+        && !data.is_null()
+        && at[0] != 0
+        && !this.is_null()
+        && unsafe { mn_proxy_is_ours(this.cast()) } != 0
+    {
+        let o = unsafe { &*((*this).obj.cast::<MnObj>()) };
+        o.mapped_buf_ptr.store(at[0] as usize, Ordering::Release);
+    }
     hr
+}
+
+unsafe extern "system" fn unmap12(
+    this: *mut MnProxy,
+    sub: u32,
+    written_range: *const c_void,
+) {
+    if this.is_null() || unsafe { mn_proxy_is_ours(this.cast()) } == 0 {
+        let next: unsafe extern "system" fn(*mut MnProxy, u32, *const c_void) =
+            unsafe { core::mem::transmute(*(&raw const PX_UNMAP12)) };
+        unsafe { next(this, sub, written_range) };
+        return;
+    }
+    fence(Ordering::Release);
+    if mn_proxy_tracing() != 0 {
+        let mut trace_args = [MN_D3D_ID_ID3D12Resource_Unmap, 2u32];
+        unsafe { mn_proxy_call(MN_D3D_OP_TRACE, 0, trace_args.as_mut_ptr().cast()) };
+    }
 }
 
 unsafe extern "system" fn set_name(this: *mut MnProxy, name: *const c_void) -> i32 {
@@ -1402,7 +1491,19 @@ unsafe fn finish_present(
     t_host: u64,
     hr: i32,
 ) {
-    let host_us = mn_proxy_now_us().saturating_sub(t_host);
+    // G8: same gate the caller used for `t_host`; read the clock at most once and reuse it
+    // for the latency record and the tracing phase instead of re-reading per step.
+    let track_latency = d3d12 && !minimised && (flags & DXGI_PRESENT_TEST) == 0;
+    let now_after = if track_latency || t0 != 0 {
+        mn_proxy_now_us()
+    } else {
+        0
+    };
+    let host_us = if track_latency {
+        now_after.saturating_sub(t_host)
+    } else {
+        0
+    };
     let waitable_paced = if !pace.is_null() {
         let p = unsafe { &*pace };
         u8::from(
@@ -1412,17 +1513,20 @@ unsafe fn finish_present(
     } else {
         0
     };
-    mn_proxy_record_present_latency(
-        host_us,
-        had_unshown,
-        u8::from(d3d12),
-        waitable_paced,
-        u8::from(minimised),
-        flags,
-    );
+    if track_latency {
+        record_present_latency_at(
+            host_us,
+            now_after,
+            had_unshown,
+            u8::from(d3d12),
+            waitable_paced,
+            u8::from(minimised),
+            flags,
+        );
+    }
     let mut t = if t0 != 0 {
         spend(3, t0);
-        mn_proxy_now_us()
+        now_after
     } else {
         0
     };
@@ -1472,7 +1576,10 @@ unsafe extern "system" fn present(this: *mut MnProxy, sync: u32, flags: u32) -> 
         t = mn_proxy_now_us();
     }
     let had_unshown = unsafe { had_unshown_drawables(pace) };
-    let t_host = mn_proxy_now_us();
+    // G8: only active D3D12 presents feed latency tracking; skip the clock read otherwise
+    // (`record_present_latency*` would early-return for those anyway).
+    let track_latency = d3d12 && !minimised && (flags & DXGI_PRESENT_TEST) == 0;
+    let t_host = if track_latency { mn_proxy_now_us() } else { 0 };
     let next: unsafe extern "system" fn(*mut MnProxy, u32, u32) -> i32 =
         unsafe { core::mem::transmute(*(&raw const PX_PRESENT)) };
     let hr = unsafe { next(this, sync, flags) };
@@ -1502,7 +1609,10 @@ unsafe extern "system" fn present1(
         t = mn_proxy_now_us();
     }
     let had_unshown = unsafe { had_unshown_drawables(pace) };
-    let t_host = mn_proxy_now_us();
+    // G8: only active D3D12 presents feed latency tracking; skip the clock read otherwise
+    // (`record_present_latency*` would early-return for those anyway).
+    let track_latency = d3d12 && !minimised && (flags & DXGI_PRESENT_TEST) == 0;
+    let t_host = if track_latency { mn_proxy_now_us() } else { 0 };
     let next: unsafe extern "system" fn(*mut MnProxy, u32, u32, *const c_void) -> i32 =
         unsafe { core::mem::transmute(*(&raw const PX_PRESENT1)) };
     let hr = unsafe { next(this, sync, flags, params) };
@@ -2440,6 +2550,412 @@ unsafe extern "system" fn resource_desc(this: *mut MnProxy, ret: *mut c_void) ->
     ret
 }
 
+unsafe extern "system" fn resource_desc1(this: *mut MnProxy, ret: *mut c_void) -> *mut c_void {
+    if !ret.is_null() && unsafe { mn_proxy_resource_desc1_get(this, ret) } != 0 {
+        return ret;
+    }
+    let next: unsafe extern "system" fn(*mut MnProxy, *mut c_void) -> *mut c_void =
+        unsafe { core::mem::transmute(PX_RESOURCE_DESC1) };
+    unsafe { next(this, ret) };
+    if !ret.is_null() {
+        unsafe { mn_proxy_resource_desc1_set(this, ret) };
+    }
+    ret
+}
+
+#[inline]
+unsafe fn cache_created_resource(
+    hr: i32,
+    resource: *mut c_void,
+    desc: *const c_void,
+    is_desc1: u8,
+) {
+    if hr >= 0 && !resource.is_null() && !desc.is_null() {
+        let out_px = unsafe { *resource.cast::<*mut MnProxy>() };
+        if !out_px.is_null() {
+            unsafe { mn_proxy_resource_desc_set_from_create(out_px, desc, is_desc1) };
+        }
+    }
+}
+
+unsafe extern "system" fn create_committed_resource(
+    this: *mut MnProxy,
+    heap_properties: *mut c_void,
+    heap_flags: u32,
+    desc: *mut c_void,
+    initial_state: u32,
+    optimized_clear_value: *mut c_void,
+    riid: *const c_void,
+    resource: *mut c_void,
+) -> i32 {
+    let next: unsafe extern "system" fn(
+        *mut MnProxy,
+        *mut c_void,
+        u32,
+        *mut c_void,
+        u32,
+        *mut c_void,
+        *const c_void,
+        *mut c_void,
+    ) -> i32 = unsafe { core::mem::transmute(PX_CREATE_COMMITTED_RESOURCE) };
+    let hr = unsafe {
+        next(
+            this,
+            heap_properties,
+            heap_flags,
+            desc,
+            initial_state,
+            optimized_clear_value,
+            riid,
+            resource,
+        )
+    };
+    unsafe { cache_created_resource(hr, resource, desc, 0) };
+    hr
+}
+
+unsafe extern "system" fn create_committed_resource1(
+    this: *mut MnProxy,
+    heap_properties: *mut c_void,
+    heap_flags: u32,
+    desc: *mut c_void,
+    initial_resource_state: u32,
+    optimized_clear_value: *mut c_void,
+    protected_session: *const c_void,
+    riid_resource: *const c_void,
+    resource: *mut c_void,
+) -> i32 {
+    let next: unsafe extern "system" fn(
+        *mut MnProxy,
+        *mut c_void,
+        u32,
+        *mut c_void,
+        u32,
+        *mut c_void,
+        *const c_void,
+        *const c_void,
+        *mut c_void,
+    ) -> i32 = unsafe { core::mem::transmute(PX_CREATE_COMMITTED_RESOURCE1) };
+    let hr = unsafe {
+        next(
+            this,
+            heap_properties,
+            heap_flags,
+            desc,
+            initial_resource_state,
+            optimized_clear_value,
+            protected_session,
+            riid_resource,
+            resource,
+        )
+    };
+    unsafe { cache_created_resource(hr, resource, desc, 0) };
+    hr
+}
+
+unsafe extern "system" fn create_committed_resource2(
+    this: *mut MnProxy,
+    heap_properties: *mut c_void,
+    heap_flags: u32,
+    desc: *mut c_void,
+    initial_resource_state: u32,
+    optimized_clear_value: *mut c_void,
+    protected_session: *const c_void,
+    riid_resource: *const c_void,
+    resource: *mut c_void,
+) -> i32 {
+    let next: unsafe extern "system" fn(
+        *mut MnProxy,
+        *mut c_void,
+        u32,
+        *mut c_void,
+        u32,
+        *mut c_void,
+        *const c_void,
+        *const c_void,
+        *mut c_void,
+    ) -> i32 = unsafe { core::mem::transmute(PX_CREATE_COMMITTED_RESOURCE2) };
+    let hr = unsafe {
+        next(
+            this,
+            heap_properties,
+            heap_flags,
+            desc,
+            initial_resource_state,
+            optimized_clear_value,
+            protected_session,
+            riid_resource,
+            resource,
+        )
+    };
+    unsafe { cache_created_resource(hr, resource, desc, 1) };
+    hr
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe extern "system" fn create_committed_resource3(
+    this: *mut MnProxy,
+    heap_properties: *mut c_void,
+    heap_flags: u32,
+    desc: *mut c_void,
+    initial_layout: u32,
+    optimized_clear_value: *mut c_void,
+    protected_session: *const c_void,
+    castable_formats_count: u32,
+    castable_formats: *mut c_void,
+    riid_resource: *const c_void,
+    resource: *mut c_void,
+) -> i32 {
+    let next: unsafe extern "system" fn(
+        *mut MnProxy,
+        *mut c_void,
+        u32,
+        *mut c_void,
+        u32,
+        *mut c_void,
+        *const c_void,
+        u32,
+        *mut c_void,
+        *const c_void,
+        *mut c_void,
+    ) -> i32 = unsafe { core::mem::transmute(PX_CREATE_COMMITTED_RESOURCE3) };
+    let hr = unsafe {
+        next(
+            this,
+            heap_properties,
+            heap_flags,
+            desc,
+            initial_layout,
+            optimized_clear_value,
+            protected_session,
+            castable_formats_count,
+            castable_formats,
+            riid_resource,
+            resource,
+        )
+    };
+    unsafe { cache_created_resource(hr, resource, desc, 1) };
+    hr
+}
+
+unsafe extern "system" fn create_placed_resource(
+    this: *mut MnProxy,
+    heap: *const c_void,
+    heap_offset: u64,
+    desc: *mut c_void,
+    initial_state: u32,
+    optimized_clear_value: *mut c_void,
+    riid: *const c_void,
+    resource: *mut c_void,
+) -> i32 {
+    let next: unsafe extern "system" fn(
+        *mut MnProxy,
+        *const c_void,
+        u64,
+        *mut c_void,
+        u32,
+        *mut c_void,
+        *const c_void,
+        *mut c_void,
+    ) -> i32 = unsafe { core::mem::transmute(PX_CREATE_PLACED_RESOURCE) };
+    let hr = unsafe {
+        next(
+            this,
+            heap,
+            heap_offset,
+            desc,
+            initial_state,
+            optimized_clear_value,
+            riid,
+            resource,
+        )
+    };
+    unsafe { cache_created_resource(hr, resource, desc, 0) };
+    hr
+}
+
+unsafe extern "system" fn create_placed_resource1(
+    this: *mut MnProxy,
+    heap: *const c_void,
+    heap_offset: u64,
+    desc: *mut c_void,
+    initial_state: u32,
+    optimized_clear_value: *mut c_void,
+    riid: *const c_void,
+    resource: *mut c_void,
+) -> i32 {
+    let next: unsafe extern "system" fn(
+        *mut MnProxy,
+        *const c_void,
+        u64,
+        *mut c_void,
+        u32,
+        *mut c_void,
+        *const c_void,
+        *mut c_void,
+    ) -> i32 = unsafe { core::mem::transmute(PX_CREATE_PLACED_RESOURCE1) };
+    let hr = unsafe {
+        next(
+            this,
+            heap,
+            heap_offset,
+            desc,
+            initial_state,
+            optimized_clear_value,
+            riid,
+            resource,
+        )
+    };
+    unsafe { cache_created_resource(hr, resource, desc, 1) };
+    hr
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe extern "system" fn create_placed_resource2(
+    this: *mut MnProxy,
+    heap: *const c_void,
+    heap_offset: u64,
+    desc: *mut c_void,
+    initial_layout: u32,
+    optimized_clear_value: *mut c_void,
+    castable_formats_count: u32,
+    castable_formats: *mut c_void,
+    riid: *const c_void,
+    resource: *mut c_void,
+) -> i32 {
+    let next: unsafe extern "system" fn(
+        *mut MnProxy,
+        *const c_void,
+        u64,
+        *mut c_void,
+        u32,
+        *mut c_void,
+        u32,
+        *mut c_void,
+        *const c_void,
+        *mut c_void,
+    ) -> i32 = unsafe { core::mem::transmute(PX_CREATE_PLACED_RESOURCE2) };
+    let hr = unsafe {
+        next(
+            this,
+            heap,
+            heap_offset,
+            desc,
+            initial_layout,
+            optimized_clear_value,
+            castable_formats_count,
+            castable_formats,
+            riid,
+            resource,
+        )
+    };
+    unsafe { cache_created_resource(hr, resource, desc, 1) };
+    hr
+}
+
+unsafe extern "system" fn create_reserved_resource(
+    this: *mut MnProxy,
+    desc: *mut c_void,
+    initial_state: u32,
+    optimized_clear_value: *mut c_void,
+    riid: *const c_void,
+    resource: *mut c_void,
+) -> i32 {
+    let next: unsafe extern "system" fn(
+        *mut MnProxy,
+        *mut c_void,
+        u32,
+        *mut c_void,
+        *const c_void,
+        *mut c_void,
+    ) -> i32 = unsafe { core::mem::transmute(PX_CREATE_RESERVED_RESOURCE) };
+    let hr = unsafe {
+        next(
+            this,
+            desc,
+            initial_state,
+            optimized_clear_value,
+            riid,
+            resource,
+        )
+    };
+    unsafe { cache_created_resource(hr, resource, desc, 0) };
+    hr
+}
+
+unsafe extern "system" fn create_reserved_resource1(
+    this: *mut MnProxy,
+    desc: *mut c_void,
+    initial_state: u32,
+    optimized_clear_value: *mut c_void,
+    protected_session: *const c_void,
+    riid: *const c_void,
+    resource: *mut c_void,
+) -> i32 {
+    let next: unsafe extern "system" fn(
+        *mut MnProxy,
+        *mut c_void,
+        u32,
+        *mut c_void,
+        *const c_void,
+        *const c_void,
+        *mut c_void,
+    ) -> i32 = unsafe { core::mem::transmute(PX_CREATE_RESERVED_RESOURCE1) };
+    let hr = unsafe {
+        next(
+            this,
+            desc,
+            initial_state,
+            optimized_clear_value,
+            protected_session,
+            riid,
+            resource,
+        )
+    };
+    unsafe { cache_created_resource(hr, resource, desc, 0) };
+    hr
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe extern "system" fn create_reserved_resource2(
+    this: *mut MnProxy,
+    desc: *mut c_void,
+    initial_layout: u32,
+    optimized_clear_value: *mut c_void,
+    protected_session: *const c_void,
+    castable_formats_count: u32,
+    castable_formats: *mut c_void,
+    riid: *const c_void,
+    resource: *mut c_void,
+) -> i32 {
+    let next: unsafe extern "system" fn(
+        *mut MnProxy,
+        *mut c_void,
+        u32,
+        *mut c_void,
+        *const c_void,
+        u32,
+        *mut c_void,
+        *const c_void,
+        *mut c_void,
+    ) -> i32 = unsafe { core::mem::transmute(PX_CREATE_RESERVED_RESOURCE2) };
+    let hr = unsafe {
+        next(
+            this,
+            desc,
+            initial_layout,
+            optimized_clear_value,
+            protected_session,
+            castable_formats_count,
+            castable_formats,
+            riid,
+            resource,
+        )
+    };
+    unsafe { cache_created_resource(hr, resource, desc, 1) };
+    hr
+}
+
 unsafe extern "system" fn queue_desc(this: *mut MnProxy, ret: *mut c_void) -> *mut c_void {
     if !ret.is_null() && unsafe { mn_proxy_queue_desc_get(this, ret) } != 0 {
         return ret;
@@ -2463,7 +2979,803 @@ unsafe extern "system" fn execute_command_lists(
     }
     let next: unsafe extern "system" fn(*mut MnProxy, u32, *const *mut c_void) =
         unsafe { core::mem::transmute(*(&raw const PX_EXECUTE_COMMAND_LISTS)) };
+    let ep = begin_global_drain();
     unsafe { next(this, count, lists) };
+    end_global_drain(ep);
+}
+
+unsafe extern "system" fn gpu_virtual_address(this: *mut MnProxy) -> u64 {
+    let ours = !this.is_null() && unsafe { mn_proxy_is_ours(this.cast()) } != 0;
+    if ours {
+        let o = unsafe { &*((*this).obj.cast::<MnObj>()) };
+        let v = o.gpu_va.load(Ordering::Acquire);
+        if v != 0 {
+            return if v == u64::MAX { 0 } else { v };
+        }
+    }
+    let next: unsafe extern "system" fn(*mut MnProxy) -> u64 =
+        unsafe { core::mem::transmute(*(&raw const PX_GPU_VIRTUAL_ADDRESS)) };
+    let va = unsafe { next(this) };
+    if ours {
+        let o = unsafe { &*((*this).obj.cast::<MnObj>()) };
+        if va == 0 {
+            o.gpu_va.store(u64::MAX, Ordering::Release);
+        } else if va != u64::MAX {
+            o.gpu_va.store(va, Ordering::Release);
+        }
+    }
+    va
+}
+
+unsafe extern "system" fn descriptor_increment_size(this: *mut MnProxy, heap_type: u32) -> u32 {
+    if heap_type < 4 {
+        let cached = mn_proxy_descriptor_inc(heap_type);
+        if cached != 0 {
+            return cached;
+        }
+    }
+    let next: unsafe extern "system" fn(*mut MnProxy, u32) -> u32 =
+        unsafe { core::mem::transmute(*(&raw const PX_DESCRIPTOR_INCREMENT_SIZE)) };
+    let inc = unsafe { next(this, heap_type) };
+    if heap_type < 4 && inc != 0 {
+        mn_proxy_set_descriptor_inc(heap_type, inc);
+    }
+    inc
+}
+
+unsafe extern "system" fn create_descriptor_heap(
+    this: *mut MnProxy,
+    desc: *const D3d12DescriptorHeapDesc,
+    riid: *const MnGuid,
+    heap: *mut *mut c_void,
+) -> i32 {
+    let next: unsafe extern "system" fn(
+        *mut MnProxy,
+        *const D3d12DescriptorHeapDesc,
+        *const MnGuid,
+        *mut *mut c_void,
+    ) -> i32 = unsafe { core::mem::transmute(*(&raw const PX_CREATE_DESCRIPTOR_HEAP)) };
+    let hr = unsafe { next(this, desc, riid, heap) };
+    if hr >= 0 && !heap.is_null() && !desc.is_null() {
+        let hpx = unsafe { *heap }.cast::<MnProxy>();
+        if !hpx.is_null() && unsafe { mn_proxy_is_ours(hpx.cast()) } != 0 {
+            unsafe { mn_proxy_heap_desc_set(hpx, desc.cast()) };
+            if (unsafe { (*desc).flags } & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE) == 0 {
+                let o = unsafe { &*((*hpx).obj.cast::<MnObj>()) };
+                o.gpu_heap_start.store(u64::MAX, Ordering::Release);
+            }
+        }
+    }
+    hr
+}
+
+unsafe extern "system" fn heap_desc(this: *mut MnProxy, ret: *mut c_void) -> *mut c_void {
+    if !ret.is_null() && unsafe { mn_proxy_heap_desc_get(this, ret) } != 0 {
+        return ret;
+    }
+    let next: unsafe extern "system" fn(*mut MnProxy, *mut c_void) -> *mut c_void =
+        unsafe { core::mem::transmute(*(&raw const PX_HEAP_DESC)) };
+    unsafe { next(this, ret) };
+    if !ret.is_null() {
+        unsafe { mn_proxy_heap_desc_set(this, ret) };
+    }
+    ret
+}
+
+unsafe extern "system" fn gpu_heap_start(
+    this: *mut MnProxy,
+    ret: *mut MnGpuDescriptorHandle,
+) -> *mut MnGpuDescriptorHandle {
+    #[cfg(target_pointer_width = "64")]
+    let ours = !ret.is_null() && !this.is_null() && unsafe { mn_proxy_is_ours(this.cast()) } != 0;
+    #[cfg(target_pointer_width = "64")]
+    if ours {
+        let o = unsafe { &*((*this).obj.cast::<MnObj>()) };
+        let v = o.gpu_heap_start.load(Ordering::Acquire);
+        if v != 0 {
+            unsafe { (*ret).ptr = if v == u64::MAX { 0 } else { v } };
+            return ret;
+        }
+    }
+    let next: unsafe extern "system" fn(
+        *mut MnProxy,
+        *mut MnGpuDescriptorHandle,
+    ) -> *mut MnGpuDescriptorHandle =
+        unsafe { core::mem::transmute(*(&raw const PX_GPU_HEAP_START)) };
+    unsafe { next(this, ret) };
+    #[cfg(target_pointer_width = "64")]
+    if ours {
+        let ptr = unsafe { (*ret).ptr };
+        let o = unsafe { &*((*this).obj.cast::<MnObj>()) };
+        if ptr == 0 {
+            o.gpu_heap_start.store(u64::MAX, Ordering::Release);
+        } else if ptr != u64::MAX {
+            o.gpu_heap_start.store(ptr, Ordering::Release);
+        }
+    }
+    ret
+}
+
+// ---- Optimization #3: Guest-validated async List::{Close, Reset}, Allocator::Reset, TemporalUpscale ----
+
+#[inline]
+fn async_list_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("MN_D3D_ASYNC_LIST").ok().as_deref() != Some("0"))
+}
+
+unsafe extern "system" fn create_command_allocator(
+    this: *mut MnProxy,
+    list_type: u32,
+    riid: *const MnGuid,
+    allocator: *mut *mut c_void,
+) -> i32 {
+    let next: unsafe extern "system" fn(
+        *mut MnProxy,
+        u32,
+        *const MnGuid,
+        *mut *mut c_void,
+    ) -> i32 = unsafe { core::mem::transmute(*(&raw const PX_CREATE_COMMAND_ALLOCATOR)) };
+    let hr = unsafe { next(this, list_type, riid, allocator) };
+    if hr >= 0 && !allocator.is_null() {
+        let apx = unsafe { *allocator }.cast::<MnProxy>();
+        if !apx.is_null() && unsafe { mn_proxy_is_ours(apx.cast()) } != 0 {
+            let ao = unsafe { &*((*apx).obj.cast::<MnObj>()) };
+            ao.alloc_recording.store(false, Ordering::Release);
+            ao.alloc_last_op.store(0, Ordering::Release);
+            ao.alloc_tracked.store(true, Ordering::Release);
+        }
+    }
+    hr
+}
+
+unsafe extern "system" fn create_command_list(
+    this: *mut MnProxy,
+    node_mask: u32,
+    list_type: u32,
+    allocator: *mut c_void,
+    initial_state: *mut c_void,
+    riid: *const MnGuid,
+    list: *mut *mut c_void,
+) -> i32 {
+    let alloc_unwrapped = unsafe { mn_in(allocator) };
+    let alloc_px = alloc_unwrapped as usize as *mut MnProxy;
+    let alloc_ours = !alloc_px.is_null() && unsafe { mn_proxy_is_ours(alloc_px.cast()) } != 0;
+    let need_handoff = if alloc_ours {
+        let ao = unsafe { &*((*alloc_px).obj.cast::<MnObj>()) };
+        if ao.alloc_tracked.load(Ordering::Acquire) {
+            ao.alloc_recording.load(Ordering::Acquire)
+                || needs_handoff_state(ao.alloc_last_op.load(Ordering::SeqCst), desc_thread_id())
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    let hr = if need_handoff {
+        let mut p: mn_d3d_p_ID3D12Device_CreateCommandList = unsafe { core::mem::zeroed() };
+        p.self_ = this as usize as u64;
+        p.node_mask = node_mask;
+        p.r#type = list_type;
+        p.command_allocator = alloc_unwrapped;
+        p.initial_pipeline_state = unsafe { mn_in(initial_state) };
+        p.riid = riid as usize as u64;
+        p.command_list = list as usize as u64;
+        let s = unsafe {
+            mn_d3d_call_with(
+                MN_D3D_ID_ID3D12Device_CreateCommandList,
+                MN_D3D_ARG_HANDOFF,
+                (&raw mut p).cast(),
+            )
+        };
+        let hr = if s != 0 {
+            mn_d3d_hr(s)
+        } else {
+            p.ret as u32 as i32
+        };
+        if !list.is_null() {
+            let out = if hr >= 0 && p.command_list != 0 {
+                unsafe {
+                    super::registry::mn_proxy_out(
+                        p.command_list,
+                        -1,
+                        riid.cast(),
+                        p.command_list_ifaces.as_ptr(),
+                    )
+                }
+            } else {
+                ptr::null_mut()
+            };
+            unsafe { *list = out };
+        }
+        hr
+    } else {
+        let next: unsafe extern "system" fn(
+            *mut MnProxy,
+            u32,
+            u32,
+            *mut c_void,
+            *mut c_void,
+            *const MnGuid,
+            *mut *mut c_void,
+        ) -> i32 = unsafe { core::mem::transmute(*(&raw const PX_CREATE_COMMAND_LIST)) };
+        unsafe { next(this, node_mask, list_type, allocator, initial_state, riid, list) }
+    };
+    if hr >= 0 && !list.is_null() {
+        let lpx = unsafe { *list }.cast::<MnProxy>();
+        if !lpx.is_null() && unsafe { mn_proxy_is_ours(lpx.cast()) } != 0 {
+            let lo = unsafe { &*((*lpx).obj.cast::<MnObj>()) };
+            if alloc_ours {
+                let ao = unsafe { &*((*alloc_px).obj.cast::<MnObj>()) };
+                if ao.alloc_tracked.load(Ordering::Acquire) {
+                    lo.list_alloc.store(ao.handle, Ordering::Release);
+                    ao.alloc_recording.store(true, Ordering::Release);
+                    ao.alloc_last_op.store(0, Ordering::Release);
+                }
+            }
+            lo.list_state.store(LIST_STATE_OPEN, Ordering::Release);
+        }
+    }
+    hr
+}
+
+unsafe extern "system" fn create_command_list1(
+    this: *mut MnProxy,
+    node_mask: u32,
+    list_type: u32,
+    flags: u32,
+    riid: *const MnGuid,
+    list: *mut *mut c_void,
+) -> i32 {
+    let next: unsafe extern "system" fn(
+        *mut MnProxy,
+        u32,
+        u32,
+        u32,
+        *const MnGuid,
+        *mut *mut c_void,
+    ) -> i32 = unsafe { core::mem::transmute(*(&raw const PX_CREATE_COMMAND_LIST1)) };
+    let hr = unsafe { next(this, node_mask, list_type, flags, riid, list) };
+    if hr >= 0 && !list.is_null() {
+        let lpx = unsafe { *list }.cast::<MnProxy>();
+        if !lpx.is_null() && unsafe { mn_proxy_is_ours(lpx.cast()) } != 0 {
+            let lo = unsafe { &*((*lpx).obj.cast::<MnObj>()) };
+            lo.list_alloc.store(0, Ordering::Release);
+            lo.list_state.store(LIST_STATE_CLOSED, Ordering::Release);
+        }
+    }
+    hr
+}
+
+unsafe extern "system" fn list_close(this: *mut MnProxy) -> i32 {
+    if this.is_null() {
+        return E_INVALIDARG;
+    }
+    let next: unsafe extern "system" fn(*mut MnProxy) -> i32 =
+        unsafe { core::mem::transmute(*(&raw const PX_LIST_CLOSE)) };
+    if !async_list_enabled() || unsafe { mn_proxy_is_ours(this.cast()) } == 0 {
+        return unsafe { next(this) };
+    }
+    let lo = unsafe { &*((*this).obj.cast::<MnObj>()) };
+    let state = lo.list_state.load(Ordering::Acquire);
+    if state == LIST_STATE_CLOSED {
+        return E_FAIL;
+    }
+    if state == LIST_STATE_OPEN {
+        let alloc_handle = lo.list_alloc.load(Ordering::Acquire);
+        if let Some(ao) = hold_by_handle(alloc_handle) {
+            if ao.alloc_tracked.load(Ordering::Acquire) {
+                let me = desc_thread_id();
+                let stamped = if me != 0 {
+                    stamp_state(&ao.alloc_last_op, me, true, false)
+                } else {
+                    None
+                };
+                let extra = if stamped.is_some() {
+                    MN_D3D_ARG_ASYNC
+                } else {
+                    MN_D3D_ARG_HANDOFF
+                };
+                let mut p: mn_d3d_p_ID3D12GraphicsCommandList_Close =
+                    unsafe { core::mem::zeroed() };
+                p.self_ = this as usize as u64;
+                let (s, handoff) = unsafe {
+                    mn_proxy_record_flags(
+                        this,
+                        MN_D3D_ID_ID3D12GraphicsCommandList_Close,
+                        extra,
+                        (&raw mut p).cast(),
+                    )
+                };
+                if let Some((prev, st)) = stamped {
+                    if handoff || extra == MN_D3D_ARG_HANDOFF {
+                        rollback_stamp(&ao.alloc_last_op, prev, st);
+                    } else {
+                        stamp_state(&ao.alloc_last_op, me, true, true);
+                    }
+                }
+                let hr = if s != 0 {
+                    mn_d3d_hr(s)
+                } else {
+                    p.ret as u32 as i32
+                };
+                if hr >= 0 {
+                    ao.alloc_recording.store(false, Ordering::Release);
+                    lo.list_state.store(LIST_STATE_CLOSED, Ordering::Release);
+                }
+                return hr;
+            }
+        }
+    }
+    let hr = unsafe { next(this) };
+    if hr >= 0 {
+        lo.list_state.store(LIST_STATE_CLOSED, Ordering::Release);
+    }
+    hr
+}
+
+unsafe extern "system" fn list_reset(
+    this: *mut MnProxy,
+    allocator: *mut c_void,
+    initial_state: *mut c_void,
+) -> i32 {
+    if this.is_null() || allocator.is_null() {
+        return E_INVALIDARG;
+    }
+    let next: unsafe extern "system" fn(*mut MnProxy, *mut c_void, *mut c_void) -> i32 =
+        unsafe { core::mem::transmute(*(&raw const PX_LIST_RESET)) };
+    if !async_list_enabled() || unsafe { mn_proxy_is_ours(this.cast()) } == 0 {
+        return unsafe { next(this, allocator, initial_state) };
+    }
+    let lo = unsafe { &*((*this).obj.cast::<MnObj>()) };
+    let state = lo.list_state.load(Ordering::Acquire);
+    if state == LIST_STATE_OPEN {
+        return E_FAIL;
+    }
+    let alloc_unwrapped = unsafe { mn_in(allocator) };
+    let alloc_px = alloc_unwrapped as usize as *mut MnProxy;
+    if alloc_px.is_null() || unsafe { mn_proxy_is_ours(alloc_px.cast()) } == 0 {
+        return unsafe { next(this, allocator, initial_state) };
+    }
+    let ao = unsafe { &*((*alloc_px).obj.cast::<MnObj>()) };
+    let tracked = ao.alloc_tracked.load(Ordering::Acquire);
+    if tracked && ao.alloc_recording.load(Ordering::Acquire) {
+        return E_INVALIDARG;
+    }
+    let init_unwrapped = unsafe { mn_in(initial_state) };
+    let init_ok = initial_state.is_null()
+        || (init_unwrapped != 0
+            && unsafe { mn_proxy_is_ours((init_unwrapped as usize) as *const c_void) } != 0);
+    if state == LIST_STATE_CLOSED && tracked && init_ok {
+        let me = desc_thread_id();
+        let stamped = if me != 0 {
+            stamp_state(&ao.alloc_last_op, me, true, false)
+        } else {
+            None
+        };
+        let extra = if stamped.is_some() {
+            MN_D3D_ARG_ASYNC
+        } else {
+            MN_D3D_ARG_HANDOFF
+        };
+        let mut p: mn_d3d_p_ID3D12GraphicsCommandList_Reset = unsafe { core::mem::zeroed() };
+        p.self_ = this as usize as u64;
+        p.allocator = alloc_unwrapped;
+        p.initial_state = init_unwrapped;
+        let (s, handoff) = unsafe {
+            mn_proxy_record_flags(
+                this,
+                MN_D3D_ID_ID3D12GraphicsCommandList_Reset,
+                extra,
+                (&raw mut p).cast(),
+            )
+        };
+        if let Some((prev, st)) = stamped {
+            if handoff || extra == MN_D3D_ARG_HANDOFF {
+                rollback_stamp(&ao.alloc_last_op, prev, st);
+            } else {
+                stamp_state(&ao.alloc_last_op, me, true, true);
+            }
+        }
+        let hr = if s != 0 {
+            mn_d3d_hr(s)
+        } else {
+            p.ret as u32 as i32
+        };
+        if hr >= 0 {
+            lo.list_alloc.store(ao.handle, Ordering::Release);
+            ao.alloc_recording.store(true, Ordering::Release);
+            lo.list_state.store(LIST_STATE_OPEN, Ordering::Release);
+        }
+        return hr;
+    }
+    let hr = unsafe { next(this, allocator, initial_state) };
+    if hr >= 0 {
+        if tracked {
+            lo.list_alloc.store(ao.handle, Ordering::Release);
+            ao.alloc_recording.store(true, Ordering::Release);
+        }
+        lo.list_state.store(LIST_STATE_OPEN, Ordering::Release);
+    }
+    hr
+}
+
+unsafe extern "system" fn allocator_reset(this: *mut MnProxy) -> i32 {
+    let next: unsafe extern "system" fn(*mut MnProxy) -> i32 =
+        unsafe { core::mem::transmute(*(&raw const PX_ALLOCATOR_RESET)) };
+    if !async_list_enabled() || this.is_null() || unsafe { mn_proxy_is_ours(this.cast()) } == 0 {
+        return unsafe { next(this) };
+    }
+    let ao = unsafe { &*((*this).obj.cast::<MnObj>()) };
+    if !ao.alloc_tracked.load(Ordering::Acquire) {
+        return unsafe { next(this) };
+    }
+    if ao.alloc_recording.load(Ordering::Acquire) {
+        return E_FAIL;
+    }
+    let me = desc_thread_id();
+    let stamped = if me != 0 {
+        stamp_state(&ao.alloc_last_op, me, true, false)
+    } else {
+        None
+    };
+    let flags = if stamped.is_some() {
+        MN_D3D_ARG_ASYNC
+    } else {
+        MN_D3D_ARG_HANDOFF
+    };
+    let mut p: mn_d3d_p_ID3D12CommandAllocator_Reset = unsafe { core::mem::zeroed() };
+    p.self_ = this as usize as u64;
+    let s = unsafe {
+        mn_d3d_call_with(
+            MN_D3D_ID_ID3D12CommandAllocator_Reset,
+            flags,
+            (&raw mut p).cast(),
+        )
+    };
+    if stamped.is_some() {
+        stamp_state(&ao.alloc_last_op, me, true, true);
+    }
+    if s != 0 {
+        mn_d3d_hr(s)
+    } else {
+        p.ret as u32 as i32
+    }
+}
+
+#[repr(C)]
+struct D3d12UpscaleDesc {
+    color: *mut c_void,
+    depth: *mut c_void,
+    motion_vector: *mut c_void,
+    exposure: *mut c_void,
+    reactive_mask: *mut c_void,
+    output: *mut c_void,
+    input_content_width: u32,
+    input_content_height: u32,
+    color_offset: [u32; 2],
+    depth_offset: [u32; 2],
+    motion_offset: [u32; 2],
+    reactive_offset: [u32; 2],
+    output_offset: [u32; 2],
+    jitter_offset: [f32; 2],
+    motion_vector_scale: [f32; 2],
+    pre_exposure: f32,
+    reset: i32,
+    depth_reversed: i32,
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<D3d12UpscaleDesc>() == 128);
+#[cfg(target_pointer_width = "32")]
+const _: () = assert!(size_of::<D3d12UpscaleDesc>() == 100);
+
+const fn reactive_format_compatible(res_format: u32, scaler_format: u32) -> bool {
+    if res_format == scaler_format {
+        return true;
+    }
+    match res_format {
+        70 /* R8_TYPELESS */ => scaler_format == 61, /* R8_UNORM */
+        53 /* R16_TYPELESS */ => scaler_format == 56, /* R16_UNORM */
+        27 /* R8G8B8A8_TYPELESS */ => scaler_format == 28, /* R8G8B8A8_UNORM */
+        90 /* B8G8R8A8_TYPELESS */ => scaler_format == 87, /* B8G8R8A8_UNORM */
+        23 /* R10G10B10A2_TYPELESS */ => scaler_format == 24, /* R10G10B10A2_UNORM */
+        9 /* R16G16B16A16_TYPELESS */ => scaler_format == 10, /* R16G16B16A16_FLOAT */
+        1 /* R32G32B32A32_TYPELESS */ => scaler_format == 2, /* R32G32B32A32_FLOAT */
+        _ => false,
+    }
+}
+
+unsafe fn check_upscale_tex(
+    res: *mut c_void,
+    expected_fmt: u32,
+    off_x: u32,
+    off_y: u32,
+    req_w: u32,
+    req_h: u32,
+    require_shader_read: bool,
+    reactive_compat: bool,
+) -> bool {
+    let unwrapped = unsafe { mn_in(res) };
+    let px = unwrapped as usize as *mut MnProxy;
+    if px.is_null() || unsafe { mn_proxy_is_ours(px.cast()) } == 0 {
+        return false;
+    }
+    let mut desc56 = [0u8; 56];
+    if unsafe { mn_proxy_resource_desc_get(px, desc56.as_mut_ptr().cast()) } == 0 {
+        return false;
+    }
+    let dim = u32::from_ne_bytes(desc56[0..4].try_into().unwrap());
+    let width = u64::from_ne_bytes(desc56[16..24].try_into().unwrap());
+    let height = u32::from_ne_bytes(desc56[24..28].try_into().unwrap());
+    let fmt = u32::from_ne_bytes(desc56[32..36].try_into().unwrap());
+    let flags = u32::from_ne_bytes(desc56[48..52].try_into().unwrap());
+    if dim != 3 {
+        return false;
+    }
+    let fmt_ok = if reactive_compat {
+        reactive_format_compatible(fmt, expected_fmt)
+    } else {
+        fmt == expected_fmt
+    };
+    if !fmt_ok {
+        return false;
+    }
+    if require_shader_read && (flags & 0x8) != 0 {
+        return false;
+    }
+    u64::from(off_x) + u64::from(req_w) <= width && u64::from(off_y) + u64::from(req_h) <= u64::from(height)
+}
+
+unsafe fn upscale_can_async(
+    this: *mut MnProxy,
+    scaler: *mut c_void,
+    desc: *const c_void,
+) -> bool {
+    if !async_list_enabled() || this.is_null() || scaler.is_null() || desc.is_null() {
+        return false;
+    }
+    if unsafe { mn_proxy_is_ours(this.cast()) } == 0 {
+        return false;
+    }
+    let root = unsafe { root_obj_of(this) };
+    if root.list_state.load(Ordering::Acquire) != LIST_STATE_OPEN {
+        return false;
+    }
+    let scaler_unwrapped = unsafe { mn_in(scaler) };
+    let spx = scaler_unwrapped as usize as *mut MnProxy;
+    if spx.is_null() || unsafe { mn_proxy_is_ours(spx.cast()) } == 0 {
+        return false;
+    }
+    let so = unsafe { &*((*spx).obj.cast::<MnObj>()) };
+    if !so.scaler_validated.load(Ordering::Acquire) {
+        return false;
+    }
+    let mut sd = [0u8; 56];
+    if unsafe { mn_proxy_scaler_desc_get(spx, sd.as_mut_ptr().cast()) } == 0 {
+        return false;
+    }
+    let input_width = u32::from_ne_bytes(sd[0..4].try_into().unwrap());
+    let input_height = u32::from_ne_bytes(sd[4..8].try_into().unwrap());
+    let output_width = u32::from_ne_bytes(sd[8..12].try_into().unwrap());
+    let output_height = u32::from_ne_bytes(sd[12..16].try_into().unwrap());
+    let color_fmt = u32::from_ne_bytes(sd[16..20].try_into().unwrap());
+    let depth_fmt = u32::from_ne_bytes(sd[20..24].try_into().unwrap());
+    let motion_fmt = u32::from_ne_bytes(sd[24..28].try_into().unwrap());
+    let output_fmt = u32::from_ne_bytes(sd[28..32].try_into().unwrap());
+    let reactive_fmt = u32::from_ne_bytes(sd[32..36].try_into().unwrap());
+    let output_res_mv = i32::from_ne_bytes(sd[40..44].try_into().unwrap()) != 0;
+    let min_scale = f32::from_ne_bytes(sd[48..52].try_into().unwrap());
+    let max_scale = f32::from_ne_bytes(sd[52..56].try_into().unwrap());
+
+    let d = unsafe { &*desc.cast::<D3d12UpscaleDesc>() };
+    if d.input_content_width == 0
+        || d.input_content_height == 0
+        || d.input_content_width > input_width
+        || d.input_content_height > input_height
+    {
+        return false;
+    }
+    let sx = f64::from(output_width) / f64::from(d.input_content_width);
+    let sy = f64::from(output_height) / f64::from(d.input_content_height);
+    if sx < f64::from(min_scale)
+        || sy < f64::from(min_scale)
+        || sx > f64::from(max_scale)
+        || sy > f64::from(max_scale)
+    {
+        return false;
+    }
+
+    let (mw, mh) = if output_res_mv {
+        (output_width, output_height)
+    } else {
+        (input_width, input_height)
+    };
+    if !unsafe {
+        check_upscale_tex(
+            d.color,
+            color_fmt,
+            d.color_offset[0],
+            d.color_offset[1],
+            input_width,
+            input_height,
+            true,
+            false,
+        )
+    } {
+        return false;
+    }
+    if !unsafe {
+        check_upscale_tex(
+            d.depth,
+            depth_fmt,
+            d.depth_offset[0],
+            d.depth_offset[1],
+            input_width,
+            input_height,
+            false,
+            false,
+        )
+    } {
+        return false;
+    }
+    if !unsafe {
+        check_upscale_tex(
+            d.motion_vector,
+            motion_fmt,
+            d.motion_offset[0],
+            d.motion_offset[1],
+            mw,
+            mh,
+            false,
+            false,
+        )
+    } {
+        return false;
+    }
+    if !unsafe {
+        check_upscale_tex(
+            d.output,
+            output_fmt,
+            d.output_offset[0],
+            d.output_offset[1],
+            output_width,
+            output_height,
+            false,
+            false,
+        )
+    } {
+        return false;
+    }
+    if reactive_fmt != 0 {
+        if !unsafe {
+            check_upscale_tex(
+                d.reactive_mask,
+                reactive_fmt,
+                d.reactive_offset[0],
+                d.reactive_offset[1],
+                input_width,
+                input_height,
+                false,
+                true,
+            )
+        } {
+            return false;
+        }
+    } else if !d.reactive_mask.is_null() {
+        return false;
+    }
+    if !d.exposure.is_null() {
+        let exp_px = unsafe { mn_in(d.exposure) } as usize as *mut MnProxy;
+        if exp_px.is_null() || unsafe { mn_proxy_is_ours(exp_px.cast()) } == 0 {
+            return false;
+        }
+        let mut exp_desc = [0u8; 56];
+        if unsafe { mn_proxy_resource_desc_get(exp_px, exp_desc.as_mut_ptr().cast()) } == 0 {
+            return false;
+        }
+        let dim = u32::from_ne_bytes(exp_desc[0..4].try_into().unwrap());
+        if !(2..=4).contains(&dim) {
+            return false;
+        }
+    }
+    true
+}
+
+unsafe extern "system" fn create_temporal_scaler(
+    this: *mut MnProxy,
+    desc: *const c_void,
+    scaler: *mut *mut c_void,
+) -> i32 {
+    let next: unsafe extern "system" fn(*mut MnProxy, *const c_void, *mut *mut c_void) -> i32 =
+        unsafe { core::mem::transmute(*(&raw const PX_CREATE_TEMPORAL_SCALER)) };
+    let hr = unsafe { next(this, desc, scaler) };
+    if hr >= 0 && !scaler.is_null() && !desc.is_null() {
+        let spx = unsafe { *scaler }.cast::<MnProxy>();
+        if !spx.is_null() && unsafe { mn_proxy_is_ours(spx.cast()) } != 0 {
+            static SCALER_RANGE: OnceLock<(f32, f32)> = OnceLock::new();
+            let &(lo, hi) = SCALER_RANGE.get_or_init(|| {
+                let mut lo = 0.0f32;
+                let mut hi = 0.0f32;
+                // `IMTLD3D12DeviceExt::GetTemporalScalerScaleRange` = slot 3.
+                let get_range: unsafe extern "system" fn(*mut MnProxy, *mut f32, *mut f32) -> i32 =
+                    unsafe { vslot(this.cast(), 3) };
+                if unsafe { get_range(this, &raw mut lo, &raw mut hi) } >= 0
+                    && lo > 0.0
+                    && hi >= lo
+                {
+                    (lo, hi)
+                } else {
+                    (0.0, 0.0)
+                }
+            });
+            if lo > 0.0 && hi >= lo {
+                let mut buf = [0u8; 56];
+                unsafe { ptr::copy_nonoverlapping(desc.cast::<u8>(), buf.as_mut_ptr(), 56) };
+                let iw = u32::from_ne_bytes(buf[0..4].try_into().unwrap());
+                let ih = u32::from_ne_bytes(buf[4..8].try_into().unwrap());
+                let ow = u32::from_ne_bytes(buf[8..12].try_into().unwrap());
+                let oh = u32::from_ne_bytes(buf[12..16].try_into().unwrap());
+                let raw_min = f32::from_ne_bytes(buf[48..52].try_into().unwrap());
+                let raw_max = f32::from_ne_bytes(buf[52..56].try_into().unwrap());
+                let min = if raw_min == 0.0 {
+                    lo
+                } else {
+                    raw_min.clamp(lo, hi)
+                };
+                let max = if raw_max == 0.0 {
+                    hi
+                } else {
+                    raw_max.clamp(lo, hi)
+                };
+                if iw > 0
+                    && ih > 0
+                    && ow > 0
+                    && oh > 0
+                    && !min.is_nan()
+                    && !max.is_nan()
+                    && min <= max
+                {
+                    buf[48..52].copy_from_slice(&min.to_ne_bytes());
+                    buf[52..56].copy_from_slice(&max.to_ne_bytes());
+                    unsafe { mn_proxy_scaler_desc_set(spx, buf.as_ptr().cast()) };
+                    let so = unsafe { &*((*spx).obj.cast::<MnObj>()) };
+                    so.scaler_validated.store(true, Ordering::Release);
+                }
+            }
+        }
+    }
+    hr
+}
+
+unsafe extern "system" fn temporal_upscale(
+    this: *mut MnProxy,
+    scaler: *mut c_void,
+    desc: *mut c_void,
+) -> i32 {
+    if unsafe { upscale_can_async(this, scaler, desc) } {
+        let mut p: mn_d3d_p_IMTLD3D12CommandListExt_TemporalUpscale =
+            unsafe { core::mem::zeroed() };
+        p.self_ = this as usize as u64;
+        p.pScaler = unsafe { mn_in(scaler) };
+        p.pDesc = desc as usize as u64;
+        let (s, _) = unsafe {
+            mn_proxy_record_flags(
+                this,
+                MN_D3D_ID_IMTLD3D12CommandListExt_TemporalUpscale,
+                MN_D3D_ARG_ASYNC,
+                (&raw mut p).cast(),
+            )
+        };
+        return if s != 0 {
+            mn_d3d_hr(s)
+        } else {
+            p.ret as u32 as i32
+        };
+    }
+    let next: unsafe extern "system" fn(*mut MnProxy, *mut c_void, *mut c_void) -> i32 =
+        unsafe { core::mem::transmute(*(&raw const PX_TEMPORAL_UPSCALE)) };
+    unsafe { next(this, scaler, desc) }
 }
 
 unsafe extern "system" fn video_memory(
@@ -2573,7 +3885,7 @@ unsafe extern "system" fn create_cbv(
         mn_proxy_call_descriptor_write(
             MN_D3D_ID_ID3D12Device_CreateConstantBufferView,
             ptr,
-            0,
+            D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
             (&raw mut p).cast(),
         );
     }
@@ -2595,7 +3907,7 @@ unsafe extern "system" fn create_srv(
         mn_proxy_call_descriptor_write(
             MN_D3D_ID_ID3D12Device_CreateShaderResourceView,
             ptr,
-            0,
+            D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
             (&raw mut p).cast(),
         );
     }
@@ -2619,7 +3931,51 @@ unsafe extern "system" fn create_uav(
         mn_proxy_call_descriptor_write(
             MN_D3D_ID_ID3D12Device_CreateUnorderedAccessView,
             ptr,
-            0,
+            D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+            (&raw mut p).cast(),
+        );
+    }
+}
+
+unsafe extern "system" fn create_rtv(
+    this: *mut MnProxy,
+    res: *mut c_void,
+    desc: *const c_void,
+    descriptor: MnCpuDescriptorHandle,
+) {
+    let mut p: mn_d3d_p_ID3D12Device_CreateRenderTargetView = unsafe { core::mem::zeroed() };
+    p.self_ = this as usize as u64;
+    p.resource = unsafe { mn_in(res) };
+    p.desc = desc as usize as u64;
+    let ptr = descriptor.ptr as u64;
+    p.descriptor.0.copy_from_slice(&ptr.to_ne_bytes());
+    unsafe {
+        mn_proxy_call_descriptor_write(
+            MN_D3D_ID_ID3D12Device_CreateRenderTargetView,
+            ptr,
+            D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+            (&raw mut p).cast(),
+        );
+    }
+}
+
+unsafe extern "system" fn create_dsv(
+    this: *mut MnProxy,
+    res: *mut c_void,
+    desc: *const c_void,
+    descriptor: MnCpuDescriptorHandle,
+) {
+    let mut p: mn_d3d_p_ID3D12Device_CreateDepthStencilView = unsafe { core::mem::zeroed() };
+    p.self_ = this as usize as u64;
+    p.resource = unsafe { mn_in(res) };
+    p.desc = desc as usize as u64;
+    let ptr = descriptor.ptr as u64;
+    p.descriptor.0.copy_from_slice(&ptr.to_ne_bytes());
+    unsafe {
+        mn_proxy_call_descriptor_write(
+            MN_D3D_ID_ID3D12Device_CreateDepthStencilView,
+            ptr,
+            D3D12_DESCRIPTOR_HEAP_TYPE_DSV,
             (&raw mut p).cast(),
         );
     }
@@ -2639,7 +3995,7 @@ unsafe extern "system" fn create_sampler(
         mn_proxy_call_descriptor_write(
             MN_D3D_ID_ID3D12Device_CreateSampler,
             ptr,
-            1, // `D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER`
+            D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER,
             (&raw mut p).cast(),
         );
     }
@@ -2860,6 +4216,130 @@ unsafe extern "system" fn clear_uav_float(
     unsafe { mn_proxy_clear_uav_end(&raw const snap, claimed) };
 }
 
+#[cfg(target_pointer_width = "64")]
+const RENDER_PASS_RT_DESC_STRIDE: usize = 88;
+#[cfg(target_pointer_width = "32")]
+const RENDER_PASS_RT_DESC_STRIDE: usize = 60;
+
+unsafe extern "system" fn clear_dsv(
+    this: *mut MnProxy,
+    dsv: MnCpuDescriptorHandle,
+    flags: u32,
+    depth: f32,
+    stencil: u8,
+    rect_count: u32,
+    rects: *mut c_void,
+) {
+    let _guard = descriptor_reads_guard(&[(dsv.ptr as u64, 1, D3D12_DESCRIPTOR_HEAP_TYPE_DSV)]);
+    let next: unsafe extern "system" fn(
+        *mut MnProxy,
+        MnCpuDescriptorHandle,
+        u32,
+        f32,
+        u8,
+        u32,
+        *mut c_void,
+    ) = unsafe { core::mem::transmute(PX_CLEAR_DSV) };
+    unsafe { next(this, dsv, flags, depth, stencil, rect_count, rects) };
+}
+
+unsafe extern "system" fn clear_rtv(
+    this: *mut MnProxy,
+    rtv: MnCpuDescriptorHandle,
+    color: *mut c_void,
+    rect_count: u32,
+    rects: *mut c_void,
+) {
+    let _guard = descriptor_reads_guard(&[(rtv.ptr as u64, 1, D3D12_DESCRIPTOR_HEAP_TYPE_RTV)]);
+    let next: unsafe extern "system" fn(
+        *mut MnProxy,
+        MnCpuDescriptorHandle,
+        *mut c_void,
+        u32,
+        *mut c_void,
+    ) = unsafe { core::mem::transmute(PX_CLEAR_RTV) };
+    unsafe { next(this, rtv, color, rect_count, rects) };
+}
+
+unsafe extern "system" fn om_set_render_targets(
+    this: *mut MnProxy,
+    rtv_count: u32,
+    rtvs: *mut c_void,
+    single_handle: i32,
+    dsv: *mut c_void,
+) {
+    let mut reads = [(0u64, 0u64, 0u32); 9];
+    let mut n = 0usize;
+    let cnt = rtv_count.min(8);
+    if cnt > 0 && !rtvs.is_null() {
+        let handles = rtvs.cast::<MnCpuDescriptorHandle>();
+        if single_handle != 0 {
+            let base = unsafe { ptr::read_unaligned(handles) };
+            reads[n] = (base.ptr as u64, u64::from(cnt), D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+            n += 1;
+        } else {
+            for i in 0..cnt as usize {
+                let h = unsafe { ptr::read_unaligned(handles.add(i)) };
+                reads[n] = (h.ptr as u64, 1, D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+                n += 1;
+            }
+        }
+    }
+    if !dsv.is_null() {
+        let h = unsafe { ptr::read_unaligned(dsv.cast::<MnCpuDescriptorHandle>()) };
+        reads[n] = (h.ptr as u64, 1, D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
+        n += 1;
+    }
+    let _guard = descriptor_reads_guard(&reads[..n]);
+    let next: unsafe extern "system" fn(
+        *mut MnProxy,
+        u32,
+        *mut c_void,
+        i32,
+        *mut c_void,
+    ) = unsafe { core::mem::transmute(PX_OM_SET_RENDER_TARGETS) };
+    unsafe { next(this, rtv_count, rtvs, single_handle, dsv) };
+}
+
+unsafe extern "system" fn begin_render_pass(
+    this: *mut MnProxy,
+    render_targets_count: u32,
+    render_targets: *mut c_void,
+    depth_stencil: *mut c_void,
+    flags: u32,
+) {
+    let mut reads = [(0u64, 0u64, 0u32); 9];
+    let mut n = 0usize;
+    let cnt = render_targets_count.min(8);
+    if cnt > 0 && !render_targets.is_null() {
+        let base = render_targets.cast::<u8>();
+        for i in 0..cnt as usize {
+            let h = unsafe {
+                ptr::read_unaligned(
+                    base.add(i * RENDER_PASS_RT_DESC_STRIDE)
+                        .cast::<MnCpuDescriptorHandle>(),
+                )
+            };
+            reads[n] = (h.ptr as u64, 1, D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+            n += 1;
+        }
+    }
+    if !depth_stencil.is_null() {
+        let h = unsafe { ptr::read_unaligned(depth_stencil.cast::<MnCpuDescriptorHandle>()) };
+        reads[n] = (h.ptr as u64, 1, D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
+        n += 1;
+    }
+    let _guard = descriptor_reads_guard(&reads[..n]);
+    let next: unsafe extern "system" fn(
+        *mut MnProxy,
+        u32,
+        *mut c_void,
+        *mut c_void,
+        u32,
+    ) = unsafe { core::mem::transmute(PX_BEGIN_RENDER_PASS) };
+    unsafe { next(this, render_targets_count, render_targets, depth_stencil, flags) };
+}
+
 unsafe extern "system" fn barrier(
     this: *mut MnProxy,
     count: u32,
@@ -2940,21 +4420,52 @@ pub unsafe extern "C" fn mn_d3d_special(
         (b"ID3D11Fence::SetEventOnCompletion", set_event11 as *const c_void, None),
         (b"ID3D11DeviceContext3::Flush1", flush1 as *const c_void, None),
         (b"ID3D12DescriptorHeap::GetCPUDescriptorHandleForHeapStart", heap_start as *const c_void, Some(&raw mut PX_HEAP_START)),
+        (b"ID3D12DescriptorHeap::GetGPUDescriptorHandleForHeapStart", gpu_heap_start as *const c_void, Some(&raw mut PX_GPU_HEAP_START)),
+        (b"ID3D12DescriptorHeap::GetDesc", heap_desc as *const c_void, Some(&raw mut PX_HEAP_DESC)),
+        (b"ID3D12Device::CreateDescriptorHeap", create_descriptor_heap as *const c_void, Some(&raw mut PX_CREATE_DESCRIPTOR_HEAP)),
+        (b"ID3D12Device::GetDescriptorHandleIncrementSize", descriptor_increment_size as *const c_void, Some(&raw mut PX_DESCRIPTOR_INCREMENT_SIZE)),
+        (b"ID3D12Device::CreateCommandAllocator", create_command_allocator as *const c_void, Some(&raw mut PX_CREATE_COMMAND_ALLOCATOR)),
+        (b"ID3D12Device::CreateCommandList", create_command_list as *const c_void, Some(&raw mut PX_CREATE_COMMAND_LIST)),
+        (b"ID3D12Device4::CreateCommandList1", create_command_list1 as *const c_void, Some(&raw mut PX_CREATE_COMMAND_LIST1)),
+        (b"ID3D12GraphicsCommandList::Close", list_close as *const c_void, Some(&raw mut PX_LIST_CLOSE)),
+        (b"ID3D12GraphicsCommandList::Reset", list_reset as *const c_void, Some(&raw mut PX_LIST_RESET)),
+        (b"ID3D12CommandAllocator::Reset", allocator_reset as *const c_void, Some(&raw mut PX_ALLOCATOR_RESET)),
+        (b"IMTLD3D12DeviceExt::CreateTemporalScaler", create_temporal_scaler as *const c_void, Some(&raw mut PX_CREATE_TEMPORAL_SCALER)),
+        (b"IMTLD3D12CommandListExt::TemporalUpscale", temporal_upscale as *const c_void, Some(&raw mut PX_TEMPORAL_UPSCALE)),
         (b"ID3D12Device::GetDeviceRemovedReason", removed_reason as *const c_void, Some(&raw mut PX_REMOVED_REASON)),
         (b"ID3D12CommandQueue::GetTimestampFrequency", frequency as *const c_void, Some(&raw mut PX_FREQUENCY)),
         (b"ID3D12CommandQueue::GetDesc", queue_desc as *const c_void, Some(&raw mut PX_QUEUE_DESC)),
         (b"ID3D12CommandQueue::ExecuteCommandLists", execute_command_lists as *const c_void, Some(&raw mut PX_EXECUTE_COMMAND_LISTS)),
         (b"ID3D12Resource::GetDesc", resource_desc as *const c_void, Some(&raw mut PX_RESOURCE_DESC)),
+        (b"ID3D12Resource::GetGPUVirtualAddress", gpu_virtual_address as *const c_void, Some(&raw mut PX_GPU_VIRTUAL_ADDRESS)),
+        (b"ID3D12Resource::Unmap", unmap12 as *const c_void, Some(&raw mut PX_UNMAP12)),
+        (b"ID3D12Resource2::GetDesc1", resource_desc1 as *const c_void, Some(&raw mut PX_RESOURCE_DESC1)),
+        (b"ID3D12Device::CreateCommittedResource", create_committed_resource as *const c_void, Some(&raw mut PX_CREATE_COMMITTED_RESOURCE)),
+        (b"ID3D12Device4::CreateCommittedResource1", create_committed_resource1 as *const c_void, Some(&raw mut PX_CREATE_COMMITTED_RESOURCE1)),
+        (b"ID3D12Device8::CreateCommittedResource2", create_committed_resource2 as *const c_void, Some(&raw mut PX_CREATE_COMMITTED_RESOURCE2)),
+        (b"ID3D12Device10::CreateCommittedResource3", create_committed_resource3 as *const c_void, Some(&raw mut PX_CREATE_COMMITTED_RESOURCE3)),
+        (b"ID3D12Device::CreatePlacedResource", create_placed_resource as *const c_void, Some(&raw mut PX_CREATE_PLACED_RESOURCE)),
+        (b"ID3D12Device8::CreatePlacedResource1", create_placed_resource1 as *const c_void, Some(&raw mut PX_CREATE_PLACED_RESOURCE1)),
+        (b"ID3D12Device10::CreatePlacedResource2", create_placed_resource2 as *const c_void, Some(&raw mut PX_CREATE_PLACED_RESOURCE2)),
+        (b"ID3D12Device::CreateReservedResource", create_reserved_resource as *const c_void, Some(&raw mut PX_CREATE_RESERVED_RESOURCE)),
+        (b"ID3D12Device4::CreateReservedResource1", create_reserved_resource1 as *const c_void, Some(&raw mut PX_CREATE_RESERVED_RESOURCE1)),
+        (b"ID3D12Device10::CreateReservedResource2", create_reserved_resource2 as *const c_void, Some(&raw mut PX_CREATE_RESERVED_RESOURCE2)),
         (b"IDXGIAdapter3::QueryVideoMemoryInfo", video_memory as *const c_void, Some(&raw mut PX_VIDEO_MEMORY)),
         (b"IDXGIAdapter3::SetVideoMemoryReservation", reservation as *const c_void, Some(&raw mut PX_RESERVATION)),
         (b"ID3D12Device::CreateConstantBufferView", create_cbv as *const c_void, None),
         (b"ID3D12Device::CreateShaderResourceView", create_srv as *const c_void, None),
         (b"ID3D12Device::CreateUnorderedAccessView", create_uav as *const c_void, None),
+        (b"ID3D12Device::CreateRenderTargetView", create_rtv as *const c_void, None),
+        (b"ID3D12Device::CreateDepthStencilView", create_dsv as *const c_void, None),
         (b"ID3D12Device::CreateSampler", create_sampler as *const c_void, None),
         (b"ID3D12Device::CopyDescriptors", copy_descriptors as *const c_void, None),
         (b"ID3D12Device::CopyDescriptorsSimple", copy_descriptors_simple as *const c_void, None),
+        (b"ID3D12GraphicsCommandList::OMSetRenderTargets", om_set_render_targets as *const c_void, Some(&raw mut PX_OM_SET_RENDER_TARGETS)),
+        (b"ID3D12GraphicsCommandList::ClearDepthStencilView", clear_dsv as *const c_void, Some(&raw mut PX_CLEAR_DSV)),
+        (b"ID3D12GraphicsCommandList::ClearRenderTargetView", clear_rtv as *const c_void, Some(&raw mut PX_CLEAR_RTV)),
         (b"ID3D12GraphicsCommandList::ClearUnorderedAccessViewUint", clear_uav_uint as *const c_void, Some(&raw mut PX_CLEAR_UAV_UINT)),
         (b"ID3D12GraphicsCommandList::ClearUnorderedAccessViewFloat", clear_uav_float as *const c_void, Some(&raw mut PX_CLEAR_UAV_FLOAT)),
+        (b"ID3D12GraphicsCommandList4::BeginRenderPass", begin_render_pass as *const c_void, Some(&raw mut PX_BEGIN_RENDER_PASS)),
         (b"ID3D12Object::GetPrivateData", get_private_data as *const c_void, None),
         (b"ID3D12Object::SetPrivateData", set_private_data as *const c_void, None),
         (b"ID3D12Object::SetPrivateDataInterface", set_private_data_interface as *const c_void, None),

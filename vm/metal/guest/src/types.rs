@@ -7,7 +7,7 @@
 #![allow(dead_code)]
 
 use core::ffi::{c_char, c_int, c_void};
-use core::mem::{align_of, offset_of, size_of, MaybeUninit};
+use core::mem::{MaybeUninit, align_of, offset_of, size_of};
 use core::ptr;
 use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU64};
 
@@ -45,6 +45,16 @@ pub struct Align64AtomicU64(pub AtomicU64);
 #[repr(C, align(64))]
 #[derive(Debug, Default)]
 pub struct Align64AtomicU32(pub AtomicU32);
+
+/// Apple Silicon cache-line (`_Alignas(128)`) `AtomicU64`.
+#[repr(C, align(128))]
+#[derive(Debug, Default)]
+pub struct Align128AtomicU64(pub AtomicU64);
+
+/// Apple Silicon cache-line (`_Alignas(128)`) `AtomicU32`.
+#[repr(C, align(128))]
+#[derive(Debug, Default)]
+pub struct Align128AtomicU32(pub AtomicU32);
 
 /// C-ABI `struct WMTMemoryPointer` / `struct WMTConstMemoryPointer`.
 ///
@@ -180,12 +190,12 @@ pub const MN_ENOSYS: i32 = -38;
 
 pub const MN_PROBE_MAGIC: u64 = 0x4d4e_4458_4d54_0001;
 
-#[repr(C, align(64))]
+#[repr(C, align(128))]
 pub struct MnRing {
-    pub head: Align64AtomicU64,
-    pub tail: Align64AtomicU64,
-    pub done_seq: Align64AtomicU64,
-    pub parked: Align64AtomicU32,
+    pub head: Align128AtomicU64,
+    pub tail: Align128AtomicU64,
+    pub done_seq: Align128AtomicU64,
+    pub parked: Align128AtomicU32,
     pub reply_len: AtomicU32,
     pub reply_status: AtomicI32,
 }
@@ -1102,6 +1112,15 @@ pub struct WmtcmdComputeExecutecommands {
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
+pub struct WmtcmdComputeExecutecommandsIndirect {
+    pub h: WmtcmdBase,
+    pub indirect_command_buffer: ObjHandle,
+    pub indirect_range_buffer: ObjHandle,
+    pub indirect_range_offset: AlignU64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
 pub struct WmtcmdRenderUseresource {
     pub h: WmtcmdBase,
     pub resource: ObjHandle,
@@ -1439,6 +1458,15 @@ pub struct WmtcmdRenderExecutecommands {
     pub indirect_command_buffer: ObjHandle,
     pub location: u32,
     pub length: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct WmtcmdRenderExecutecommandsIndirect {
+    pub h: WmtcmdBase,
+    pub indirect_command_buffer: ObjHandle,
+    pub indirect_range_buffer: ObjHandle,
+    pub indirect_range_offset: AlignU64,
 }
 
 // ---- airconv_public.h, airconv_thunks.h, sm50-wire.h, sm50-args32.h ----
@@ -1989,6 +2017,7 @@ pub const MN_D3D_PROXY_MAGIC: u32 = 0x4433_444e;
 pub const MN_D3D_MASK_WORDS: usize = 4;
 pub const MN_D3D_ARG_HANDOFF: u32 = 1;
 pub const MN_D3D_ARG_SYNC: u32 = 2;
+pub const MN_D3D_ARG_ASYNC: u32 = 4;
 
 pub const MN_D3D_E_NOTIMPL: i32 = 0x8000_4001u32 as i32;
 pub const MN_D3D_E_OUTOFMEMORY: i32 = 0x8007_000Eu32 as i32;
@@ -2233,12 +2262,12 @@ const _: () = {
     assert!(offset_of!(MnCtrl, ring_blob) == 8);
     assert!(offset_of!(MnCtrl, arg) == 16);
     assert!(offset_of!(MnRing, head) == 0);
-    assert!(offset_of!(MnRing, tail) == 64);
-    assert!(offset_of!(MnRing, done_seq) == 128);
-    assert!(offset_of!(MnRing, parked) == 192);
-    assert!(offset_of!(MnRing, reply_len) == 256);
-    assert!(offset_of!(MnRing, reply_status) == 260);
-    assert!(size_of::<MnRing>() == 320);
+    assert!(offset_of!(MnRing, tail) == 128);
+    assert!(offset_of!(MnRing, done_seq) == 256);
+    assert!(offset_of!(MnRing, parked) == 384);
+    assert!(offset_of!(MnRing, reply_len) == 512);
+    assert!(offset_of!(MnRing, reply_status) == 516);
+    assert!(size_of::<MnRing>() == 640);
     assert!(size_of::<MnRing>() <= MN_RING_DATA);
     assert!(size_of::<MnTestFill>() == 32);
     assert!(size_of::<MnTestSum>() == 24);
@@ -2298,6 +2327,15 @@ const _: () = {
     assert!(size_of::<WmtcmdComputeSettexture>() == 32);
     assert!(size_of::<WmtcmdComputeFenceOp>() == 24);
     assert!(size_of::<WmtcmdComputeExecutecommands>() == 32);
+    assert!(size_of::<WmtcmdComputeExecutecommandsIndirect>() == 40);
+    assert!(
+        offset_of!(
+            WmtcmdComputeExecutecommandsIndirect,
+            indirect_command_buffer
+        ) == 16
+    );
+    assert!(offset_of!(WmtcmdComputeExecutecommandsIndirect, indirect_range_buffer) == 24);
+    assert!(offset_of!(WmtcmdComputeExecutecommandsIndirect, indirect_range_offset) == 32);
     assert!(size_of::<WmtcmdRenderUseresource>() == 32);
     assert!(size_of::<WmtcmdRenderSetbuffer>() == 40);
     assert!(size_of::<WmtcmdRenderSetbytes>() == 40);
@@ -2328,6 +2366,10 @@ const _: () = {
     assert!(size_of::<WmtcmdRenderDxmtTessellationMeshDrawIndexedIndirect>() == 80);
     assert!(size_of::<WmtcmdRenderDispatchThreadsPerTile>() == 24);
     assert!(size_of::<WmtcmdRenderExecutecommands>() == 32);
+    assert!(size_of::<WmtcmdRenderExecutecommandsIndirect>() == 40);
+    assert!(offset_of!(WmtcmdRenderExecutecommandsIndirect, indirect_command_buffer) == 16);
+    assert!(offset_of!(WmtcmdRenderExecutecommandsIndirect, indirect_range_buffer) == 24);
+    assert!(offset_of!(WmtcmdRenderExecutecommandsIndirect, indirect_range_offset) == 32);
 
     // sm50-wire.h
     assert!(size_of::<MnSm50Initialize>() == 48);

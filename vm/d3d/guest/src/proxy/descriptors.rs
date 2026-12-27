@@ -11,9 +11,17 @@ use super::registry::MnObj;
 use super::{cb_d3d_call, MnProxy, MN_D3D_ARG_HANDOFF, MN_D3D_ARG_SYNC};
 
 pub const MAX_SPANS: usize = 4096;
+pub const MULTI_THREAD_TID: u16 = 0xFFFF;
+const STATE_TID_MASK: u64 = 0xFFFF;
+const STATE_INFLIGHT_SHIFT: u32 = 16;
+const STATE_INFLIGHT_MASK: u64 = 0xFFFF;
+const STATE_EPOCH_SHIFT: u32 = 32;
 pub const D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV: u32 = 0;
 pub const D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER: u32 = 1;
+pub const D3D12_DESCRIPTOR_HEAP_TYPE_RTV: u32 = 2;
+pub const D3D12_DESCRIPTOR_HEAP_TYPE_DSV: u32 = 3;
 pub const D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE: u32 = 1;
+const INLINE_SPANS: usize = 16;
 
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Default)]
@@ -55,12 +63,18 @@ const _: () = {
 };
 
 /// Descriptor heap span metadata (`heap_span` in `proxy.cpp`).
+///
+/// `writer_state` and `reader_state` pack `(epoch << 32) | (inflight << 16) | tid`
+/// with zero bit overlaps:
+/// - bits `0..16`: `tid` (`0` = clean, `1..=0xFFFE` = thread ID, `0xFFFF` = `MULTI_THREAD_TID`)
+/// - bits `16..32`: `inflight` count (`0..=0xFFFF`)
+/// - bits `32..64`: monotonic `EPOCH_SEQ` at pre-/post-stamp
 pub struct HeapSpan {
     pub start: AtomicU64,
     pub end: AtomicU64,
     pub visible: AtomicBool,
-    pub inflight: AtomicU32,
-    pub dirty: AtomicU64,
+    pub writer_state: AtomicU64,
+    pub reader_state: AtomicU64,
 }
 
 impl HeapSpan {
@@ -69,8 +83,8 @@ impl HeapSpan {
             start: AtomicU64::new(0),
             end: AtomicU64::new(0),
             visible: AtomicBool::new(false),
-            inflight: AtomicU32::new(0),
-            dirty: AtomicU64::new(0),
+            writer_state: AtomicU64::new(0),
+            reader_state: AtomicU64::new(0),
         }
     }
 }
@@ -85,19 +99,30 @@ pub struct MnSpanSnap {
     pub prev_extra_flags: u32,
 }
 
-#[derive(Clone, Copy, Default)]
-struct SpanSnap<'a> {
-    s: Option<&'a HeapSpan>,
-    dirty: u64,
-    inflight: u32,
-}
-
 static SPANS: [HeapSpan; MAX_SPANS] = [const { HeapSpan::new() }; MAX_SPANS];
 static NSPANS: AtomicU32 = AtomicU32::new(0);
 static SPAN_GEN: AtomicUsize = AtomicUsize::new(1);
 static SPANS_FREE: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 static INCS: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
-static DESC_WRITE_SEQ: AtomicU64 = AtomicU64::new(1);
+static EPOCH_SEQ: AtomicU64 = AtomicU64::new(1);
+static DRAINED_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+// G7 audit (2026-12-23, plan §4.4): every `SeqCst` here is load-bearing — leave it.
+//  1. `HeapSpan::writer_state` vs `reader_state` (claim-then-load in `try_claim_cpu_writer`
+//     / `try_claim_rw_spans` / `try_claim_cpu_reader`) is a classic Store-Buffering/Dekker
+//     pair across two distinct atomics: downgrading to `AcqRel`+`Acquire` lets both sides
+//     observe the other's pre-claim value and run concurrently, violating host
+//     descriptor read-after-write order. `SeqCst` is mandatory there.
+//  2. `EPOCH_SEQ` (bumped by `begin_global_drain` before the host's `MN_REC_SUBMIT`
+//     `drain_others` reads every ring's `hdr.head`) vs the per-thread post-stamps
+//     (`stamp_state`/`rollback_stamp`): a writer whose queued record was missed by the
+//     drain must stamp `>= ep + 1` so later callers still force a handoff — the
+//     Store-Load ordering against `hdr.head` publication is what `SeqCst` guarantees.
+//  3. Codegen: no hot path here stores `SeqCst` — every op is a `load` (plain `MOV`,
+//     identical to `Acquire`/`Relaxed`), `fetch_add` (`LOCK XADD`, identical to `AcqRel`),
+//     or `compare_exchange_weak` (`LOCK CMPXCHG`, identical to `AcqRel`) on x86-64/i686,
+//     so downgrading any ordering would save 0 instructions and 0 ns while weakening
+//     (1)/(2) — and risking regressions on any future ARM64EC target.
 
 thread_local! {
     static EXTRA_RECORD_FLAGS: Cell<u32> = const { Cell::new(0) };
@@ -108,12 +133,31 @@ pub(crate) fn extra_record_flags() -> u32 {
     EXTRA_RECORD_FLAGS.with(Cell::get)
 }
 
-fn desc_thread_id() -> u16 {
+#[inline]
+pub(crate) fn begin_global_drain() -> u64 {
+    EPOCH_SEQ.fetch_add(1, Ordering::SeqCst)
+}
+
+#[inline]
+pub(crate) fn end_global_drain(ep: u64) {
+    let mut cur = DRAINED_EPOCH.load(Ordering::SeqCst);
+    while cur < ep {
+        match DRAINED_EPOCH.compare_exchange_weak(cur, ep, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => break,
+            Err(actual) => cur = actual,
+        }
+    }
+}
+
+pub(crate) fn desc_thread_id() -> u16 {
     static NEXT_ID: AtomicU32 = AtomicU32::new(1);
     thread_local! {
         static TID: u16 = {
             let n = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-            u16::try_from(n).unwrap_or(0)
+            u16::try_from(n)
+                .ok()
+                .filter(|&id| (1..=0xFFFE).contains(&id))
+                .unwrap_or(0)
         };
     }
     TID.with(|&id| id)
@@ -184,47 +228,125 @@ pub(crate) fn span_of(h: u64, count: u64, heap_type: u32) -> Option<&'static Hea
     None
 }
 
-fn try_claim_cpu_span(s: &HeapSpan, me: u16) -> bool {
-    s.inflight.fetch_add(1, Ordering::SeqCst);
-    let mut cur = s.dirty.load(Ordering::SeqCst);
-    while (cur & 0xFFFF) == 0 || (cur & 0xFFFF) == u64::from(me) {
-        let next = (DESC_WRITE_SEQ.fetch_add(1, Ordering::Relaxed) << 16) | u64::from(me);
-        match s
-            .dirty
-            .compare_exchange_weak(cur, next, Ordering::SeqCst, Ordering::SeqCst)
+#[inline]
+pub(crate) fn needs_handoff_state(state: u64, me: u16) -> bool {
+    let tid = (state & STATE_TID_MASK) as u16;
+    if tid == 0 || (me != 0 && tid == me) {
+        return false;
+    }
+    let inflight = (state >> STATE_INFLIGHT_SHIFT) & STATE_INFLIGHT_MASK;
+    if inflight != 0 {
+        return true;
+    }
+    let epoch = state >> STATE_EPOCH_SHIFT;
+    epoch > DRAINED_EPOCH.load(Ordering::SeqCst)
+}
+
+pub(crate) fn stamp_state(
+    state: &AtomicU64,
+    me: u16,
+    is_writer: bool,
+    is_post: bool,
+) -> Option<(u64, u64)> {
+    if is_post {
+        let mut cur = state.load(Ordering::SeqCst);
+        loop {
+            let cur_tid = cur & STATE_TID_MASK;
+            let cur_inf = (cur >> STATE_INFLIGHT_SHIFT) & STATE_INFLIGHT_MASK;
+            let cur_ep = cur >> STATE_EPOCH_SHIFT;
+            let next_inf = cur_inf.saturating_sub(1);
+            let next_ep = cur_ep.max(EPOCH_SEQ.load(Ordering::SeqCst));
+            let next = (next_ep << STATE_EPOCH_SHIFT) | (next_inf << STATE_INFLIGHT_SHIFT) | cur_tid;
+            match state.compare_exchange_weak(cur, next, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => return Some((cur, next)),
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+    if me == 0 {
+        return None;
+    }
+    let mut cur = state.load(Ordering::SeqCst);
+    loop {
+        if is_writer && needs_handoff_state(cur, me) {
+            return None;
+        }
+        let cur_tid = (cur & STATE_TID_MASK) as u16;
+        let cur_inf = (cur >> STATE_INFLIGHT_SHIFT) & STATE_INFLIGHT_MASK;
+        if cur_inf == STATE_INFLIGHT_MASK {
+            return None;
+        }
+        let cur_ep = cur >> STATE_EPOCH_SHIFT;
+        let next_tid = if is_writer {
+            me
+        } else if cur_tid == 0
+            || cur_tid == me
+            || (cur_inf == 0 && cur_ep <= DRAINED_EPOCH.load(Ordering::SeqCst))
         {
-            Ok(_) => return true,
+            me
+        } else {
+            MULTI_THREAD_TID
+        };
+        let next_ep = cur_ep.max(EPOCH_SEQ.load(Ordering::SeqCst));
+        let next = (next_ep << STATE_EPOCH_SHIFT)
+            | ((cur_inf + 1) << STATE_INFLIGHT_SHIFT)
+            | u64::from(next_tid);
+        match state.compare_exchange_weak(cur, next, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => return Some((cur, next)),
             Err(actual) => cur = actual,
         }
     }
-    s.inflight.fetch_sub(1, Ordering::SeqCst);
-    false
 }
 
-fn snapshot_span(s: Option<&HeapSpan>) -> SpanSnap<'_> {
-    let Some(sp) = s else {
-        return SpanSnap::default();
-    };
-    if sp.visible.load(Ordering::Acquire) {
-        return SpanSnap::default();
+pub(crate) fn rollback_stamp(state: &AtomicU64, prev: u64, stamped: u64) {
+    if state
+        .compare_exchange(stamped, prev, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
+    {
+        return;
     }
-    let d = sp.dirty.load(Ordering::SeqCst);
-    let inf = sp.inflight.load(Ordering::SeqCst);
-    SpanSnap {
-        s: Some(sp),
-        dirty: d,
-        inflight: inf,
-    }
-}
-
-fn finish_handoff_snap(sn: SpanSnap<'_>) {
-    if let Some(sp) = sn.s {
-        if sn.dirty != 0 && sn.inflight == 0 {
-            let _ = sp
-                .dirty
-                .compare_exchange(sn.dirty, 0, Ordering::SeqCst, Ordering::SeqCst);
+    let mut cur = state.load(Ordering::SeqCst);
+    loop {
+        let cur_tid = cur & STATE_TID_MASK;
+        let cur_inf = (cur >> STATE_INFLIGHT_SHIFT) & STATE_INFLIGHT_MASK;
+        if cur_inf == 0 {
+            break;
+        }
+        let cur_ep = cur >> STATE_EPOCH_SHIFT;
+        let next =
+            (cur_ep << STATE_EPOCH_SHIFT) | ((cur_inf - 1) << STATE_INFLIGHT_SHIFT) | cur_tid;
+        match state.compare_exchange_weak(cur, next, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => break,
+            Err(actual) => cur = actual,
         }
     }
+}
+
+#[inline]
+fn span_inflight(sp: &HeapSpan) -> u32 {
+    let w = (sp.writer_state.load(Ordering::Acquire) >> STATE_INFLIGHT_SHIFT) & STATE_INFLIGHT_MASK;
+    let r = (sp.reader_state.load(Ordering::Acquire) >> STATE_INFLIGHT_SHIFT) & STATE_INFLIGHT_MASK;
+    (w + r) as u32
+}
+
+fn try_claim_cpu_writer(sp: &HeapSpan, me: u16) -> bool {
+    let Some((prev, stamped)) = stamp_state(&sp.writer_state, me, true, false) else {
+        return false;
+    };
+    if needs_handoff_state(sp.reader_state.load(Ordering::SeqCst), me) {
+        rollback_stamp(&sp.writer_state, prev, stamped);
+        return false;
+    }
+    true
+}
+
+fn try_claim_cpu_reader(sp: &HeapSpan, me: u16) -> Option<(u64, u64)> {
+    let (prev, stamped) = stamp_state(&sp.reader_state, me, false, false)?;
+    if needs_handoff_state(sp.writer_state.load(Ordering::SeqCst), me) {
+        rollback_stamp(&sp.reader_state, prev, stamped);
+        return None;
+    }
+    Some((prev, stamped))
 }
 
 fn call_descriptor_write_with(
@@ -241,20 +363,17 @@ fn call_descriptor_write_with(
             cb_d3d_call(call_id, flags_mode, params);
             return;
         }
-        if (heap_type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV
-            || heap_type == D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER)
+        if heap_type <= D3D12_DESCRIPTOR_HEAP_TYPE_DSV
             && flags_mode != MN_D3D_ARG_HANDOFF
             && me != 0
-            && try_claim_cpu_span(sp, me)
+            && try_claim_cpu_writer(sp, me)
         {
             cb_d3d_call(call_id, flags_mode, params);
-            sp.inflight.fetch_sub(1, Ordering::SeqCst);
+            stamp_state(&sp.writer_state, me, true, true);
             return;
         }
     }
-    let sn = snapshot_span(s);
     cb_d3d_call(call_id, MN_D3D_ARG_HANDOFF, params);
-    finish_handoff_snap(sn);
 }
 
 /// Returns the cached descriptor handle increment size for `heap_type`, or `0` if unknown.
@@ -289,10 +408,11 @@ pub(crate) fn release_heap_span(idx: u32) {
     // Always invalidate `end` so a destroyed heap's range can never match future `span_of` lookups,
     // even if `inflight != 0` prevents immediate slot reuse.
     SPANS[idx].end.store(0, Ordering::Release);
-    if SPANS[idx].inflight.load(Ordering::Acquire) == 0 {
+    if span_inflight(&SPANS[idx]) == 0 {
         SPANS[idx].start.store(0, Ordering::Relaxed);
         SPANS[idx].visible.store(false, Ordering::Relaxed);
-        SPANS[idx].dirty.store(0, Ordering::Relaxed);
+        SPANS[idx].writer_state.store(0, Ordering::Relaxed);
+        SPANS[idx].reader_state.store(0, Ordering::Relaxed);
         free_list.push(idx);
     }
     SPAN_GEN.fetch_add(1, Ordering::Release);
@@ -368,10 +488,11 @@ pub unsafe extern "C" fn mn_proxy_heap_start_record(
                 let n_cur = NSPANS.load(Ordering::Relaxed) as usize;
                 if p < n_cur {
                     SPANS[p].end.store(0, Ordering::Release);
-                    if SPANS[p].inflight.load(Ordering::Acquire) == 0 {
+                    if span_inflight(&SPANS[p]) == 0 {
                         SPANS[p].start.store(0, Ordering::Relaxed);
                         SPANS[p].visible.store(false, Ordering::Relaxed);
-                        SPANS[p].dirty.store(0, Ordering::Relaxed);
+                        SPANS[p].writer_state.store(0, Ordering::Relaxed);
+                        SPANS[p].reader_state.store(0, Ordering::Relaxed);
                         free_list.push(p);
                     }
                 }
@@ -407,8 +528,8 @@ pub unsafe extern "C" fn mn_proxy_heap_start_record(
                     (heap_flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE) != 0,
                     Ordering::Relaxed,
                 );
-                SPANS[idx].inflight.store(0, Ordering::Relaxed);
-                SPANS[idx].dirty.store(0, Ordering::Relaxed);
+                SPANS[idx].writer_state.store(0, Ordering::Relaxed);
+                SPANS[idx].reader_state.store(0, Ordering::Relaxed);
                 SPANS[idx].end.store(end_ptr, Ordering::Release);
                 if bump_n {
                     NSPANS.store((idx + 1) as u32, Ordering::Release);
@@ -444,6 +565,129 @@ pub unsafe extern "C" fn mn_proxy_call_descriptor_write(
     );
 }
 
+struct SpanList {
+    inline: [Option<&'static HeapSpan>; INLINE_SPANS],
+    n: usize,
+    overflow: Vec<&'static HeapSpan>,
+}
+
+impl SpanList {
+    fn new() -> Self {
+        Self {
+            inline: [None; INLINE_SPANS],
+            n: 0,
+            overflow: Vec::new(),
+        }
+    }
+
+    fn contains(&self, sp: &'static HeapSpan) -> bool {
+        self.inline[..self.n]
+            .iter()
+            .flatten()
+            .any(|&x| ptr::eq(x, sp))
+            || self.overflow.iter().any(|&x| ptr::eq(x, sp))
+    }
+
+    fn push_unique(&mut self, sp: &'static HeapSpan) {
+        if self.contains(sp) {
+            return;
+        }
+        if self.n < INLINE_SPANS {
+            self.inline[self.n] = Some(sp);
+            self.n += 1;
+        } else {
+            self.overflow.push(sp);
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &'static HeapSpan> + '_ {
+        self.inline[..self.n]
+            .iter()
+            .flatten()
+            .copied()
+            .chain(self.overflow.iter().copied())
+    }
+}
+
+struct StampRollback {
+    inline: [(&'static HeapSpan, u64, u64); INLINE_SPANS],
+    n: usize,
+    overflow: Vec<(&'static HeapSpan, u64, u64)>,
+}
+
+impl StampRollback {
+    fn new() -> Self {
+        let dummy = (&SPANS[0], 0u64, 0u64);
+        Self {
+            inline: [dummy; INLINE_SPANS],
+            n: 0,
+            overflow: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, sp: &'static HeapSpan, prev: u64, stamped: u64) {
+        if self.n < INLINE_SPANS {
+            self.inline[self.n] = (sp, prev, stamped);
+            self.n += 1;
+        } else {
+            self.overflow.push((sp, prev, stamped));
+        }
+    }
+
+    fn rollback_writers(&self) {
+        for &(sp, prev, stamped) in self.inline[..self.n].iter().chain(self.overflow.iter()) {
+            rollback_stamp(&sp.writer_state, prev, stamped);
+        }
+    }
+
+    fn rollback_readers(&self) {
+        for &(sp, prev, stamped) in self.inline[..self.n].iter().chain(self.overflow.iter()) {
+            rollback_stamp(&sp.reader_state, prev, stamped);
+        }
+    }
+}
+
+fn try_claim_read_spans(spans: &SpanList, me: u16) -> bool {
+    let mut rb = StampRollback::new();
+    for sp in spans.iter() {
+        let Some((prev, stamped)) = try_claim_cpu_reader(sp, me) else {
+            rb.rollback_readers();
+            return false;
+        };
+        rb.push(sp, prev, stamped);
+    }
+    true
+}
+
+fn try_claim_rw_spans(dst_spans: &SpanList, src_spans: &SpanList, me: u16) -> bool {
+    let mut dst_rb = StampRollback::new();
+    for sp in dst_spans.iter() {
+        let Some((prev, stamped)) = stamp_state(&sp.writer_state, me, true, false) else {
+            dst_rb.rollback_writers();
+            return false;
+        };
+        dst_rb.push(sp, prev, stamped);
+    }
+    let mut src_rb = StampRollback::new();
+    for sp in src_spans.iter() {
+        let Some((prev, stamped)) = try_claim_cpu_reader(sp, me) else {
+            src_rb.rollback_readers();
+            dst_rb.rollback_writers();
+            return false;
+        };
+        src_rb.push(sp, prev, stamped);
+    }
+    // Dekker check against concurrent readers on destination spans.
+    for sp in dst_spans.iter() {
+        if needs_handoff_state(sp.reader_state.load(Ordering::SeqCst), me) {
+            src_rb.rollback_readers();
+            dst_rb.rollback_writers();
+            return false;
+        }
+    }
+    true
+}
+
 #[allow(clippy::too_many_arguments)]
 unsafe fn copy_descriptors_impl(
     this: *mut MnProxy,
@@ -458,14 +702,11 @@ unsafe fn copy_descriptors_impl(
     flags_mode: u32,
     me: u16,
 ) {
-    let mut flags = flags_mode;
-    let mut snaps: [SpanSnap<'static>; 8] = [SpanSnap::default(); 8];
-    let mut nsnaps = 0usize;
+    let mut dst_spans = SpanList::new();
+    let mut src_spans = SpanList::new();
+    let mut must_handoff = false;
 
     for i in 0..ndst as usize {
-        if flags == MN_D3D_ARG_HANDOFF {
-            break;
-        }
         // SAFETY: [Category 10 — Bounds] Caller guarantees `dst_sizes` has `ndst` entries when non-null.
         let cnt = if dst_sizes.is_null() {
             1
@@ -481,8 +722,10 @@ unsafe fn copy_descriptors_impl(
         } else {
             span_of(unsafe { *dst.add(i) } as u64, u64::from(cnt), heap_type)
         };
-        if !h.is_some_and(|sp| sp.visible.load(Ordering::Acquire)) {
-            flags = MN_D3D_ARG_HANDOFF;
+        match h {
+            Some(sp) if sp.visible.load(Ordering::Acquire) => {}
+            Some(sp) => dst_spans.push_unique(sp),
+            None => must_handoff = true,
         }
     }
 
@@ -504,24 +747,19 @@ unsafe fn copy_descriptors_impl(
         };
         match s {
             Some(sp) if !sp.visible.load(Ordering::Acquire) => {
-                let d = sp.dirty.load(Ordering::SeqCst);
-                let dt = (d & 0xFFFF) as u16;
-                if dt != 0 && (me == 0 || dt != me) {
-                    flags = MN_D3D_ARG_HANDOFF;
-                    let already = snaps[..nsnaps]
-                        .iter()
-                        .any(|sn| sn.s.is_some_and(|x| ptr::eq(x, sp)));
-                    if !already && nsnaps < 8 {
-                        snaps[nsnaps] = snapshot_span(Some(sp));
-                        nsnaps += 1;
-                    }
+                if !dst_spans.contains(sp) {
+                    src_spans.push_unique(sp);
                 }
             }
-            _ => {
-                flags = MN_D3D_ARG_HANDOFF;
-            }
+            _ => must_handoff = true,
         }
     }
+
+    let claimed = !must_handoff
+        && heap_type <= D3D12_DESCRIPTOR_HEAP_TYPE_DSV
+        && flags_mode != MN_D3D_ARG_HANDOFF
+        && me != 0
+        && try_claim_rw_spans(&dst_spans, &src_spans, me);
 
     let mut p = MnD3dPCopyDescriptors {
         self_: this as usize as u64,
@@ -534,11 +772,16 @@ unsafe fn copy_descriptors_impl(
         src_descriptor_range_sizes: src_sizes as usize as u64,
         descriptor_heap_type: heap_type,
     };
-    cb_d3d_call(call_id, flags, (&raw mut p).cast());
-    if flags == MN_D3D_ARG_HANDOFF {
-        for sn in &snaps[..nsnaps] {
-            finish_handoff_snap(*sn);
+    if claimed {
+        cb_d3d_call(call_id, flags_mode, (&raw mut p).cast());
+        for sp in dst_spans.iter() {
+            stamp_state(&sp.writer_state, me, true, true);
         }
+        for sp in src_spans.iter() {
+            stamp_state(&sp.reader_state, me, false, true);
+        }
+    } else {
+        cb_d3d_call(call_id, MN_D3D_ARG_HANDOFF, (&raw mut p).cast());
     }
 }
 
@@ -593,26 +836,30 @@ fn copy_descriptors_simple_impl(
     }
     let d = span_of(dst as u64, u64::from(count), heap_type);
     let s = span_of(src as u64, u64::from(count), heap_type);
-    let mut flags = if d.is_some_and(|sp| sp.visible.load(Ordering::Acquire))
-        && s.is_some_and(|sp| !sp.visible.load(Ordering::Acquire))
-    {
-        flags_mode
-    } else {
-        MN_D3D_ARG_HANDOFF
-    };
-    let mut sn = SpanSnap::default();
-    if let Some(sp) = s {
-        if !sp.visible.load(Ordering::Acquire) {
-            let dv = sp.dirty.load(Ordering::SeqCst);
-            let dt = (dv & 0xFFFF) as u16;
-            if dt != 0 && (me == 0 || dt != me) {
-                flags = MN_D3D_ARG_HANDOFF;
-            }
-            if flags == MN_D3D_ARG_HANDOFF {
-                sn = snapshot_span(Some(sp));
+    let mut dst_spans = SpanList::new();
+    let mut src_spans = SpanList::new();
+    let mut must_handoff = false;
+
+    match d {
+        Some(sp) if sp.visible.load(Ordering::Acquire) => {}
+        Some(sp) => dst_spans.push_unique(sp),
+        None => must_handoff = true,
+    }
+    match s {
+        Some(sp) if !sp.visible.load(Ordering::Acquire) => {
+            if !dst_spans.contains(sp) {
+                src_spans.push_unique(sp);
             }
         }
+        _ => must_handoff = true,
     }
+
+    let claimed = !must_handoff
+        && heap_type <= D3D12_DESCRIPTOR_HEAP_TYPE_DSV
+        && flags_mode != MN_D3D_ARG_HANDOFF
+        && me != 0
+        && try_claim_rw_spans(&dst_spans, &src_spans, me);
+
     let mut p = MnD3dPCopyDescriptorsSimple {
         self_: this as usize as u64,
         ret: 0,
@@ -621,9 +868,16 @@ fn copy_descriptors_simple_impl(
         src_descriptor_range_offset: Align8Bytes((src as u64).to_ne_bytes()),
         descriptor_heap_type: heap_type,
     };
-    cb_d3d_call(call_id, flags, (&raw mut p).cast());
-    if flags == MN_D3D_ARG_HANDOFF {
-        finish_handoff_snap(sn);
+    if claimed {
+        cb_d3d_call(call_id, flags_mode, (&raw mut p).cast());
+        for sp in dst_spans.iter() {
+            stamp_state(&sp.writer_state, me, true, true);
+        }
+        for sp in src_spans.iter() {
+            stamp_state(&sp.reader_state, me, false, true);
+        }
+    } else {
+        cb_d3d_call(call_id, MN_D3D_ARG_HANDOFF, (&raw mut p).cast());
     }
 }
 
@@ -652,6 +906,70 @@ pub unsafe extern "C" fn mn_proxy_copy_descriptors_simple(
     );
 }
 
+#[allow(dead_code)]
+pub(crate) struct DescriptorReadGuard {
+    prev_extra_flags: u32,
+    claimed: bool,
+    me: u16,
+    spans: SpanList,
+}
+
+impl Drop for DescriptorReadGuard {
+    fn drop(&mut self) {
+        EXTRA_RECORD_FLAGS.with(|c| c.set(self.prev_extra_flags));
+        if self.claimed {
+            for sp in self.spans.iter() {
+                stamp_state(&sp.reader_state, self.me, false, true);
+            }
+        }
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn descriptor_reads_guard_with(
+    reads: &[(u64, u64, u32)],
+    flags_mode: u32,
+    me: u16,
+) -> DescriptorReadGuard {
+    let mut spans = SpanList::new();
+    let mut must_handoff = false;
+    for &(cpu_ptr, count, heap_type) in reads {
+        if cpu_ptr == 0 || count == 0 {
+            continue;
+        }
+        if heap_type > D3D12_DESCRIPTOR_HEAP_TYPE_DSV {
+            must_handoff = true;
+            continue;
+        }
+        match span_of(cpu_ptr, count, heap_type) {
+            Some(sp) if !sp.visible.load(Ordering::Acquire) => spans.push_unique(sp),
+            _ => must_handoff = true,
+        }
+    }
+    let prev_extra_flags = extra_record_flags();
+    let claimed = !must_handoff
+        && flags_mode != MN_D3D_ARG_HANDOFF
+        && me != 0
+        && try_claim_read_spans(&spans, me);
+    if claimed {
+        EXTRA_RECORD_FLAGS.with(|c| c.set(flags_mode));
+    } else {
+        EXTRA_RECORD_FLAGS.with(|c| c.set(MN_D3D_ARG_HANDOFF));
+    }
+    DescriptorReadGuard {
+        prev_extra_flags,
+        claimed,
+        me,
+        spans,
+    }
+}
+
+#[allow(dead_code)]
+#[inline]
+pub(crate) fn descriptor_reads_guard(reads: &[(u64, u64, u32)]) -> DescriptorReadGuard {
+    descriptor_reads_guard_with(reads, fast_flags(), desc_thread_id())
+}
+
 fn clear_uav_begin_with(cpu_ptr: u64, out_snap: *mut MnSpanSnap, flags_mode: u32, me: u16) -> u8 {
     let s = span_of(cpu_ptr, 1, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     let prev = extra_record_flags();
@@ -659,7 +977,7 @@ fn clear_uav_begin_with(cpu_ptr: u64, out_snap: *mut MnSpanSnap, flags_mode: u32
         if !sp.visible.load(Ordering::Acquire)
             && flags_mode != MN_D3D_ARG_HANDOFF
             && me != 0
-            && try_claim_cpu_span(sp, me)
+            && try_claim_cpu_reader(sp, me).is_some()
         {
             EXTRA_RECORD_FLAGS.with(|c| c.set(flags_mode));
             if !out_snap.is_null() {
@@ -676,15 +994,14 @@ fn clear_uav_begin_with(cpu_ptr: u64, out_snap: *mut MnSpanSnap, flags_mode: u32
             return 1;
         }
     }
-    let sn = snapshot_span(s);
     EXTRA_RECORD_FLAGS.with(|c| c.set(MN_D3D_ARG_HANDOFF));
     if !out_snap.is_null() {
         // SAFETY: [Category 3/6 — Dereference] `out_snap` is writable.
         unsafe {
             *out_snap = MnSpanSnap {
-                span: sn.s.map_or(ptr::null(), |x| ptr::from_ref(x).cast()),
-                dirty: sn.dirty,
-                inflight: sn.inflight,
+                span: s.map_or(ptr::null(), |x| ptr::from_ref(x).cast()),
+                dirty: 0,
+                inflight: 0,
                 prev_extra_flags: prev,
             };
         }
@@ -702,7 +1019,7 @@ pub unsafe extern "C" fn mn_proxy_clear_uav_begin(cpu_ptr: u64, out_snap: *mut M
 }
 
 /// Completes a `ClearUnorderedAccessView{Uint,Float}` call, restoring thread-local record flags and
-/// releasing the span claim or CAS-clearing the dirty writer tag.
+/// releasing the span reader inflight claim.
 ///
 /// # Safety
 /// `snap` must point to the `MnSpanSnap` initialized by [`mn_proxy_clear_uav_begin`].
@@ -714,20 +1031,10 @@ pub unsafe extern "C" fn mn_proxy_clear_uav_end(snap: *const MnSpanSnap, claimed
     // SAFETY: [Category 3/4 — Dereference] `snap` points to a valid `MnSpanSnap`.
     let sn = unsafe { &*snap };
     EXTRA_RECORD_FLAGS.with(|c| c.set(sn.prev_extra_flags));
-    if claimed != 0 {
-        if !sn.span.is_null() {
-            // SAFETY: [Category 3/4 — Dereference] `sn.span` points into static `SPANS`.
-            let sp = unsafe { &*sn.span.cast::<HeapSpan>() };
-            sp.inflight.fetch_sub(1, Ordering::SeqCst);
-        }
-    } else if !sn.span.is_null() {
+    if claimed != 0 && !sn.span.is_null() {
         // SAFETY: [Category 3/4 — Dereference] `sn.span` points into static `SPANS`.
         let sp = unsafe { &*sn.span.cast::<HeapSpan>() };
-        finish_handoff_snap(SpanSnap {
-            s: Some(sp),
-            dirty: sn.dirty,
-            inflight: sn.inflight,
-        });
+        stamp_state(&sp.reader_state, 0, false, true);
     }
 }
 
@@ -739,6 +1046,8 @@ pub(crate) fn reset_spans_for_test() {
     for inc in &INCS {
         inc.store(0, Ordering::SeqCst);
     }
+    EPOCH_SEQ.store(1, Ordering::SeqCst);
+    DRAINED_EPOCH.store(0, Ordering::SeqCst);
     SPAN_GEN.fetch_add(1, Ordering::Release);
 }
 
@@ -808,10 +1117,10 @@ mod tests {
         );
         assert_eq!(LAST_CALL_FLAGS.load(Ordering::Relaxed), 0);
         let cpu_span = span_of(0x1_0020, 1, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV).unwrap();
-        assert_eq!(cpu_span.dirty.load(Ordering::SeqCst) & 0xFFFF, 1);
-        assert_eq!(cpu_span.inflight.load(Ordering::SeqCst), 0);
+        assert_eq!(cpu_span.writer_state.load(Ordering::SeqCst) & STATE_TID_MASK, 1);
+        assert_eq!(span_inflight(cpu_span), 0);
 
-        // Thread 2 writes into the same CPU heap -> forces HANDOFF and CAS-resets dirty to 0.
+        // Thread 2 writes into the same CPU heap -> forces HANDOFF and advances DRAINED_EPOCH.
         call_descriptor_write_with(
             122,
             0x1_0040,
@@ -821,9 +1130,9 @@ mod tests {
             2,
         );
         assert_eq!(LAST_CALL_FLAGS.load(Ordering::Relaxed), MN_D3D_ARG_HANDOFF);
-        assert_eq!(cpu_span.dirty.load(Ordering::SeqCst), 0);
+        assert!(!needs_handoff_state(cpu_span.writer_state.load(Ordering::SeqCst), 2));
 
-        // Now Thread 2 can resume async writes into the clean CPU heap.
+        // Now Thread 2 can resume async writes into the drained CPU heap.
         call_descriptor_write_with(
             122,
             0x1_0040,
@@ -833,7 +1142,7 @@ mod tests {
             2,
         );
         assert_eq!(LAST_CALL_FLAGS.load(Ordering::Relaxed), 0);
-        assert_eq!(cpu_span.dirty.load(Ordering::SeqCst) & 0xFFFF, 2);
+        assert_eq!(cpu_span.writer_state.load(Ordering::SeqCst) & STATE_TID_MASK, 2);
 
         // CopyDescriptorsSimple from thread 2's CPU heap to visible GPU heap by thread 2 runs async (0).
         copy_descriptors_simple_impl(
@@ -847,8 +1156,9 @@ mod tests {
             2,
         );
         assert_eq!(LAST_CALL_FLAGS.load(Ordering::Relaxed), 0);
+        assert_eq!(cpu_span.reader_state.load(Ordering::SeqCst) & STATE_TID_MASK, 2);
 
-        // Cross-thread CopyDescriptorsSimple by thread 3 triggers HANDOFF and cleans dirty.
+        // Cross-thread CopyDescriptorsSimple by thread 3 triggers HANDOFF (writer_state owned by 2) and drains.
         copy_descriptors_simple_impl(
             gpu_heap,
             4,
@@ -860,16 +1170,16 @@ mod tests {
             3,
         );
         assert_eq!(LAST_CALL_FLAGS.load(Ordering::Relaxed), MN_D3D_ARG_HANDOFF);
-        assert_eq!(cpu_span.dirty.load(Ordering::SeqCst), 0);
+        assert!(!needs_handoff_state(cpu_span.writer_state.load(Ordering::SeqCst), 3));
 
-        // ClearUAV begin/end claims CPU span for same thread and restores extra_record_flags.
+        // ClearUAV begin/end claims CPU span reader_state for thread 5 and restores extra_record_flags.
         let mut snap = MnSpanSnap::default();
         let claimed = clear_uav_begin_with(0x1_0000, &raw mut snap, MN_D3D_ARG_SYNC, 5);
         assert_eq!(claimed, 1);
         assert_eq!(extra_record_flags(), MN_D3D_ARG_SYNC);
         unsafe { mn_proxy_clear_uav_end(&raw const snap, claimed) };
         assert_eq!(extra_record_flags(), 0);
-        assert_eq!(cpu_span.inflight.load(Ordering::SeqCst), 0);
+        assert_eq!(span_inflight(cpu_span), 0);
 
         unsafe {
             assert_eq!(mn_proxy_release(cpu_heap), 0);
@@ -964,7 +1274,7 @@ mod tests {
         assert!(!s1.visible.load(Ordering::Acquire));
 
         // Simulate active inflight == 1 on slot 1 while releasing heap0 (free -> slot 0) and heap1.
-        SPANS[1].inflight.store(1, Ordering::Release);
+        SPANS[1].writer_state.store(1u64 << STATE_INFLIGHT_SHIFT, Ordering::Release);
         unsafe {
             assert_eq!(mn_proxy_release(heap0), 0);
             assert_eq!(mn_proxy_release(heap1), 0);
@@ -992,9 +1302,301 @@ mod tests {
         assert!(core::ptr::eq(s2, &SPANS[0]));
         assert!(s2.visible.load(Ordering::Acquire));
 
-        SPANS[1].inflight.store(0, Ordering::Release);
+        SPANS[1].writer_state.store(0, Ordering::Release);
         unsafe {
             assert_eq!(mn_proxy_release(heap2), 0);
+        }
+    }
+
+    #[test]
+    fn rtv_and_dsv_async_writes_copies_and_descriptor_read_guards() {
+        let _guard = test_lock();
+        install_mock_callbacks();
+        reset_spans_for_test();
+
+        let mut ifaces = [0u64; 9];
+        ifaces[0] = 1 << 0;
+        let rtv_a =
+            unsafe { mn_proxy_out(30_000, 0, ptr::null(), ifaces.as_ptr()) }.cast::<MnProxy>();
+        let rtv_b =
+            unsafe { mn_proxy_out(30_001, 0, ptr::null(), ifaces.as_ptr()) }.cast::<MnProxy>();
+        let dsv_h =
+            unsafe { mn_proxy_out(30_002, 0, ptr::null(), ifaces.as_ptr()) }.cast::<MnProxy>();
+
+        unsafe {
+            mn_proxy_heap_start_record(rtv_a, 0xA_0000, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 8, 0, 16);
+            mn_proxy_heap_start_record(rtv_b, 0xB_0000, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 8, 0, 16);
+            mn_proxy_heap_start_record(dsv_h, 0xC_0000, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 8, 0, 16);
+        }
+        assert_eq!(mn_proxy_descriptor_inc(D3D12_DESCRIPTOR_HEAP_TYPE_RTV), 16);
+        assert_eq!(mn_proxy_descriptor_inc(D3D12_DESCRIPTOR_HEAP_TYPE_DSV), 16);
+
+        let rtv_a_span = span_of(0xA_0000, 1, D3D12_DESCRIPTOR_HEAP_TYPE_RTV).unwrap();
+        let rtv_b_span = span_of(0xB_0000, 1, D3D12_DESCRIPTOR_HEAP_TYPE_RTV).unwrap();
+        let dsv_span = span_of(0xC_0000, 1, D3D12_DESCRIPTOR_HEAP_TYPE_DSV).unwrap();
+
+        let mut dummy_param = 0u64;
+        // Thread 1 writes RTV and DSV asynchronously (flags = 0).
+        call_descriptor_write_with(
+            125,
+            0xA_0010,
+            D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+            (&raw mut dummy_param).cast(),
+            0,
+            1,
+        );
+        assert_eq!(LAST_CALL_FLAGS.load(Ordering::Relaxed), 0);
+        assert_eq!(rtv_a_span.writer_state.load(Ordering::SeqCst) & STATE_TID_MASK, 1);
+
+        call_descriptor_write_with(
+            126,
+            0xC_0000,
+            D3D12_DESCRIPTOR_HEAP_TYPE_DSV,
+            (&raw mut dummy_param).cast(),
+            0,
+            1,
+        );
+        assert_eq!(LAST_CALL_FLAGS.load(Ordering::Relaxed), 0);
+        assert_eq!(dsv_span.writer_state.load(Ordering::SeqCst) & STATE_TID_MASK, 1);
+
+        // Same-thread CPU->CPU CopyDescriptorsSimple (RTV -> RTV) & CopyDescriptors run async.
+        copy_descriptors_simple_impl(
+            rtv_a,
+            2,
+            0xB_0000,
+            0xA_0000,
+            D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+            129,
+            0,
+            1,
+        );
+        assert_eq!(LAST_CALL_FLAGS.load(Ordering::Relaxed), 0);
+        assert_eq!(span_inflight(rtv_a_span), 0);
+        assert_eq!(span_inflight(rtv_b_span), 0);
+        assert_eq!(rtv_b_span.writer_state.load(Ordering::SeqCst) & STATE_TID_MASK, 1);
+        assert_eq!(rtv_a_span.reader_state.load(Ordering::SeqCst) & STATE_TID_MASK, 1);
+
+        let dst_arr = [0xB_0020usize, 0xB_0040usize];
+        let src_arr = [0xA_0010usize, 0xA_0020usize];
+        let sz_arr = [1u32, 2u32];
+        unsafe {
+            copy_descriptors_impl(
+                rtv_a,
+                2,
+                dst_arr.as_ptr(),
+                sz_arr.as_ptr(),
+                2,
+                src_arr.as_ptr(),
+                sz_arr.as_ptr(),
+                D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+                128,
+                0,
+                1,
+            );
+        }
+        assert_eq!(LAST_CALL_FLAGS.load(Ordering::Relaxed), 0);
+
+        // Same-thread OMSetRenderTargets-style multi-span read guard (2 RTVs in rtv_b + 1 DSV) stays async.
+        {
+            let _rg = descriptor_reads_guard_with(
+                &[
+                    (0xB_0000, 1, D3D12_DESCRIPTOR_HEAP_TYPE_RTV),
+                    (0xB_0010, 1, D3D12_DESCRIPTOR_HEAP_TYPE_RTV),
+                    (0xC_0000, 1, D3D12_DESCRIPTOR_HEAP_TYPE_DSV),
+                ],
+                0,
+                1,
+            );
+            assert_eq!(extra_record_flags(), 0);
+            // rtv_b was deduplicated so inflight == 1 (not 2), dsv_span inflight == 1.
+            assert_eq!(span_inflight(rtv_b_span), 1);
+            assert_eq!(span_inflight(dsv_span), 1);
+        }
+        assert_eq!(extra_record_flags(), 0);
+        assert_eq!(span_inflight(rtv_b_span), 0);
+        assert_eq!(span_inflight(dsv_span), 0);
+
+        // Thread 2 writes to rtv_a -> forces HANDOFF and drains rtv_a + rtv_b + dsv_span.
+        call_descriptor_write_with(
+            125,
+            0xA_0010,
+            D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+            (&raw mut dummy_param).cast(),
+            0,
+            2,
+        );
+        assert_eq!(LAST_CALL_FLAGS.load(Ordering::Relaxed), MN_D3D_ARG_HANDOFF);
+        assert!(!needs_handoff_state(rtv_a_span.writer_state.load(Ordering::SeqCst), 2));
+
+        // Thread 2 claims rtv_a cleanly, and Thread 1 re-writes rtv_b so rtv_b is owned by thread 1.
+        call_descriptor_write_with(
+            125,
+            0xA_0010,
+            D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+            (&raw mut dummy_param).cast(),
+            0,
+            2,
+        );
+        assert_eq!(LAST_CALL_FLAGS.load(Ordering::Relaxed), 0);
+        assert_eq!(rtv_a_span.writer_state.load(Ordering::SeqCst) & STATE_TID_MASK, 2);
+
+        call_descriptor_write_with(
+            125,
+            0xB_0000,
+            D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+            (&raw mut dummy_param).cast(),
+            0,
+            1,
+        );
+        assert_eq!(LAST_CALL_FLAGS.load(Ordering::Relaxed), 0);
+        assert_eq!(rtv_b_span.writer_state.load(Ordering::SeqCst) & STATE_TID_MASK, 1);
+
+        // Thread 2 attempts CopyDescriptors(rtv_b <- rtv_a) where rtv_b is dirty by thread 1 ->
+        // must force HANDOFF, leave inflight == 0, and drain both spans!
+        copy_descriptors_simple_impl(
+            rtv_b,
+            1,
+            0xB_0000,
+            0xA_0010,
+            D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+            129,
+            0,
+            2,
+        );
+        assert_eq!(LAST_CALL_FLAGS.load(Ordering::Relaxed), MN_D3D_ARG_HANDOFF);
+        assert_eq!(span_inflight(rtv_a_span), 0);
+        assert_eq!(span_inflight(rtv_b_span), 0);
+        assert!(!needs_handoff_state(rtv_a_span.writer_state.load(Ordering::SeqCst), 2));
+        assert!(!needs_handoff_state(rtv_b_span.writer_state.load(Ordering::SeqCst), 2));
+
+        // Thread 1 writes DSV, then cross-thread DSV read guard on thread 2 sees dsv_span owned by
+        // thread 1 -> forces HANDOFF; dispatching cb_d3d_call with HANDOFF drains epoch cleanly.
+        call_descriptor_write_with(
+            126,
+            0xC_0000,
+            D3D12_DESCRIPTOR_HEAP_TYPE_DSV,
+            (&raw mut dummy_param).cast(),
+            0,
+            1,
+        );
+        assert_eq!(LAST_CALL_FLAGS.load(Ordering::Relaxed), 0);
+        {
+            let _rg =
+                descriptor_reads_guard_with(&[(0xC_0000, 1, D3D12_DESCRIPTOR_HEAP_TYPE_DSV)], 0, 2);
+            assert_eq!(extra_record_flags(), MN_D3D_ARG_HANDOFF);
+            cb_d3d_call(0, extra_record_flags(), ptr::null_mut());
+        }
+        assert_eq!(extra_record_flags(), 0);
+        assert!(!needs_handoff_state(dsv_span.writer_state.load(Ordering::SeqCst), 2));
+
+        // Subsequent same-thread DSV write by thread 2 resumes async operation.
+        call_descriptor_write_with(
+            126,
+            0xC_0000,
+            D3D12_DESCRIPTOR_HEAP_TYPE_DSV,
+            (&raw mut dummy_param).cast(),
+            0,
+            2,
+        );
+        assert_eq!(LAST_CALL_FLAGS.load(Ordering::Relaxed), 0);
+
+        unsafe {
+            assert_eq!(mn_proxy_release(rtv_a), 0);
+            assert_eq!(mn_proxy_release(rtv_b), 0);
+            assert_eq!(mn_proxy_release(dsv_h), 0);
+        }
+    }
+
+    #[test]
+    fn four_concurrent_readers_do_not_handoff_and_writer_conflicts() {
+        let _guard = test_lock();
+        install_mock_callbacks();
+        reset_spans_for_test();
+
+        let mut ifaces = [0u64; 9];
+        ifaces[0] = 1 << 0;
+        let cpu_heap =
+            unsafe { mn_proxy_out(40_000, 0, ptr::null(), ifaces.as_ptr()) }.cast::<MnProxy>();
+        let vis_heap =
+            unsafe { mn_proxy_out(40_001, 0, ptr::null(), ifaces.as_ptr()) }.cast::<MnProxy>();
+
+        unsafe {
+            mn_proxy_heap_start_record(
+                cpu_heap,
+                0xD_0000,
+                D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                16,
+                0,
+                32,
+            );
+            mn_proxy_heap_start_record(
+                vis_heap,
+                0xE_0000,
+                D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                16,
+                D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                32,
+            );
+        }
+        let cpu_span = span_of(0xD_0000, 1, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV).unwrap();
+
+        // 4 concurrent readers on threads 1..=4 read cpu_heap -> vis_heap simultaneously.
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+        let vis_addr = vis_heap as usize;
+        let mut handles = Vec::new();
+        for tid in 1u16..=4 {
+            let b = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                b.wait();
+                for _ in 0..8 {
+                    let rg = descriptor_reads_guard_with(
+                        &[(0xD_0000, 1, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)],
+                        0,
+                        tid,
+                    );
+                    assert_eq!(extra_record_flags(), 0);
+                    drop(rg);
+                    copy_descriptors_simple_impl(
+                        vis_addr as *mut MnProxy,
+                        1,
+                        0xE_0000 + usize::from(tid) * 32,
+                        0xD_0000,
+                        D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                        129,
+                        0,
+                        tid,
+                    );
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert_eq!(LAST_CALL_FLAGS.load(Ordering::Relaxed), 0);
+        assert_eq!(span_inflight(cpu_span), 0);
+        assert_eq!(
+            cpu_span.reader_state.load(Ordering::SeqCst) & STATE_TID_MASK,
+            u64::from(MULTI_THREAD_TID)
+        );
+        assert_eq!(cpu_span.writer_state.load(Ordering::SeqCst), 0);
+
+        // A subsequent writer (even on thread 1!) conflicts with MULTI_THREAD_TID in reader_state
+        // and triggers HANDOFF.
+        let mut dummy_param = 0u64;
+        call_descriptor_write_with(
+            122,
+            0xD_0000,
+            D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+            (&raw mut dummy_param).cast(),
+            0,
+            1,
+        );
+        assert_eq!(LAST_CALL_FLAGS.load(Ordering::Relaxed), MN_D3D_ARG_HANDOFF);
+        assert!(!needs_handoff_state(cpu_span.reader_state.load(Ordering::SeqCst), 1));
+
+        unsafe {
+            assert_eq!(mn_proxy_release(cpu_heap), 0);
+            assert_eq!(mn_proxy_release(vis_heap), 0);
         }
     }
 }

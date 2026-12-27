@@ -79,6 +79,11 @@ pub(crate) mod proxies_fallback {
         };
     }
     p_struct!(mn_d3d_p_ID3D12Resource_Map { sub_resource: u32, read_range: u64, data: u64 });
+    p_struct!(mn_d3d_p_ID3D12Device_CreateCommandList { node_mask: u32, r#type: u32, command_allocator: u64, initial_pipeline_state: u64, riid: u64, command_list: u64, command_list_ifaces: [u64; 9] });
+    p_struct!(mn_d3d_p_ID3D12GraphicsCommandList_Close {});
+    p_struct!(mn_d3d_p_ID3D12GraphicsCommandList_Reset { allocator: u64, initial_state: u64 });
+    p_struct!(mn_d3d_p_ID3D12CommandAllocator_Reset {});
+    p_struct!(mn_d3d_p_IMTLD3D12CommandListExt_TemporalUpscale { pScaler: u64, pDesc: u64 });
     p_struct!(mn_d3d_p_ID3D12Device_CreateFence { initial_value: u64, flags: u32, riid: u64, fence: u64, fence_ifaces: [u64; 9] });
     p_struct!(mn_d3d_p_ID3D12Fence_GetCompletedValue {});
     p_struct!(mn_d3d_p_ID3D12Fence_Signal { value: u64 });
@@ -109,6 +114,8 @@ pub(crate) mod proxies_fallback {
     p_struct!(mn_d3d_p_ID3D12Device_CreateConstantBufferView { desc: u64, descriptor: MnAligned8<8> });
     p_struct!(mn_d3d_p_ID3D12Device_CreateShaderResourceView { resource: u64, desc: u64, descriptor: MnAligned8<8> });
     p_struct!(mn_d3d_p_ID3D12Device_CreateUnorderedAccessView { resource: u64, counter_resource: u64, desc: u64, descriptor: MnAligned8<8> });
+    p_struct!(mn_d3d_p_ID3D12Device_CreateRenderTargetView { resource: u64, desc: u64, descriptor: MnAligned8<8> });
+    p_struct!(mn_d3d_p_ID3D12Device_CreateDepthStencilView { resource: u64, desc: u64, descriptor: MnAligned8<8> });
     p_struct!(mn_d3d_p_ID3D12Device_CreateSampler { desc: u64, descriptor: MnAligned8<8> });
     pub unsafe extern "system" fn mn_px_DXGIGetDebugInterface1(
         _flags: u32,
@@ -141,6 +148,7 @@ pub const MAX_IFACES: usize = MN_D3D_MASK_WORDS * 64;
 
 pub const MN_D3D_ARG_HANDOFF: u32 = 1;
 pub const MN_D3D_ARG_SYNC: u32 = 2;
+pub const MN_D3D_ARG_ASYNC: u32 = 4;
 
 pub const MN_D3D_OP_RELEASE: u32 = 0;
 pub const MN_D3D_OP_TRACE: u32 = 3;
@@ -633,8 +641,17 @@ pub(crate) fn cb_vtable_of(derived_iface: i32) -> *const *const c_void {
 #[cfg(all(feature = "proxy", not(test)))]
 #[inline(always)]
 pub(crate) fn cb_d3d_call(id: u32, flags: u32, params: *mut c_void) -> i32 {
+    let handoff = (flags & MN_D3D_ARG_HANDOFF) != 0;
+    let ep = if handoff {
+        descriptors::begin_global_drain()
+    } else {
+        0
+    };
     // SAFETY: [Category 8 — FFI] External transport invoked with NO proxy/registry locks held.
     let s = unsafe { hooks::call_raw(id, flags, params) };
+    if handoff && s == 0 {
+        descriptors::end_global_drain(ep);
+    }
     if s == DXGI_ERROR_DEVICE_REMOVED {
         DEVICE_REMOVED.store(true, Ordering::Relaxed);
     }
@@ -647,8 +664,17 @@ pub(crate) fn cb_d3d_call(id: u32, flags: u32, params: *mut c_void) -> i32 {
     let Some(f) = callbacks().d3d_call else {
         return E_FAIL;
     };
+    let handoff = (flags & MN_D3D_ARG_HANDOFF) != 0;
+    let ep = if handoff {
+        descriptors::begin_global_drain()
+    } else {
+        0
+    };
     // SAFETY: [Category 8 — FFI] External callback invoked with NO proxy/registry locks held.
     let s = unsafe { f(id, flags, params) };
+    if handoff && s == 0 {
+        descriptors::end_global_drain(ep);
+    }
     if s == DXGI_ERROR_DEVICE_REMOVED {
         DEVICE_REMOVED.store(true, Ordering::Relaxed);
     }
@@ -990,10 +1016,13 @@ pub fn keep_ffi_exports() {
         cache::mn_proxy_store_cached_buffer as *const (),
     ];
     core::hint::black_box(cache_exports);
-    let fs_exports: [*const (); 3] = [
+    let fs_exports: [*const (); 6] = [
         cache::mn_proxy_invalidate_fullscreen as *const (),
         cache::mn_proxy_get_cached_fullscreen as *const (),
         cache::mn_proxy_update_fullscreen_cache as *const (),
+        cache::mn_proxy_resource_desc1_get as *const (),
+        cache::mn_proxy_resource_desc1_set as *const (),
+        cache::mn_proxy_resource_desc_set_from_create as *const (),
     ];
     core::hint::black_box(fs_exports);
     #[cfg(all(not(test), feature = "proxy"))]

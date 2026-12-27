@@ -176,3 +176,15 @@ void mn_ring_stats(uint64_t *sent, uint64_t *done) {
 int mn_ring_fenced(void) { return tr ? 0 : -1; }
 struct mn_ring *mn_ring_header(void) { return tr ? tr->v.hdr : NULL; }
 void mn_set_spin_us(uint32_t us) { (void)us; }
+
+/* G1 loopback-only accessor (deliberately not in transport.h): the calling thread's
+ * ring view, producer head, and record counter — nulls without a ring. The guest's
+ * direct-pack path packs records straight into these slots (peek/commit/publish),
+ * so the loopback gate exercises the exact production two-phase protocol. */
+int mn_loopback_ring(struct mn_ring_view **v, uint64_t **head, uint64_t **seq) {
+    struct thread_ring *t = ring();
+    *v = t ? &t->v : NULL;
+    *head = t ? &t->head : NULL;
+    *seq = t ? &t->seq : NULL;
+    return t ? 0 : -1;
+}

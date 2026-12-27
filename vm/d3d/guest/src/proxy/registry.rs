@@ -4,7 +4,9 @@ use core::cell::Cell;
 use core::ffi::{c_char, c_void, CStr};
 use core::hash::{BuildHasherDefault, Hasher};
 use core::ptr;
-use core::sync::atomic::{AtomicI32, AtomicI8, AtomicPtr, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{
+    AtomicBool, AtomicI32, AtomicI8, AtomicPtr, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering,
+};
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::ThreadId;
@@ -25,6 +27,14 @@ use super::{
 
 const D3D11_DEVICE_CONTEXT_IMMEDIATE: u32 = 0;
 
+/// Command list recording state tracked on `MnObj::list_state`.
+#[allow(dead_code)]
+pub(crate) const LIST_STATE_UNKNOWN: u8 = 0;
+#[allow(dead_code)]
+pub(crate) const LIST_STATE_CLOSED: u8 = 1;
+#[allow(dead_code)]
+pub(crate) const LIST_STATE_OPEN: u8 = 2;
+
 /// Per-object mutable state guarded by `MnObj::inner`.
 pub(crate) struct MnObjInner {
     pub proxies: Vec<SendPtr<MnProxy>>,
@@ -43,15 +53,10 @@ pub(crate) struct MnObjInner {
     pub pieces: i8,
     pub immediate: i8,
     pub ext2: SendPtr<MnProxy>,
-    pub frequency: u64,
-    pub desc12: [u8; 56],
-    pub desc12_known: bool,
     pub memory: [[u8; 32]; 2],
     pub memory_at: [u64; 2],
     pub lists: Vec<u64>,
     pub private_data: Vec<MnPdataEntry>,
-    pub queue_desc12: [u8; 16],
-    pub queue_desc12_known: bool,
     pub sc_buffer_count: u32,
     pub sc_present_count: u32,
     pub sc_fullscreen_known: bool,
@@ -78,15 +83,10 @@ impl MnObjInner {
             pieces: 0,
             immediate: 0,
             ext2: SendPtr(ptr::null_mut()),
-            frequency: 0,
-            desc12: [0; 56],
-            desc12_known: false,
             memory: [[0; 32]; 2],
             memory_at: [0; 2],
             lists: Vec::new(),
             private_data: Vec::new(),
-            queue_desc12: [0; 16],
-            queue_desc12_known: false,
             sc_buffer_count: 0,
             sc_present_count: 0,
             sc_fullscreen_known: false,
@@ -115,7 +115,33 @@ pub struct MnObj {
     pub(crate) shared_recorder: OnceLock<Arc<AtomicU64>>,
     pub(crate) recorder_ptr: AtomicPtr<AtomicU64>,
     pub(crate) covered: AtomicI8,
+    #[cfg_attr(test, allow(dead_code))]
+    pub(crate) gpu_va: AtomicU64,
+    #[cfg_attr(test, allow(dead_code))]
+    pub(crate) gpu_heap_start: AtomicU64,
+    #[cfg_attr(test, allow(dead_code))]
+    pub(crate) mapped_buf_ptr: AtomicUsize,
+    #[cfg_attr(test, allow(dead_code))]
+    pub(crate) list_state: AtomicU8,
+    #[cfg_attr(test, allow(dead_code))]
+    pub(crate) list_alloc: AtomicU64,
+    #[cfg_attr(test, allow(dead_code))]
+    pub(crate) alloc_tracked: AtomicBool,
+    #[cfg_attr(test, allow(dead_code))]
+    pub(crate) alloc_recording: AtomicBool,
+    #[cfg_attr(test, allow(dead_code))]
+    pub(crate) alloc_last_op: AtomicU64,
+    #[cfg_attr(test, allow(dead_code))]
+    pub(crate) scaler_validated: AtomicBool,
     pub(crate) blob: OnceLock<Vec<u8>>,
+    // G10: write-once desc/frequency caches live lock-free on the object (first `set` wins;
+    // descs are immutable per COM object) instead of behind the `inner` mutex.
+    pub(crate) frequency: AtomicU64,
+    pub(crate) desc12: OnceLock<[u8; 56]>,
+    pub(crate) desc12_1: OnceLock<[u8; 64]>,
+    pub(crate) queue_desc12: OnceLock<[u8; 16]>,
+    pub(crate) heap_desc12: OnceLock<[u8; 16]>,
+    pub(crate) scaler_desc: OnceLock<[u8; 56]>,
     pub(crate) inner: Mutex<MnObjInner>,
 }
 
@@ -370,7 +396,22 @@ fn create_object(
         shared_recorder: OnceLock::new(),
         recorder_ptr: AtomicPtr::new(ptr::null_mut()),
         covered: AtomicI8::new(0),
+        gpu_va: AtomicU64::new(0),
+        gpu_heap_start: AtomicU64::new(0),
+        mapped_buf_ptr: AtomicUsize::new(0),
+        list_state: AtomicU8::new(LIST_STATE_UNKNOWN),
+        list_alloc: AtomicU64::new(0),
+        alloc_tracked: AtomicBool::new(false),
+        alloc_recording: AtomicBool::new(false),
+        alloc_last_op: AtomicU64::new(0),
+        scaler_validated: AtomicBool::new(false),
         blob: OnceLock::new(),
+        frequency: AtomicU64::new(0),
+        desc12: OnceLock::new(),
+        desc12_1: OnceLock::new(),
+        queue_desc12: OnceLock::new(),
+        heap_desc12: OnceLock::new(),
+        scaler_desc: OnceLock::new(),
         inner: Mutex::new(MnObjInner::new()),
     }));
 
@@ -406,6 +447,76 @@ pub(crate) unsafe fn hold_root(proxy: *mut MnProxy) -> *mut MnObj {
     // SAFETY: [Category 3/4 — Dereference] Fallback to `o` itself.
     unsafe { (*o).refs.fetch_add(1, Ordering::Relaxed) };
     o
+}
+
+#[allow(dead_code)]
+pub(crate) struct HeldObj {
+    pub(crate) ptr: *mut MnObj,
+    held_ref: bool,
+}
+
+impl core::ops::Deref for HeldObj {
+    type Target = MnObj;
+
+    #[inline]
+    fn deref(&self) -> &MnObj {
+        // SAFETY: `self.ptr` is kept live by the caller's proxy or an incremented refcount.
+        unsafe { &*self.ptr }
+    }
+}
+
+impl Drop for HeldObj {
+    #[inline]
+    fn drop(&mut self) {
+        if self.held_ref && !self.ptr.is_null() {
+            // SAFETY: `self.held_ref` indicates we incremented `refs` on `self.ptr`.
+            unsafe { release_obj(self.ptr) };
+        }
+    }
+}
+
+/// Resolves the root `MnObj` of `proxy` (following `o.root != 0` for companion proxies such as
+/// `IMTLD3D12CommandListExt`), holding a reference if resolved through `OBJS`.
+///
+/// # Safety
+/// `proxy` must be a valid `MnProxy` pointing to a live `MnObj`.
+#[allow(dead_code)]
+pub(crate) unsafe fn root_obj_of(proxy: *mut MnProxy) -> HeldObj {
+    // SAFETY: [Category 3/4 — Dereference] Caller guarantees `proxy` and its `obj` are live.
+    let o = unsafe { (*proxy).obj.cast::<MnObj>() };
+    // SAFETY: [Category 3/4 — Dereference] `o` is live while caller holds `proxy`.
+    if unsafe { (*o).root.load(Ordering::Acquire) } == 0 {
+        return HeldObj {
+            ptr: o,
+            held_ref: false,
+        };
+    }
+    HeldObj {
+        // SAFETY: [Category 3/4 — Dereference] `proxy` is live.
+        ptr: unsafe { hold_root(proxy) },
+        held_ref: true,
+    }
+}
+
+/// Looks up and retains a live `MnObj` in `OBJS` by host `handle`, or returns `None`.
+#[allow(dead_code)]
+pub(crate) fn hold_by_handle(handle: u64) -> Option<HeldObj> {
+    if handle == 0 {
+        return None;
+    }
+    let map = objs_map().lock().unwrap_or_else(|e| e.into_inner());
+    let &SendPtr(obj) = map.get(&handle)?;
+    // SAFETY: [Category 3/4 — Dereference] `obj` is in `OBJS` under lock.
+    if unsafe { (*obj).refs.load(Ordering::Acquire) } > 0 {
+        // SAFETY: [Category 3/4 — Dereference] Incrementing refcount before dropping `OBJS`.
+        unsafe { (*obj).refs.fetch_add(1, Ordering::Relaxed) };
+        Some(HeldObj {
+            ptr: obj,
+            held_ref: true,
+        })
+    } else {
+        None
+    }
 }
 
 /// Decrements `o`'s reference count and tears it down outside all locks on the final release.
@@ -848,20 +959,15 @@ unsafe fn is_excluded(
     yes
 }
 
-/// Records a command list / context method call (`mn_d3d_record`), enforcing `ID3D11Multithread`
-/// exclusion and computing `MN_D3D_ARG_HANDOFF` on thread transitions.
-///
-/// # Safety
-/// `this` must be a valid `MnProxy` and `params` valid for `id`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mn_proxy_record(
+unsafe fn record_with_flags(
     this: *mut MnProxy,
     id: u32,
+    extra_flags: u32,
     params: *mut c_void,
     get_ctx_type: Option<unsafe extern "C" fn(*mut MnProxy) -> u32>,
-) -> i32 {
+) -> (i32, bool) {
     if this.is_null() {
-        return super::E_INVALIDARG;
+        return (super::E_INVALIDARG, false);
     }
     // SAFETY: [Category 3/4 — Dereference] `this` is live.
     let _mt_guard =
@@ -888,8 +994,39 @@ pub unsafe extern "C" fn mn_proxy_record(
         rec.swap(me, Ordering::Relaxed) != me
     };
 
-    let flags = if handoff { MN_D3D_ARG_HANDOFF } else { 0 } | extra_record_flags();
-    cb_d3d_call(id, flags, params)
+    let flags = if handoff { MN_D3D_ARG_HANDOFF } else { 0 } | extra_record_flags() | extra_flags;
+    (cb_d3d_call(id, flags, params), handoff)
+}
+
+/// Records a command list method call with `extra_flags`, returning `(transport_status, handoff)`.
+///
+/// # Safety
+/// `this` must be a valid `MnProxy` and `params` valid for `id`.
+#[allow(dead_code)]
+pub(crate) unsafe fn mn_proxy_record_flags(
+    this: *mut MnProxy,
+    id: u32,
+    extra_flags: u32,
+    params: *mut c_void,
+) -> (i32, bool) {
+    // SAFETY: Caller guarantees `this` and `params` are valid.
+    unsafe { record_with_flags(this, id, extra_flags, params, None) }
+}
+
+/// Records a command list / context method call (`mn_d3d_record`), enforcing `ID3D11Multithread`
+/// exclusion and computing `MN_D3D_ARG_HANDOFF` on thread transitions.
+///
+/// # Safety
+/// `this` must be a valid `MnProxy` and `params` valid for `id`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mn_proxy_record(
+    this: *mut MnProxy,
+    id: u32,
+    params: *mut c_void,
+    get_ctx_type: Option<unsafe extern "C" fn(*mut MnProxy) -> u32>,
+) -> i32 {
+    // SAFETY: Caller guarantees `this` and `params` are valid.
+    unsafe { record_with_flags(this, id, 0, params, get_ctx_type) }.0
 }
 
 /// Checks whether `ctx` supports `ID3D11DeviceContext4` and returns its current `idle` fence and next fence value.

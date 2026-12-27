@@ -67,6 +67,24 @@ static METAL_DEVICE_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 const GPU_PRIORITY_HIGH: usize = 0;
 
+/// Bit 63 of a slot 9 `arg`: keep the queue at normal GPU priority.
+///
+/// Mirrors `WMT_QUEUE_NORMAL_PRIORITY` in winemetal-wire; the remaining
+/// bits carry `maxCommandBufferCount`.
+pub const WMT_QUEUE_NORMAL_PRIORITY: u64 = 1u64 << 63;
+
+/// Whether a slot 9 `arg` asks for normal rather than high GPU priority.
+#[must_use]
+pub const fn queue_keep_normal(arg: u64) -> bool {
+    arg & WMT_QUEUE_NORMAL_PRIORITY != 0
+}
+
+/// The command-buffer count in a slot 9 `arg`, with the priority flag masked out.
+#[must_use]
+pub const fn queue_cmdbuf_count(arg: u64) -> u64 {
+    arg & !WMT_QUEUE_NORMAL_PRIORITY
+}
+
 static HIGH_PRIORITY_QUEUE: LazyLock<bool> = LazyLock::new(|| {
     std::env::var_os("DXMT_HIGH_PRIORITY_QUEUE").as_deref() != Some(std::ffi::OsStr::new("0"))
 });
@@ -228,9 +246,10 @@ pub unsafe extern "C" fn mn_wm_invoke(slot: u32, params: *mut c_void) -> NtStatu
         // SAFETY: `params` is `UnixcallGenericObjUint64ObjRet` for slot 9 (`_MTLDevice_newCommandQueue`).
         let q = unsafe { &*(params.cast::<UnixcallGenericObjUint64ObjRet>()) };
         if q.ret != 0 {
+            let keep_normal = queue_keep_normal(q.arg);
             let queue_ptr = q.ret as usize as *mut AnyObject;
             // SAFETY: `queue_ptr` is a live ObjC object returned by `_MTLDevice_newCommandQueue`.
-            unsafe { promote_queue_priority(queue_ptr, *HIGH_PRIORITY_QUEUE) };
+            unsafe { promote_queue_priority(queue_ptr, *HIGH_PRIORITY_QUEUE && !keep_normal) };
         }
     }
 
@@ -525,8 +544,10 @@ mod tests {
             }
         } else {
             let dev = p.handle as usize as *mut AnyObject;
-            // SAFETY: `dev` is a live `MTLDevice` and `p.arg` is `maxCommandBufferCount`.
-            unsafe { msg_send![dev, newCommandQueueWithMaxCommandBufferCount: p.arg as usize] }
+            // SAFETY: `dev` is a live `MTLDevice` and `queue_cmdbuf_count(p.arg)` is its count.
+            unsafe {
+                msg_send![dev, newCommandQueueWithMaxCommandBufferCount: queue_cmdbuf_count(p.arg) as usize]
+            }
         };
         p.ret = obj as usize as u64;
         0
@@ -583,6 +604,49 @@ mod tests {
             assert_eq!(prio, 0);
         }
 
+        super::super::loader::mn_wm_funcs.store(prev_funcs, Ordering::Release);
+        mn_wm_is_real.store(prev_real, Ordering::Release);
+    }
+
+    #[test]
+    fn queue_keep_normal_reads_bit_63() {
+        assert!(!queue_keep_normal(64));
+        assert!(queue_keep_normal(64 | WMT_QUEUE_NORMAL_PRIORITY));
+        assert_eq!(queue_cmdbuf_count(64 | WMT_QUEUE_NORMAL_PRIORITY), 64);
+    }
+
+    #[test]
+    fn slot_9_normal_priority_bit_keeps_normal() {
+        let _guard = super::super::tests::test_lock();
+        let prev_funcs = super::super::loader::mn_wm_funcs.load(Ordering::Acquire);
+        let prev_real = mn_wm_is_real.load(Ordering::Acquire);
+        let mut table: [Option<WmUnixFn>; super::super::types::MN_WM_SLOTS] =
+            [None; super::super::types::MN_WM_SLOTS];
+        table[9] = Some(mock_slot_9);
+        super::super::loader::mn_wm_funcs.store(table.as_mut_ptr(), Ordering::Release);
+        mn_wm_is_real.store(1, Ordering::Release);
+        let dev = unsafe { MTLCreateSystemDefaultDevice() };
+        if !dev.is_null() {
+            let mut q_params = UnixcallGenericObjUint64ObjRet {
+                handle: dev as usize as u64,
+                arg: 64 | WMT_QUEUE_NORMAL_PRIORITY,
+                ret: 0,
+            };
+            // SAFETY: `q_params` is a valid slot 9 params block with a live `MTLDevice`.
+            assert_eq!(
+                unsafe { mn_wm_invoke(9, (&raw mut q_params).cast::<c_void>()) },
+                0
+            );
+            assert_ne!(q_params.ret, 0);
+            let q_ptr = q_params.ret as usize as *mut AnyObject;
+            let prio = query_gpu_priority(q_ptr);
+            // SAFETY: `q_ptr` and `dev` are +1 retained Metal objects.
+            unsafe {
+                let _: () = msg_send![q_ptr, release];
+                let _: () = msg_send![dev, release];
+            }
+            assert_eq!(prio, 1);
+        }
         super::super::loader::mn_wm_funcs.store(prev_funcs, Ordering::Release);
         mn_wm_is_real.store(prev_real, Ordering::Release);
     }

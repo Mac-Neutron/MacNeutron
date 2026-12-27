@@ -293,6 +293,61 @@ static void TestDescriptors(Gpu &gpu) {
     rt_rb->Unmap(0, nullptr);
     printf(" rtv:%08x\n", vRTV);
     rt_rb->Release(), rt->Release(), rtv->Release();
+
+    // 4-thread concurrent CPU-heap reads (split writer_state/reader_state: zero ping-pong across readers),
+    // followed by a writer that must handoff against reader_state (MULTI_THREAD_TID).
+    {
+        ID3D12DescriptorHeap *rcpu = Heap(gpu, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 8, false);
+        ID3D12DescriptorHeap *rvis[4];
+        for (int t = 0; t < 4; t++)
+            rvis[t] = Heap(gpu, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 8, true);
+        ID3D12Resource *rbuf = gpu.Buffer(D3D12_HEAP_TYPE_DEFAULT, 256, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                          D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        ID3D12Resource *rbuf2 = gpu.Buffer(D3D12_HEAP_TYPE_DEFAULT, 256, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                           D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        D3D12_UNORDERED_ACCESS_VIEW_DESC rud = {};
+        rud.Format = DXGI_FORMAT_R32_UINT;
+        rud.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+        rud.Buffer.NumElements = 64;
+        for (int t = 0; t < 4; t++)
+            gpu.device->CreateUnorderedAccessView(rbuf, nullptr, &rud, CpuAt(rcpu, t, inc));
+        // Drain initial writer state cleanly before concurrent reads begin.
+        gpu.Submit();
+
+        std::mutex rm;
+        std::condition_variable rcv;
+        int ready = 0;
+        std::thread readers[4];
+        for (int t = 0; t < 4; t++) {
+            readers[t] = std::thread([&, t] {
+                {
+                    std::unique_lock<std::mutex> l(rm);
+                    if (++ready == 4) rcv.notify_all();
+                    else rcv.wait(l, [&] { return ready == 4; });
+                }
+                D3D12_CPU_DESCRIPTOR_HANDLE d = CpuAt(rvis[t], 0, inc);
+                D3D12_CPU_DESCRIPTOR_HANDLE s = CpuAt(rcpu, t, inc);
+                for (int i = 0; i < 32; i++)
+                    gpu.device->CopyDescriptors(1, &d, nullptr, 1, &s, nullptr, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+            });
+        }
+        for (int t = 0; t < 4; t++) readers[t].join();
+
+        // Subsequent writer on main thread must handoff against MULTI_THREAD_TID in reader_state.
+        gpu.device->CreateUnorderedAccessView(rbuf2, nullptr, &rud, CpuAt(rcpu, 0, inc));
+        gpu.device->CopyDescriptorsSimple(1, CpuAt(rvis[0], 1, inc), CpuAt(rcpu, 0, inc),
+                                          D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        ID3D12DescriptorHeap *rh[] = {rvis[0]};
+        gpu.list->SetDescriptorHeaps(1, rh);
+        UINT rval[4] = {0x2468ACE0u, 0, 0, 0};
+        gpu.list->ClearUnorderedAccessViewUint(GpuAt(rvis[0], 1, inc), CpuAt(rcpu, 0, inc), rbuf2, rval, 0, nullptr);
+        gpu.Submit();
+        uint32_t vR2 = ReadU32(gpu, rbuf2);
+        printf("wave4 readers %08x\n", vR2);
+        rbuf2->Release(), rbuf->Release();
+        for (int t = 0; t < 4; t++) rvis[t]->Release();
+        rcpu->Release();
+    }
 }
 
 static void TestPrivateData(Gpu &gpu) {
@@ -640,11 +695,117 @@ static void TestSwapChains(Gpu &gpu) {
            idx11_0, idx11_1, pc11_test, pc11_1, (unsigned long)(unsigned)hr_p11, w11_after, fs11);
 }
 
+static void TestCachedGettersAndMap(Gpu &gpu) {
+    ID3D12Resource *buf = gpu.Buffer(D3D12_HEAP_TYPE_UPLOAD, 4096, D3D12_RESOURCE_STATE_GENERIC_READ);
+    ID3D12Resource *tex = gpu.Texture(Tex2D(4, 4, DXGI_FORMAT_R8G8B8A8_UNORM), D3D12_RESOURCE_STATE_COMMON);
+
+    D3D12_GPU_VIRTUAL_ADDRESS va0 = buf->GetGPUVirtualAddress();
+    bool va_buf_ok = (va0 != 0);
+    bool va_tex_ok = true;
+    for (int i = 0; i < 100; i++) {
+        va_buf_ok &= (buf->GetGPUVirtualAddress() == va0);
+        va_tex_ok &= (tex->GetGPUVirtualAddress() == 0);
+    }
+
+    UINT inc0 = gpu.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    bool inc_ok = (inc0 > 0);
+    for (int i = 0; i < 100; i++)
+        inc_ok &= (gpu.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) == inc0);
+
+    ID3D12DescriptorHeap *cpu_h = Heap(gpu, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 8, false);
+    ID3D12DescriptorHeap *vis_h = Heap(gpu, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 8, true);
+    bool hd_cpu_ok = true, hd_vis_ok = true, gs_cpu_ok = true, gs_vis_ok = true;
+    D3D12_GPU_DESCRIPTOR_HANDLE gs0 = vis_h->GetGPUDescriptorHandleForHeapStart();
+    gs_vis_ok = (gs0.ptr != 0);
+    for (int i = 0; i < 100; i++) {
+        D3D12_DESCRIPTOR_HEAP_DESC dcpu = cpu_h->GetDesc();
+        D3D12_DESCRIPTOR_HEAP_DESC dvis = vis_h->GetDesc();
+        hd_cpu_ok &= (dcpu.Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV && dcpu.NumDescriptors == 8 &&
+                      dcpu.Flags == D3D12_DESCRIPTOR_HEAP_FLAG_NONE && dcpu.NodeMask == 0);
+        hd_vis_ok &= (dvis.Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV && dvis.NumDescriptors == 8 &&
+                      dvis.Flags == D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE && dvis.NodeMask == 0);
+        gs_cpu_ok &= (cpu_h->GetGPUDescriptorHandleForHeapStart().ptr == 0);
+        gs_vis_ok &= (vis_h->GetGPUDescriptorHandleForHeapStart().ptr == gs0.ptr);
+    }
+
+    void *p0 = nullptr;
+    CHECK(buf->Map(0, nullptr, &p0));
+    *(uint32_t *)p0 = 0xCAFE1234u;
+    buf->Unmap(0, nullptr);
+    bool map_ok = (p0 != nullptr);
+    for (int i = 0; i < 100; i++) {
+        void *p = nullptr;
+        D3D12_RANGE rr = {0, 0};
+        CHECK(buf->Map(0, &rr, &p));
+        map_ok &= (p == p0 && *(uint32_t *)p == 0xCAFE1234u);
+        buf->Unmap(0, nullptr);
+    }
+    void *pbad = nullptr;
+    HRESULT hr_bad_sub = buf->Map(1, nullptr, &pbad);
+    HRESULT hr_tex_map = tex->Map(0, nullptr, &pbad);
+
+    vis_h->Release(), cpu_h->Release(), tex->Release(), buf->Release();
+    printf("wave4 getters va:%d/%d inc:%d hd:%d/%d gs:%d/%d map:%d/%08lx/%08lx\n",
+           va_buf_ok, va_tex_ok, inc_ok, hd_cpu_ok, hd_vis_ok, gs_cpu_ok, gs_vis_ok,
+           map_ok, (unsigned long)(unsigned)hr_bad_sub, (unsigned long)(unsigned)hr_tex_map);
+}
+
+static void TestAsyncListAndParity(Gpu &gpu) {
+    ID3D12CommandAllocator *al = nullptr;
+    ID3D12GraphicsCommandList *cl = nullptr;
+    CHECK(gpu.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, __uuidof(ID3D12CommandAllocator),
+                                             (void **)&al));
+    CHECK(gpu.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, al, nullptr,
+                                        __uuidof(ID3D12GraphicsCommandList), (void **)&cl));
+
+    HRESULT hr_reset_null_open = cl->Reset(nullptr, nullptr);
+    HRESULT hr_reset_open = cl->Reset(al, nullptr);
+    HRESULT hr_alloc_reset_rec = al->Reset();
+
+    ID3D12Device4 *dev4 = nullptr;
+    ID3D12GraphicsCommandList *cl1 = nullptr;
+    CHECK(gpu.device->QueryInterface(__uuidof(ID3D12Device4), (void **)&dev4));
+    CHECK(dev4->CreateCommandList1(0, D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_LIST_FLAG_NONE,
+                                   __uuidof(ID3D12GraphicsCommandList), (void **)&cl1));
+    HRESULT hr_cl1_close = cl1->Close();
+    HRESULT hr_reset_active_alloc = cl1->Reset(al, nullptr);
+    ID3D12GraphicsCommandList *cl_bad = nullptr;
+    HRESULT hr_create_active_alloc = dev4->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, al, nullptr,
+                                                             __uuidof(ID3D12GraphicsCommandList), (void **)&cl_bad);
+
+    CHECK(cl->Close());
+    HRESULT hr_double_close = cl->Close();
+    HRESULT hr_reset_null_closed = cl->Reset(nullptr, nullptr);
+
+    bool loop_ok = true;
+    for (int i = 0; i < 50; i++) {
+        loop_ok &= SUCCEEDED(al->Reset());
+        loop_ok &= SUCCEEDED(cl->Reset(al, nullptr));
+        loop_ok &= SUCCEEDED(cl->Close());
+    }
+    CHECK(cl1->Reset(al, nullptr));
+    CHECK(cl1->Close());
+
+    cl1->Release(), dev4->Release(), cl->Release(), al->Release();
+    printf("wave4 list dclose:%08lx rnull:%08lx/%08lx ropen:%08lx arec:%08lx cl1c:%08lx ract:%08lx cact:%08lx loop:%d\n",
+           (unsigned long)(unsigned)hr_double_close,
+           (unsigned long)(unsigned)hr_reset_null_open,
+           (unsigned long)(unsigned)hr_reset_null_closed,
+           (unsigned long)(unsigned)hr_reset_open,
+           (unsigned long)(unsigned)hr_alloc_reset_rec,
+           (unsigned long)(unsigned)hr_cl1_close,
+           (unsigned long)(unsigned)hr_reset_active_alloc,
+           (unsigned long)(unsigned)hr_create_active_alloc,
+           loop_ok);
+}
+
 int main() {
     Gpu gpu;
     TestDescriptors(gpu);
     TestPrivateData(gpu);
     TestQueueDesc(gpu);
     TestSwapChains(gpu);
+    TestCachedGettersAndMap(gpu);
+    TestAsyncListAndParity(gpu);
     return 0;
 }
