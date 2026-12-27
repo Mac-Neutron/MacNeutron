@@ -2,6 +2,7 @@ build/
 .claude/worktrees/
 .claude/settings.local.json
 .superpowers/
+.omo/
 .DS_Store
 __pycache__/
 /target/

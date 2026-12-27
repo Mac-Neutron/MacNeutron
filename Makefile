@@ -24,7 +24,7 @@ CARGO ?= $(or $(shell command -v cargo),$(RUSTUP_PROXIES)/cargo)
 # Every binary but macneutron-vm, which vm/host/build.sh builds with its C objects and libkrun (its link args). The
 # home folder mapped to ~: registry crates' panic locations would name it, and no build path ships (release.sh).
 build:
-	RUSTFLAGS="--remap-path-prefix=$(HOME)=~" $(CARGO) build --release --workspace --exclude macneutron-vm --exclude mn-steam-host
+	RUSTFLAGS="--remap-path-prefix=$(HOME)=~ -Ctarget-cpu=$(if $(filter generic,$(or $(MACNEUTRON_CPU),apple-m5)),apple-m1,$(or $(MACNEUTRON_CPU),apple-m5))" $(CARGO) build --release --workspace --exclude macneutron-vm --exclude mn-steam-host
 
 test:
 	$(CARGO) test --workspace
@@ -58,7 +58,7 @@ bridge-check: build bridge wine-arm64
 presenter:
 	mkdir -p $(PRESENTER)
 	$(MINGW) -o $(PRESENTER)/present_loop.exe presenter/tests/present_loop.c -ld3d11 -ldxgi -luser32 -lgdi32 -ldxguid -luuid
-	/usr/bin/clang -fobjc-arc -O3 -o $(PRESENTER)/cmaa2_check presenter/tests/cmaa2_check.m -framework Foundation \
+	/usr/bin/clang -fobjc-arc -O3 -mcpu=$(if $(filter generic,$(or $(MACNEUTRON_CPU),apple-m5)),apple-m1,$(or $(MACNEUTRON_CPU),apple-m5)) -o $(PRESENTER)/cmaa2_check presenter/tests/cmaa2_check.m -framework Foundation \
 		-framework Metal -framework QuartzCore
 
 # The presenter in wine.app through the launcher on DXMT (real Wine, no Steam).

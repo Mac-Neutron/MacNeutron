@@ -236,7 +236,14 @@ static NSString *loadCMAA2(id<MTLDevice> device, BOOL tenBit)
         NSArray *names = @[ @"cmaa2_edges", @"cmaa2_args", @"cmaa2_process", @"cmaa2_apply" ];
         for (NSUInteger i = 0; i < 4; i++) {
             id<MTLFunction> f = [lib newFunctionWithName:names[i] constantValues:constants error:&error];
-            ps[i] = f ? [device newComputePipelineStateWithFunction:f error:&error] : nil;
+            if (f) {
+                MTLComputePipelineDescriptor *pd = [MTLComputePipelineDescriptor new];
+                pd.computeFunction = f;
+                pd.threadGroupSizeIsMultipleOfThreadExecutionWidth = (i != 1);
+                ps[i] = [device newComputePipelineStateWithDescriptor:pd options:MTLPipelineOptionNone reflection:nil error:&error];
+            } else {
+                ps[i] = nil;
+            }
             if (!ps[i]) {
                 failure[tenBit] = [NSString stringWithFormat:@"CMAA2 off (%@: %@)", lib ? names[i] : url.lastPathComponent,
                                    error.localizedDescription ?: @"missing"];
@@ -260,7 +267,14 @@ static NSString *loadSharpen(id<MTLDevice> device)
         NSError *error;
         id<MTLLibrary> lib = [device newLibraryWithURL:url error:&error];
         id<MTLFunction> f = [lib newFunctionWithName:@"sharpen"];
-        sharpenPS = f ? [device newComputePipelineStateWithFunction:f error:&error] : nil;
+        if (f) {
+            MTLComputePipelineDescriptor *pd = [MTLComputePipelineDescriptor new];
+            pd.computeFunction = f;
+            pd.threadGroupSizeIsMultipleOfThreadExecutionWidth = YES;
+            sharpenPS = [device newComputePipelineStateWithDescriptor:pd options:MTLPipelineOptionNone reflection:nil error:&error];
+        } else {
+            sharpenPS = nil;
+        }
         if (!sharpenPS)
             failure = [NSString stringWithFormat:@"sharpening off (%@: %@)", lib ? @"sharpen" : url.lastPathComponent,
                        error.localizedDescription ?: @"missing"];
