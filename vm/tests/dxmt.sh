@@ -4,7 +4,10 @@
 # .time; the Mac compares them (vm/dxmt/gate.sh).
 export PATH=/opt/mn-wine/bin:$PATH WINEDEBUG=-all DISPLAY=:0 WINEPREFIX=/home/mn/dxmt DXMT_MAX_ANISOTROPY=0
 # As MacNeutron's launcher, which ref.sh's macOS runs go through: Wine's builtin libxess (the d3d12_xess rows).
-export WINEDLLOVERRIDES="libxess,libxess_dx11=b"
+mn_overrides=""
+[ "${MACNEUTRON_XESS:-}" != 1 ] && mn_overrides="libxess,libxess_dx11=b"
+[ "${MACNEUTRON_FSR:-}" != 1 ] && mn_overrides="${mn_overrides:+$mn_overrides;}amd_fidelityfx_dx12,amd_fidelityfx_upscaler_dx12=b"
+[ -n "$mn_overrides" ] && export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+${WINEDLLOVERRIDES};}$mn_overrides"
 T=/mnt/share/dxmt-tests O=/mnt/share/traces/dxmt
 TO=$(cat "$T/timeout")
 rm -rf "$O" /home/mn/dxmt-cache; mkdir -p "$O"

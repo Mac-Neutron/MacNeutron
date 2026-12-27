@@ -4,7 +4,10 @@
 # share, as smite2-render.sh: valve/steamclient64.dll and bin/steam.exe. Exits 2 if a file is missing.
 export WINEPREFIX=/home/mn/palworld SteamAppId=1623730 SteamGameId=1623730 DISPLAY=:0 PATH=/opt/mn-wine/bin:$PATH
 export WINEDEBUG=-all
-[ "${MACNEUTRON_XESS:-}" = 1 ] || export WINEDLLOVERRIDES="libxess,libxess_dx11=b"
+mn_overrides=""
+[ "${MACNEUTRON_XESS:-}" != 1 ] && mn_overrides="libxess,libxess_dx11=b"
+[ "${MACNEUTRON_FSR:-}" != 1 ] && mn_overrides="${mn_overrides:+$mn_overrides;}amd_fidelityfx_dx12,amd_fidelityfx_upscaler_dx12=b"
+[ -n "$mn_overrides" ] && export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+${WINEDLLOVERRIDES};}$mn_overrides"
 [ "${MACNEUTRON_DLSS:-}" = 1 ] && [ -z "${DXMT_ENABLE_NVEXT:-}" ] && export DXMT_ENABLE_NVEXT=1
 RUN=${PALWORLD_RUN_SECONDS:-180}
 G=/mnt/games/Palworld

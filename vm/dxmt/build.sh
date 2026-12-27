@@ -41,7 +41,7 @@ if cmp -s "$W/dxmt-xcrun.txt.new" "$W/dxmt-xcrun.txt" 2>/dev/null; then rm "$W/d
 else mv "$W/dxmt-xcrun.txt.new" "$W/dxmt-xcrun.txt"; fi
 set -- "$B" "$S/dxmt" --cross-file "$S/dxmt/build-win64.txt" --cross-file "$W/dxmt-xcrun.txt" --buildtype release \
   --strip --prefix "$W/dxmt-guest" \
-  -Dguest_vm=true -Dwine_builtin_dll=true -Denable_d3d12=true -Denable_nvapi=true -Denable_nvngx=true \
+  -Dguest_vm=true -Dwine_builtin_dll=true -Denable_d3d12=true -Denable_nvapi=true -Denable_nvngx=true -Denable_ffx=true \
   -Dwine_install_path="$SDK" -Dtranslator_key_file="$S/dxmt-translator-key"
 # DXMTRS's meson builds Rust static libraries (tools/cargo-staticlib.sh) with cargo. No -Dcargo_toolchain: a tree
 # without the option (the pinned one, before the Rust plumbing lands on DXMTRS's main) would fail to configure, and
@@ -80,7 +80,7 @@ fi
 B32=$W/dxmt-guest-build32
 set -- "$B32" "$S/dxmt" --cross-file "$S/dxmt/build-win32.txt" --cross-file "$W/dxmt-xcrun.txt" --buildtype release \
   --strip --prefix "$W/dxmt-guest" \
-  -Dguest_vm=true -Dwine_builtin_dll=true -Denable_d3d12=true -Denable_nvapi=false -Denable_nvngx=false \
+  -Dguest_vm=true -Dwine_builtin_dll=true -Denable_d3d12=true -Denable_nvapi=false -Denable_nvngx=false -Denable_ffx=false \
   -Dwine_install_path="$SDK" -Dtranslator_key_file="$S/dxmt-translator-key"
 [ "${MACNEUTRON_PROFILE:-std}" != p ] || set -- "$@" -Dc_args=-DDXMT_PERF_BUILD -Dcpp_args=-DDXMT_PERF_BUILD
 ! p_flag dxmt || set -- "$@" -Db_lto=true -Db_lto_mode=thin

@@ -49,7 +49,13 @@ impl LaunchEnvironment {
         } else {
             ";libxess,libxess_dx11=b"
         };
-        let overrides = format!("{}{}", backend.dll_overrides(), xess);
+        // MACNEUTRON_FSR=1 loads the game's own FidelityFX; otherwise DXMT's builtin FSR DLLs answer it.
+        let fsr = if base.get("MACNEUTRON_FSR").map(String::as_str) == Some("1") {
+            ""
+        } else {
+            ";amd_fidelityfx_dx12,amd_fidelityfx_upscaler_dx12=b"
+        };
+        let overrides = format!("{}{}{}", backend.dll_overrides(), xess, fsr);
         env.insert(
             "WINEDLLOVERRIDES".to_string(),
             Self::merge_overrides(&overrides, base.get("WINEDLLOVERRIDES").map(String::as_str)),
@@ -206,7 +212,7 @@ mod tests {
         assert_eq!(env["WINEPREFIX"], "/c/42/pfx/");
         assert_eq!(
             env["WINEDLLOVERRIDES"],
-            "dxgi=n,b;d3d10core=n,b;d3d11=n,b;d3d12=n,b;d3d9=b;d3d10=b;libxess=b;libxess_dx11=b"
+            "dxgi=n,b;d3d10core=n,b;d3d11=n,b;d3d12=n,b;d3d9=b;d3d10=b;libxess=b;libxess_dx11=b;amd_fidelityfx_dx12=b;amd_fidelityfx_upscaler_dx12=b"
         );
         assert_eq!(env["WINEDEBUG"], "-all");
         assert!(!env.contains_key("ROSETTA_ADVERTISE_AVX"));
@@ -224,7 +230,7 @@ mod tests {
         );
         assert_eq!(
             env["WINEDLLOVERRIDES"],
-            "dxgi=b;d3d9=b;d3d10=b;d3d10core=b;d3d11=b;d3d12=b;libxess=b;libxess_dx11=b"
+            "dxgi=b;d3d9=b;d3d10=b;d3d10core=b;d3d11=b;d3d12=b;libxess=b;libxess_dx11=b;amd_fidelityfx_dx12=b;amd_fidelityfx_upscaler_dx12=b"
         );
     }
 
@@ -263,7 +269,7 @@ mod tests {
         assert_eq!(env["WINEDEBUG"], "+seh");
         assert_eq!(
             env["WINEDLLOVERRIDES"],
-            "dxgi=n,b;d3d10core=n,b;d3d11=b;d3d12=n,b;d3d9=b;d3d10=b;libxess=b;libxess_dx11=b;xinput1_3=n"
+            "dxgi=n,b;d3d10core=n,b;d3d11=b;d3d12=n,b;d3d9=b;d3d10=b;libxess=b;libxess_dx11=b;amd_fidelityfx_dx12=b;amd_fidelityfx_upscaler_dx12=b;xinput1_3=n"
         );
     }
 
@@ -303,7 +309,7 @@ mod tests {
         );
         assert_eq!(
             env["WINEDLLOVERRIDES"],
-            "dxgi=n,b;d3d10core=n,b;d3d11=n,b;d3d12=b;d3d9=b;d3d10=b;libxess=b;libxess_dx11=b"
+            "dxgi=n,b;d3d10core=n,b;d3d11=n,b;d3d12=b;d3d9=b;d3d10=b;libxess=b;libxess_dx11=b;amd_fidelityfx_dx12=b;amd_fidelityfx_upscaler_dx12=b"
         );
     }
 
@@ -316,14 +322,27 @@ mod tests {
         };
         assert!(overrides(&BTreeMap::new())
             .unwrap()
-            .ends_with(";libxess=b;libxess_dx11=b"));
+            .ends_with(";libxess=b;libxess_dx11=b;amd_fidelityfx_dx12=b;amd_fidelityfx_upscaler_dx12=b"));
         assert_eq!(
             overrides(&base(&[("MACNEUTRON_XESS", "1")])).unwrap(),
-            "dxgi=n,b;d3d10core=n,b;d3d11=n,b;d3d12=n,b;d3d9=b;d3d10=b"
+            "dxgi=n,b;d3d10core=n,b;d3d11=n,b;d3d12=n,b;d3d9=b;d3d10=b;amd_fidelityfx_dx12=b;amd_fidelityfx_upscaler_dx12=b"
         );
         assert!(overrides(&base(&[("WINEDLLOVERRIDES", "libxess=n")]))
             .unwrap()
-            .ends_with(";libxess=n;libxess_dx11=b"));
+            .ends_with(";libxess=n;libxess_dx11=b;amd_fidelityfx_dx12=b;amd_fidelityfx_upscaler_dx12=b"));
+    }
+
+    #[test]
+    fn fsr_bridge_is_the_default_unless_opted_out() {
+        let overrides = |b: &BTreeMap<String, String>| {
+            LaunchEnvironment::build(b, &context(), GraphicsBackend::Dxmt, false)
+                .get("WINEDLLOVERRIDES")
+                .cloned()
+        };
+        let def = overrides(&BTreeMap::new()).unwrap();
+        assert!(def.contains(";amd_fidelityfx_dx12=b;amd_fidelityfx_upscaler_dx12=b"), "{def}");
+        let opted = overrides(&base(&[("MACNEUTRON_FSR", "1")])).unwrap();
+        assert!(!opted.contains("amd_fidelityfx"), "{opted}");
     }
 
     #[test]

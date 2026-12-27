@@ -554,7 +554,7 @@ else mv "$SRC/dxmt-translator-key.new" "$SRC/dxmt-translator-key"; fi
 set -- "$SRC/dxmt-build" "$D" --cross-file "$D/build-arm64ec.txt" --cross-file "$SRC/dxmt-xcrun.txt" \
   --cross-file "$SRC/dxmt-cpu.txt" \
   --buildtype "$dxmt_buildtype" --strip --prefix "$SRC/dxmt-install" -Dwine_builtin_dll=false -Denable_d3d12=true \
-  -Denable_nvapi=true -Denable_nvngx=true \
+  -Denable_nvapi=true -Denable_nvngx=true -Denable_ffx=true \
   -Dnative_llvm_path="$SRC/llvm23-arm64" -Dwine_build_path="$SRC/wine-build" \
   -Dtranslator_key_file="$SRC/dxmt-translator-key"
 # DXMTRS's meson builds Rust static libraries (tools/cargo-staticlib.sh) with cargo. No -Dcargo_toolchain: a tree
@@ -602,9 +602,9 @@ mkdir -p "$SRC/presenter"
   > "$SRC/presenter.log" 2>&1 || die "building the presenter failed; see $SRC/presenter.log"
 # Its shaders, beside it; compiled from stdin by tools/xcrun-metal.sh, so no build path ships in them (Ruling 20):
 # CMAA2's four kernels and the sharpening kernel.
-sh "$ROOT/wine-arm64/tools/xcrun-metal.sh" -sdk macosx metal -o "$SRC/presenter/cmaa2.air" -c "$ROOT/presenter/cmaa2.metal" \
+sh "$ROOT/wine-arm64/tools/xcrun-metal.sh" -sdk macosx metal -O3 -ffast-math -o "$SRC/presenter/cmaa2.air" -c "$ROOT/presenter/cmaa2.metal" \
   -mmacosx-version-min=27.0 >> "$SRC/presenter.log" 2>&1 \
-  && sh "$ROOT/wine-arm64/tools/xcrun-metal.sh" -sdk macosx metal -o "$SRC/presenter/sharpen.air" \
+  && sh "$ROOT/wine-arm64/tools/xcrun-metal.sh" -sdk macosx metal -O3 -ffast-math -o "$SRC/presenter/sharpen.air" \
      -c "$ROOT/presenter/sharpen.metal" -mmacosx-version-min=27.0 >> "$SRC/presenter.log" 2>&1 \
   && /usr/bin/xcrun -sdk macosx metallib -o "$SRC/presenter/libmacneutron-present.metallib" \
      "$SRC/presenter/cmaa2.air" "$SRC/presenter/sharpen.air" \

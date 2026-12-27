@@ -32,7 +32,10 @@ fi
 # until it has DXMT, crashes without this.
 export GALLIUM_OVERRIDE_CPU_CAPS=sse4.1
 # As the launcher's LaunchEnvironment: XeSS and DLSS on MetalFX.
-[ "${MACNEUTRON_XESS:-}" = 1 ] || export WINEDLLOVERRIDES="libxess,libxess_dx11=b"
+mn_overrides=""
+[ "${MACNEUTRON_XESS:-}" != 1 ] && mn_overrides="libxess,libxess_dx11=b"
+[ "${MACNEUTRON_FSR:-}" != 1 ] && mn_overrides="${mn_overrides:+$mn_overrides;}amd_fidelityfx_dx12,amd_fidelityfx_upscaler_dx12=b"
+[ -n "$mn_overrides" ] && export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+${WINEDLLOVERRIDES};}$mn_overrides"
 [ "${MACNEUTRON_DLSS:-}" = 1 ] && [ -z "${DXMT_ENABLE_NVEXT:-}" ] && export DXMT_ENABLE_NVEXT=1
 # A 32-bit program's Unix side is a 32-bit Linux process (old WoW64, Proton's default) when the image has one; the
 # launch option MACNEUTRON_VM_WOW64=1, or Proton's PROTON_USE_WOW64=1, keeps it on the 64-bit one (new WoW64).
@@ -304,6 +307,38 @@ rm -rf /mnt/share/traces/crash-report
 mn_crash_watch &
 mn_crash_watch_pid=$!
 mn_stage "Loading the game"
+# Steam's public appinfo.vdf for SMITE 2 (2437170) launches Hemingway.exe ... -NOEAC, which runs untouched by
+# default; passing -eac or /eac in Launch Options opts into start_protected_game.exe when PROTON_EAC_RUNTIME and
+# start_protected_game.exe are present, while always stripping -eac / /eac so Unreal never sees it.
+if [ "$VERB" = waitforexitandrun ] && [ "${APPID:-}" = 2437170 ]; then
+  want_eac=0
+  for a in "$@"; do
+    case $(printf '%s' "$a" | tr '[:upper:]' '[:lower:]') in
+      -eac|/eac) want_eac=1; break ;;
+    esac
+  done
+  if [ "$want_eac" -eq 1 ]; then
+    route_eac=0
+    [ -n "${PROTON_EAC_RUNTIME:-}" ] && [ -f "$GAME_DIR/start_protected_game.exe" ] && route_eac=1
+    n=$#
+    while [ "$n" -gt 0 ]; do
+      a=$1
+      shift
+      n=$((n - 1))
+      case $(printf '%s' "$a" | tr '[:upper:]' '[:lower:]') in
+        -eac|/eac) ;;
+        -noeac|/noeac) [ "$route_eac" -eq 1 ] || set -- "$@" "$a" ;;
+        *) set -- "$@" "$a" ;;
+      esac
+    done
+    if [ "$route_eac" -eq 1 ]; then
+      case $(printf '%s' "$EXE" | tr '[:upper:]' '[:lower:]') in
+        *\\hemingway.exe|*/hemingway.exe|hemingway.exe)
+          EXE="Z:$(printf '%s' "$GAME_DIR/start_protected_game.exe" | tr / '\\')" ;;
+      esac
+    fi
+  fi
+fi
 cd "$GAME_DIR" || exit 1
 if [ "$VERB" = waitforexitandrun ]; then
   # As Proton runs it: Wine's x86-64 loader through its preloader, never re-executed (WINELOADERNOEXEC). The `wine`

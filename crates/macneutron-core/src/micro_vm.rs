@@ -123,9 +123,10 @@ impl MicroVM {
     }
 
     /// The launch options the guest reads (run-game.sh), as the launcher's own environment has them.
-    pub const PASSED: [&'static str; 24] = [
+    pub const PASSED: [&'static str; 25] = [
         "MACNEUTRON_DLSS",
         "MACNEUTRON_XESS",
+        "MACNEUTRON_FSR",
         "DXMT_ENABLE_NVEXT",
         "MACNEUTRON_LOG",
         "MN_SCREEN",

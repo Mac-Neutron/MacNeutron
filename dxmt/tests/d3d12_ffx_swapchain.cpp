@@ -18,6 +18,7 @@ struct SwapChainForHwndDesc {
     DXGI_SWAP_CHAIN_FULLSCREEN_DESC *fullscreenDesc; IDXGIFactory *dxgiFactory; ID3D12CommandQueue *gameQueue;
 };
 typedef uint32_t (*PfnCreate)(void **context, ffxApiHeader *desc, const void *memCb);
+typedef uint32_t (*PfnDestroy)(void **context, const void *memCb);
 
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) { return DefWindowProcA(h, m, w, l); }
 
@@ -35,6 +36,7 @@ int main(int argc, char **argv) {
     HMODULE ffx = LoadLibraryA(argv[1]);
     if (!ffx) { printf("can't load %s (%lu)\n", argv[1], GetLastError()); return 1; }
     auto create = (PfnCreate)GetProcAddress(ffx, "ffxCreateContext");
+    auto destroy = (PfnDestroy)GetProcAddress(ffx, "ffxDestroyContext");
     if (!create) { printf("no ffxCreateContext\n"); return 1; }
     RECT r; GetClientRect(hwnd, &r);
     DXGI_SWAP_CHAIN_DESC1 desc = {};
@@ -49,6 +51,11 @@ int main(int argc, char **argv) {
     uint32_t rc = create(&context, &sd.header, nullptr);
     printf("ffxCreateContext rc=%u swapchain=%p\n", rc, (void *)swapchain);
     if (rc || !swapchain) return 1;
+    // Match Unreal's FSR3SwapchainProvider + WindowsD3D12Viewport::Resize: drop the caller's
+    // swapchain reference so the ffx context keeps it alive across ResizeBuffers and Present.
+    swapchain->Release();
+    HRESULT rhr = swapchain->ResizeBuffers(3, desc.Width, desc.Height, desc.Format, desc.Flags);
+    if (FAILED(rhr)) { printf("ResizeBuffers failed hr=0x%08lx\n", (unsigned long)rhr); return 1; }
 
     ID3D12DescriptorHeap *rtv_heap; D3D12_DESCRIPTOR_HEAP_DESC hd = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 3};
     device->CreateDescriptorHeap(&hd, __uuidof(ID3D12DescriptorHeap), (void **)&rtv_heap);
@@ -85,6 +92,8 @@ int main(int argc, char **argv) {
         if (SUCCEEDED(hr)) presented++;
         queue->Signal(fence, f + 1); fence->SetEventOnCompletion(f + 1, ev); WaitForSingleObject(ev, 5000);
     }
+    for (UINT i = 0; i < 3; i++) buffers[i]->Release();
+    if (destroy) destroy(&context, nullptr);
     printf("presented %d/%d through the FSR 3 proxy\n", presented, frames);
     return 0;
 }

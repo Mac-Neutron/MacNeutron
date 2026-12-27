@@ -9,7 +9,7 @@ W=${BUILD_DIR:-$ROOT/build}/vm-work
 G=$W/dxmt-guest-stage
 sh "$ROOT/vm/dxmt/check-build.sh" > /dev/null
 rm -rf "$G"; mkdir -p "$G/x86_64-windows" "$G/i386-windows" "$G/x86_64-unix" "$G/i386-unix"
-for n in d3d10core d3d11 d3d12 dxgi winemetal nvapi64 nvngx d3d9; do
+for n in d3d10core d3d11 d3d12 dxgi winemetal nvapi64 nvngx d3d9 amd_fidelityfx_dx12 amd_fidelityfx_upscaler_dx12; do
   cp "$W/dxmt-guest/x86_64-windows/$n.dll" "$G/x86_64-windows/"
 done
 for n in d3d10core d3d11 d3d12 dxgi winemetal d3d9; do

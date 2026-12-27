@@ -23,4 +23,4 @@ FFMPEG_COMMIT=db69d6d3cbd830f4ef796f4272a99548d7016beb
 # with our changes) at this commit, a sparse, blob-filtered checkout without the Steamworks SDK folders. Its pin is
 # LSTEAMCLIENT_COMMIT alone: a tarball pin never re-fetches it.
 LSTEAMCLIENT_REPO=https://github.com/Mac-Neutron/Proton.git
-LSTEAMCLIENT_COMMIT=6fff03c33d0f74756634b2537e1d6522b5c37277
+LSTEAMCLIENT_COMMIT=bf030e16de64b441efdeddde9fcaa5457198bcf3

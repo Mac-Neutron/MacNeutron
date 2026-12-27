@@ -4,6 +4,7 @@
 #   2. PROTON_EAC_RUNTIME preservation when launcher-provided, and fallback discovery
 #   3. MN_NON_STEAM_SHORTCUT=1 unsetting SteamAppId (vs normal SteamAppId=$APPID)
 #   4. FEX_X87REDUCEDPRECISION=1 default and batched Windows Registry Editor Version 5.00 import (with AeDebug\Auto=0)
+#   5. SMITE 2 (2437170) waitforexitandrun opt-in -eac routing to start_protected_game.exe (default -NOEAC untouched)
 # Prints "run-game-valve-fallback: ok" or "run-game-valve-fallback: FAIL <what>".
 set -eu
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -11,7 +12,7 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/run-game-fallback.XXXXXX")
 trap 'rm -rf "$T"' EXIT
 
 mkdir -p "$T/share/bin" "$T/share/valve" "$T/opt/bin" \
-  "$T/opt/lib/wine/x86_64-windows" "$T/opt/lib/wine/i386-windows" \
+  "$T/opt/lib/wine/x86_64-windows" "$T/opt/lib/wine/i386-windows" "$T/opt/lib/wine/x86_64-unix" \
   "$T/opt/share/fonts/alt" "$T/opt/share/wine/fonts" \
   "$T/pfx/drive_c/windows/system32" "$T/pfx/drive_c/windows/syswow64" \
   "$T/pfx/drive_c/windows/Fonts" \
@@ -57,6 +58,14 @@ fi
 exit 0
 EOF
 chmod +x "$T/opt/bin/wine"
+cat > "$T/opt/lib/wine/x86_64-unix/wine-preloader" <<EOF
+#!/bin/sh
+printf '%s\n' "\$@" > "$T/preloader.argv"
+exit 0
+EOF
+chmod +x "$T/opt/lib/wine/x86_64-unix/wine-preloader"
+printf '#!/bin/sh\nexit 0\n' > "$T/opt/lib/wine/x86_64-unix/wine"
+chmod +x "$T/opt/lib/wine/x86_64-unix/wine"
 
 # Rewrite guest-only root paths in a temporary copy of run-game.sh so the exact script logic runs on macOS.
 sed \
@@ -182,6 +191,39 @@ grep -qx 'PROTON_EAC_RUNTIME=__UNSET__' "$T/wineboot.env" || fail="$fail wineboo
 grep -qx 'PROTON_EAC_RUNTIME=/custom/eac' "$T/probe.env" || fail="$fail eac-preserved"
 grep -qx 'SteamAppId=__UNSET__' "$T/probe.env" || fail="$fail non-steam-shortcut-unset"
 grep -qx 'MACNEUTRON_WINE_VERSION=10.5' "$T/probe.env" || fail="$fail wine-version-passthrough"
+
+# Case 4: SMITE 2 (2437170) waitforexitandrun opt-in -eac routing to start_protected_game.exe.
+printf 'stub-spg\n' > "$T/game/start_protected_game.exe"
+EXPECTED_SPG="Z:$(printf '%s' "$T/game/start_protected_game.exe" | tr / '\\')"
+run_wait_case() {
+  rm -f "$T/probe.env" "$T/wineboot.env" "$T/captured.reg" "$T/preloader.argv"
+  env -u PROTON_EAC_RUNTIME -u MACNEUTRON_WINE_VERSION -u MN_NON_STEAM_SHORTCUT -u FEX_X87REDUCEDPRECISION -u SteamAppId \
+    VERB=waitforexitandrun APPID=2437170 GAME_DIR="$T/game" \
+    EXE='Z:\mnt\games\SMITE 2\Windows\Hemingway.exe' HOME="$T/home" \
+    MN_CRASH_POLL=60 /bin/sh "$T/run-game.patched.sh" "$@"
+}
+
+# 4a: Default Steam launch (-NOEAC, even with PROTON_EAC_RUNTIME available) -> preserves Hemingway.exe and -NOEAC.
+run_wait_case -homedir=SMITE2Alpha -d3d12 -NOEAC
+grep -qxF 'Z:\mnt\games\SMITE 2\Windows\Hemingway.exe' "$T/preloader.argv" || fail="$fail smite2-4a-exe"
+grep -qxF -- '-homedir=SMITE2Alpha' "$T/preloader.argv" || fail="$fail smite2-4a-homedir"
+grep -qxF -- '-d3d12' "$T/preloader.argv" || fail="$fail smite2-4a-d3d12"
+grep -qxF -- '-NOEAC' "$T/preloader.argv" || fail="$fail smite2-4a-noeac"
+
+# 4b: Explicit -eac opt-in with PROTON_EAC_RUNTIME available -> routes to start_protected_game.exe, strips -NOEAC and -eac.
+run_wait_case -homedir=SMITE2Alpha -d3d12 -NOEAC -eac
+grep -qxF "$EXPECTED_SPG" "$T/preloader.argv" || fail="$fail smite2-4b-exe"
+grep -qxF -- '-homedir=SMITE2Alpha' "$T/preloader.argv" || fail="$fail smite2-4b-homedir"
+grep -qxF -- '-d3d12' "$T/preloader.argv" || fail="$fail smite2-4b-d3d12"
+! grep -qiFx -- '-noeac' "$T/preloader.argv" || fail="$fail smite2-4b-noeac-stripped"
+! grep -qiFx -- '-eac' "$T/preloader.argv" || fail="$fail smite2-4b-eac-stripped"
+
+# 4c: -eac opt-in without PROTON_EAC_RUNTIME -> strips -eac and preserves Hemingway.exe and -NOEAC.
+rm -rf "$T/share/eac-runtime" "$T/volumes/Proton EasyAntiCheat Runtime"
+run_wait_case -homedir=SMITE2Alpha -d3d12 -NOEAC -eac
+grep -qxF 'Z:\mnt\games\SMITE 2\Windows\Hemingway.exe' "$T/preloader.argv" || fail="$fail smite2-4c-exe"
+grep -qxF -- '-NOEAC' "$T/preloader.argv" || fail="$fail smite2-4c-noeac"
+! grep -qiFx -- '-eac' "$T/preloader.argv" || fail="$fail smite2-4c-eac-stripped"
 
 if [ -z "$fail" ]; then
   echo "run-game-valve-fallback: ok"

@@ -40,7 +40,7 @@ pub struct GameSettings {
     #[serde(rename = "metalHUD")]
     pub metal_hud: Option<bool>,
     /// DLSS answered by MetalFX (MACNEUTRON_DLSS): the game sees an NVIDIA GPU, and its DLSS option upscales with
-    /// MetalFX's temporal upscaler. nil/false: off.
+    /// NeutronTAA. nil/false: off.
     pub dlss: Option<bool>,
     /// Frame generation on MetalFX (MACNEUTRON_FRAMEGEN=1, adaptive in DXMT): a frame interpolated between each two the
     /// game renders, when it runs DLSS on MetalFX and generating doesn't hold it back. nil/false: off.

@@ -20,7 +20,7 @@ import shutil
 import subprocess
 import sys
 
-LEGS = ((("d3d9", "winemetal-pe", "nvngx", "nvapi", "d3d11", "d3d12"),
+LEGS = ((("d3d9", "winemetal-pe", "nvngx", "nvapi", "d3d11", "d3d12", "ffx"),
          ("d3d9/front-end",),
          ("aarch64-pc-windows-msvc", "arm64ec-pc-windows-msvc", "x86_64-pc-windows-msvc")),
         (("d3d9", "winemetal-pe", "d3d11", "d3d12"), ("d3d9/front-end",), ("i686-pc-windows-msvc",)),

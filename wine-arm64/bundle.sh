@@ -83,6 +83,8 @@ put "$DXMT_IN" translator "$R/DXMT/"
 # Direct3D 9 on Metal (D3D9 spec §4, DXMTRS's src/d3d9): its ARM64X d3d9.dll over Wine's among Wine's builtins
 # (DXMT's build marks it builtin; it runs on dxmt-core over winemetal.dll).
 put "$DXMT_IN" aarch64-windows/d3d9.dll "$R/lib/wine/aarch64-windows/"
+put "$DXMT_IN" aarch64-windows/amd_fidelityfx_dx12.dll "$R/lib/wine/aarch64-windows/"
+put "$DXMT_IN" aarch64-windows/amd_fidelityfx_upscaler_dx12.dll "$R/lib/wine/aarch64-windows/"
 # The CPU the runtime was built for and the features its code may use (build.sh: MACNEUTRON_CPU), for the launcher's
 # check; none for the generic build.
 [ ! -f "$B/wine-arm64-src/cpu" ] || cp "$B/wine-arm64-src/cpu" "$R/cpu"
@@ -340,7 +342,7 @@ git -C "$DXMT_TREE" merge-base --is-ancestor "$DXMT_COMMIT" HEAD \
 # and d3d9.dll imports winemetal.dll in both halves (Wine's own never does) and does not import mtld3d.dll; no
 # assertion code in the binaries (production_asserts); its licence.
 readobj="$(sh "$ROOT/dxmt/toolchain.sh")/llvm-readobj"
-for f in winemetal.dll d3d9.dll; do
+for f in winemetal.dll d3d9.dll amd_fidelityfx_dx12.dll amd_fidelityfx_upscaler_dx12.dll; do
   builtin "$R/lib/wine/aarch64-windows/$f" || die "$f lacks Wine's builtin marker"
   "$readobj" --coff-load-config "$R/lib/wine/aarch64-windows/$f" | LC_ALL=C /usr/bin/grep -q CHPEMetadata \
     || die "$f is no ARM64X image"
@@ -362,7 +364,9 @@ printf '%s\n' "$d3d9_imp" | LC_ALL=C /usr/bin/grep -qxF '    Name: winemetal.dll
 ! printf '%s\n' "$d3d9_imp" | LC_ALL=C /usr/bin/grep -qi 'Name: mtld3d\.dll' \
   || die "d3d9.dll still imports mtld3d.dll"
 production_asserts "$R/lib/wine/aarch64-windows/winemetal.dll" \
-  "$R/lib/wine/aarch64-windows/d3d9.dll"
+  "$R/lib/wine/aarch64-windows/d3d9.dll" \
+  "$R/lib/wine/aarch64-windows/amd_fidelityfx_dx12.dll" \
+  "$R/lib/wine/aarch64-windows/amd_fidelityfx_upscaler_dx12.dll"
 [ -f "$L/mtld3d/LICENSE" ] && [ -f "$L/mtld3d/crates/INDEX" ] || die "no licenses/mtld3d/LICENSE or crates/INDEX"
 # The Steam bridge (ship-base spec §7): an ARM64X Wine builtin (llvm-readobj prints a CHPEMetadata block only for a
 # hybrid image) and an arm64 unix side that needs nothing from ntdll.so it doesn't export; and a loader that may load

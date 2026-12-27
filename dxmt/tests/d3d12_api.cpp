@@ -274,11 +274,18 @@ static void Library(ID3D12RootSignature *root) {
     // it was given (guard bytes after the buffer stay untouched).
     ID3D12PipelineState *another = QuadPipeline(*gpu, root, vs, ps);
     std::atomic<bool> stop{false};
+    std::atomic<int> iter{0};
     std::thread storer([&] {
-        for (int k = 0; !stop; k++) lib->StorePipeline((L"s" + std::to_wstring(k)).c_str(), another);
+        for (int k = 0; !stop; k++) {
+            while (!stop && k > iter.load(std::memory_order_relaxed) * 2 + 16)
+                std::this_thread::yield();
+            if (stop) break;
+            lib->StorePipeline((L"s" + std::to_wstring(k)).c_str(), another);
+        }
     });
     int overflow = 0;
     for (int i = 0; i < 3000 && !overflow; i++) {
+        iter.store(i, std::memory_order_relaxed);
         SIZE_T n = lib->GetSerializedSize();
         std::vector<unsigned char> buffer(n + 64, 0x5a);
         lib->Serialize(buffer.data(), n);

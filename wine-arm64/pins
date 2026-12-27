@@ -4,7 +4,7 @@
 # owns it, via dxmt/toolchain.sh.
 WINE_REPO=https://github.com/Mac-Neutron/wine.git
 WINE_BRANCH=main
-WINE_COMMIT=b49316d815ee8cd4207f6e72504dbad43483e028
+WINE_COMMIT=6b2c977854fc52bf5e97cbde7c05999f0c5f1856
 # FEX, which runs x86_64 code on the arm64 Wine and in the VM: this one commit of our fork's main and its submodules.
 FEX_REPO=https://github.com/Mac-Neutron/FEX.git
 FEX_COMMIT=e64aad217ab220bfa37fdd2b91cf3eb6b4b4ac84

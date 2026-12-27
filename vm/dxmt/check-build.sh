@@ -36,6 +36,11 @@ for a in "x86_64-windows PE32+*x86-64*" "i386-windows PE32\ executable*80386*"; 
   [ "$(llvm-readobj --coff-imports "$D/$dir/d3d10core.dll" | awk '/^Import \{/ {s = 0} /Name:/ && !s {n = $2; s = 1} /Symbol:/ && n ~ /^D3D11.DLL$/ {print n ": " $2}')" = "D3D11.DLL: D3D11CoreCreateDevice" ] \
     || fail "$dir/d3d10core.dll's D3D11.DLL imports"
 done
+for n in amd_fidelityfx_dx12 amd_fidelityfx_upscaler_dx12; do
+  f="$D/x86_64-windows/$n.dll"
+  [ -f "$f" ] || fail "no $n.dll in $D/x86_64-windows"
+  [ "$(LC_ALL=C /usr/bin/grep -c 'Wine builtin DLL' "$f")" = 1 ] || fail "x86_64-windows/$n.dll lacks Wine's builtin marker"
+done
 unix=$(cd "$D" && find . -name '*-unix' -o -path '*-unix/*' | sed 's|^\./||' | LC_ALL=C sort | tr '\n' ' ')
 [ -z "$unix" ] || fail "unexpected Linux files in $D: $unix"
 # The C and C++ side of the guest is built with -DNDEBUG (tools/mingw-cc.sh env): no import of the C library's
