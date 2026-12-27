@@ -101,7 +101,7 @@ Also still true: shipping needs `ntdll.so`, `lib/wine` and the Homebrew librarie
 
 These leftovers are safe to delete: `verify/pfx-copy` and `verify/pfx-fresh` (1.2 GB each), and `verify/Old.app` (a second signed bundle with the same ID that is SIGKILLed on launch).
 
-Files are in /Users/chad/Documents/MacProton/build/arm64/entitled/verify:
+Files are in /Users/chad/Documents/Neutron/build/arm64/entitled/verify:
 - vrun.sh
 - x18v.c
 - x18v.exe

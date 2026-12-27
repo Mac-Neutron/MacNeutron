@@ -1509,7 +1509,7 @@ The §2 baseline trace may still be on disk.
 Run:
 
 ```bash
-B=/private/tmp/claude-501/-Users-chad-Documents-MacProton/b56e92d0-84e3-4072-a071-4c3ba8d09535/scratchpad/prof
+B=/private/tmp/claude-501/-Users-chad-Documents-Neutron/b56e92d0-84e3-4072-a071-4c3ba8d09535/scratchpad/prof
 for t in "$B"/metal*.trace; do echo "$t"; python3 dxmt/tools/gpu-trace.py "$t"; done
 ```
 

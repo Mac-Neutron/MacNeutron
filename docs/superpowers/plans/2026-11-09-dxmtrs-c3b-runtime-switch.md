@@ -230,7 +230,7 @@ breaks one goes to the step ledger and, when it changes the plan, into the repor
   heavy (no gate, build, VM boot, GPU work), ledger where it stopped; a killed gate run is void and reruns in full.
 - **Usage stop rule:** weekly usage checked between tasks; at 95% stop (state in the ledgers); at 90%+ only work that
   lands something already done.
-- **Names.** `$M` = `~/Documents/MacProton`, `$D` = `$M/build/wine-arm64-src/dxmt`, `$S` = `$M/build/c3b`, `$B` =
+- **Names.** `$M` = `~/Documents/Neutron`, `$D` = `$M/build/wine-arm64-src/dxmt`, `$S` = `$M/build/c3b`, `$B` =
   `$M/build`. DXMTRS integration worktree `$S/wt` (branch `c3b` from aa02c4b1), MacNeutron worktree `$S/wt-mn` (branch
   `c3b-mn` from 8d7db77). Lanes: `sh $S/lane.sh <lane>` cuts `$S/wt-<lane>` on `c3b-<lane>` from `c3b` (submodules
   filled read-only); `sh $S/integrate.sh <lane>` rebases, fast-forwards `c3b`, checks `git cherry` empty. A conflict in

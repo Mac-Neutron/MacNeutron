@@ -34,7 +34,7 @@ after R's rebase). It runs after 5a's Task 22 (main pushed, `step5w` handed off)
 `step5w` (P23). Task 0 Step 1 re-reads every path and line cited here, DXMTRS and MacNeutron (5c's plan by task and
 name: its line numbers move), and ledgers each that moved.
 
-Paths: `<M>` = `~/Documents/MacProton`, `$B` = `<M>/build`, `$D` = `$B/wine-arm64-src/dxmt`, `$S` =
+Paths: `<M>` = `~/Documents/Neutron`, `$B` = `<M>/build`, `$D` = `$B/wine-arm64-src/dxmt`, `$S` =
 `$B/step5b`, `$S5a` = `$B/step5a` (5a's kit), `$W` = `$B/eac-vm-work`, `$R` = `~/.rustup/toolchains`. Commands run
 from `<M>` unless a step says otherwise. Ledger: `.superpowers/sdd/2026-10-30-dxmtrs-step5b-d3d11/progress.md`.
 

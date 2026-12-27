@@ -48,7 +48,7 @@ lock is asked for by parity alone (map G).
   creates and never uploads). So **each lifted call has a read cell and a write cell in a row** (the table in
   the Appendix), and the arms key on what is set on a core device (`core_texture`, `on_core_device()`), never
   on a colour handle.
-- Every build, gate and `$D` checkout runs under `/usr/bin/lockf -k ~/Documents/MacProton/build/pipeline.lock`;
+- Every build, gate and `$D` checkout runs under `/usr/bin/lockf -k ~/Documents/Neutron/build/pipeline.lock`;
   no make in a worktree.
 - **Job scripts** live in `build/c4c/s3b/gates`, each copied from `build/c4c/s3/gates` and edited **before**
   its first run; a job that has run is never edited (a new job is a new file); jobs test committed tips.

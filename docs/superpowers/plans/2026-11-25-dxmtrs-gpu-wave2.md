@@ -4,11 +4,11 @@
 
 **Goal:** Cut SMITE 2 Jungle Practice `GPUTime` from `8.8–9.8 ms` to `< 8.33 ms` (locked `120 fps`) by implementing all six Approach B host-only GPU optimizations in Rust `DXMTRS` (`dxmt`, `d3d12`, `winemetal`), each gated by a default-ON `DXMT_D3D12_*` runtime escape hatch.
 
-**Architecture:** All changes live in the host native Rust `DXMTRS` workspace (`/Users/chad/Documents/MacProton/build/wine-arm64-src/dxmt`) and deploy strictly as native macOS dylibs (`vm/dxmt-native/build.sh` → `/Users/chad/Library/Application Support/MacNeutron/vm/dxmt/`). Independent optimizations (Settings, Compute PSO max-threads hint, Typed 32-bit UAV lossless + `RG11B10_FLOAT` clear, Concurrent Compute, Safe `Arc<QueryValues>` GPU-direct fence signals) land first, followed by Extended TBDR Render-Pass Merging, Encoder Overlap + Merge-With-Overlap, MetalFX Fast-Path, and full QA/deploy.
+**Architecture:** All changes live in the host native Rust `DXMTRS` workspace (`/Users/chad/Documents/Neutron/build/wine-arm64-src/dxmt`) and deploy strictly as native macOS dylibs (`vm/dxmt-native/build.sh` → `/Users/chad/Library/Application Support/MacNeutron/vm/dxmt/`). Independent optimizations (Settings, Compute PSO max-threads hint, Typed 32-bit UAV lossless + `RG11B10_FLOAT` clear, Concurrent Compute, Safe `Arc<QueryValues>` GPU-direct fence signals) land first, followed by Extended TBDR Render-Pass Merging, Encoder Overlap + Merge-With-Overlap, MetalFX Fast-Path, and full QA/deploy.
 
 **Tech Stack:** Rust (`1.100.0` workspace), Metal / MetalFX (`objc2-metal`), `dxmt-core`, `d3d12`, `winemetal-sys`, `winemetal-unix`, `tools/audit.sh`, `vm/dxmt-native/build.sh`.
 
-**Spec:** [2026-11-25-dxmtrs-gpu-wave2-design.md](file:///Users/chad/Documents/MacProton/docs/superpowers/specs/2026-11-25-dxmtrs-gpu-wave2-design.md)
+**Spec:** [2026-11-25-dxmtrs-gpu-wave2-design.md](file:///Users/chad/Documents/Neutron/docs/superpowers/specs/2026-11-25-dxmtrs-gpu-wave2-design.md)
 
 ## Global Constraints
 
@@ -32,7 +32,7 @@
 
 ## File Structure Map
 
-All paths below are relative to `/Users/chad/Documents/MacProton/build/wine-arm64-src/dxmt/`:
+All paths below are relative to `/Users/chad/Documents/Neutron/build/wine-arm64-src/dxmt/`:
 
 - `src/dxmt/src/settings.rs` (+ `settings/tests.rs`): Widen `Flags` to `u32`; add 6 default-ON Wave 2 flags.
 - `src/winemetal/unix/src/g4.rs` (+ `src/winemetal/sys/src/lib.rs`, `src/winemetal/unix/src/native_win32/abi.rs`): Factor `create_compute_pso`, export `wmt_native_new_compute_pipeline_state` with `maxTotalThreadsPerThreadgroup`.
@@ -558,7 +558,7 @@ Expected: PASS (0 failures, 0 audit errors).
 
 - [ ] **Step 1: Run complete DXMTRS static, lint, and unit test gates**
 
-Run (in `/Users/chad/Documents/MacProton/build/wine-arm64-src/dxmt`):
+Run (in `/Users/chad/Documents/Neutron/build/wine-arm64-src/dxmt`):
 1. `./tools/audit.sh`
 2. `cargo fmt --all -- --check`
 3. `cargo clippy --workspace --exclude mtld3d-tests --all-targets -- -D warnings`
@@ -571,7 +571,7 @@ Expected: All 7 commands exit 0 with 0 warnings and 0 failures.
 
 - [ ] **Step 2: Build host native DXMT dylibs (`vm/dxmt-native/build.sh`)**
 
-Run `vm/dxmt-native/build.sh` with the verified env (`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`, `AIRCONV_LLVM=/Users/chad/Documents/MacProton/build/wine-arm64-src/llvm23-arm64-nolto`, `TOOLCHAINS=com.apple.dt.toolchain.Metal.32023.921.5`, `AIRCONV_XCRUN=/usr/bin/xcrun`, `rustc +1.100.0` sysroot bin on `PATH`; retry with `BypassSandbox: true` only for cryptexd MetalToolchain if sandbox blocks).
+Run `vm/dxmt-native/build.sh` with the verified env (`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`, `AIRCONV_LLVM=/Users/chad/Documents/Neutron/build/wine-arm64-src/llvm23-arm64-nolto`, `TOOLCHAINS=com.apple.dt.toolchain.Metal.32023.921.5`, `AIRCONV_XCRUN=/usr/bin/xcrun`, `rustc +1.100.0` sysroot bin on `PATH`; retry with `BypassSandbox: true` only for cryptexd MetalToolchain if sandbox blocks).
 Expected: All native dylibs (`libwinemetal.dylib`, `libdxgi.dylib`, `libd3d11.dylib`, `libd3d12.dylib`, `libdxmt.dylib` / exact `vm/dxmt-native` outputs) compile cleanly and export `wmt_native_new_compute_pipeline_state` (verify with `nm -gU`).
 
 - [ ] **Step 3: Live M5 Pro GPU sanity check for lossless UAV same-family clears**

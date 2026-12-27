@@ -3,7 +3,7 @@
 - **Date:** 2026-10-02
 - **Status:** Approved 2026-10-03. Sub-project 1 implemented 2026-10-03: G1, G2, G3 and G5 pass and G4 is measured (`docs/testing/acceptance-arm64-wine.md`). Sub-projects 2 and 3 are done too (§2). Amended by `2026-10-04-macneutron-arm64-release-design.md` §13 on 2026-10-04: the first release is arm64-only.
 - **Builds on:**
-  - `2026-09-27-macproton-runtime-design.md` (tool folder, launcher, prefixes)
+  - `2026-09-27-neutron-runtime-design.md` (tool folder, launcher, prefixes)
   - `2026-09-28-macneutron-dxmt-fork-design.md` (our DXMT fork, `dxmt/` build layout)
 - **Evidence:** `docs/research/2026-10-02-native-arm64/`:
   - the stack map;

@@ -41,7 +41,7 @@ M2 §n; its §1.3 claim that a cube render target locks through staging is wrong
   reviews in `build/c4b3d/s1`. Builds and GPU jobs under the pipeline lock, `$D` and the main checkout restored by
   each job's trap. No make in a worktree. A job tests **committed** tips: commit before it starts.
 - Commands: cargo as `cargo test --offline --target aarch64-apple-darwin -p <crate>` after
-  `. build/c3/gates/env.sh; export MTLD3D_RUST=1.99.0 CARGO_TARGET_DIR=$HOME/Documents/MacProton/build/c4b3c/cargo`
+  `. build/c3/gates/env.sh; export MTLD3D_RUST=1.99.0 CARGO_TARGET_DIR=$HOME/Documents/Neutron/build/c4b3c/cargo`
   (d3d9-rt adds `--config 'target.aarch64-apple-darwin.rustflags=["-C","link-arg=-Wl,-undefined,dynamic_lookup"]'`);
   the mingw compilers at `build/dxmt-src/llvm-mingw-own/bin/`.
 - A refusal answers `D3DERR_NOTAVAILABLE`, logged once by name; rt tests use device handles no other test uses

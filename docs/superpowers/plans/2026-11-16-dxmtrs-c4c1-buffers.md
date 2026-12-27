@@ -44,7 +44,7 @@ bytes copied into the queue's staging ring at record time and blitted in API ord
 `docs/superpowers/plans/2026-11-11-dxmtrs-c4-d3d9-front-end.md` (C4c's line). Maps: `build/c4c/map.md` (cited as
 M §n), `build/c4/map2-sync-worklist.md` (W §n), `build/c4/map2-d3d11-template.md`, `build/c4/map2-deptrack.md`.
 Reviews: `build/c4c/s1/review-{1-design,2-core,3-exec}.md` (folded; dispositions at the end, cited as R1-R3).
-Ledger: `~/Documents/MacProton/.superpowers/sdd/2026-11-16-dxmtrs-c4c/progress.md`.
+Ledger: `~/Documents/Neutron/.superpowers/sdd/2026-11-16-dxmtrs-c4c/progress.md`.
 
 ## Global Constraints
 
@@ -78,13 +78,13 @@ Ledger: `~/Documents/MacProton/.superpowers/sdd/2026-11-16-dxmtrs-c4c/progress.m
 - Edits only in the worktrees `build/c4b3c/dx` (branch `c4c`, base DXMTRS main 82a588ba) and `build/c4b3c/mn`
   (branch `c4c-mn`, base MacNeutron main 342934a9), cargo target `build/c4b3c/cargo`; gate scripts in
   `build/c4c/s1/gates` (copied from 3d5's, state names `c4c1-*`), logs and reviews in `build/c4c/s1`. Builds and
-  GPU jobs as `caffeinate -i /usr/bin/lockf -k ~/Documents/MacProton/build/pipeline.lock sh <job>.sh > <job>.log
+  GPU jobs as `caffeinate -i /usr/bin/lockf -k ~/Documents/Neutron/build/pipeline.lock sh <job>.sh > <job>.log
   2>&1`, spelled out (zsh does not split a command held in a variable). No make in a worktree. A job tests
   **committed** tips (`DXTIP`/`MNTIP`); a job script that has run is never edited; each run takes its own folder.
   After a restart of the Mac the builder VM is started by hand with the two image shares
   (`build/vm-work/images`, `build/p/eac-vm-work/images`).
 - Commands: `. build/c3/gates/env.sh; export MTLD3D_RUST=1.99.0
-  CARGO_TARGET_DIR=$HOME/Documents/MacProton/build/c4b3c/cargo`; crate tests as `tools/rust-check.sh`'s test leg
+  CARGO_TARGET_DIR=$HOME/Documents/Neutron/build/c4b3c/cargo`; crate tests as `tools/rust-check.sh`'s test leg
   runs them; mingw compilers at `build/dxmt-src/llvm-mingw-own/bin/` (the row program's syntax check:
   `-std=c++17 -fsyntax-only -Wall -Wextra`, for x86_64, i686 and aarch64).
 - **Another session** (the C/C++ port: DXMTRS branch `c-rust`, MacNeutron `c-rust-mn`) shares the lock, the main

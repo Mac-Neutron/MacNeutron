@@ -71,7 +71,7 @@ the end, cited as R1-R3).
   a worktree. A job tests **committed** tips; a job script that has run is never edited (a changed job is a new
   file); each run of the per-task lane takes its own folder (`JT=jt3` ...).
 - Commands: `. build/c3/gates/env.sh; export MTLD3D_RUST=1.99.0
-  CARGO_TARGET_DIR=$HOME/Documents/MacProton/build/c4b3c/cargo`; crate tests as `tools/rust-check.sh`'s test leg
+  CARGO_TARGET_DIR=$HOME/Documents/Neutron/build/c4b3c/cargo`; crate tests as `tools/rust-check.sh`'s test leg
   runs them (the `dynamic_lookup` rustflags for d3d9-rt, dxmt-core and d3d11; `--features d3d11/front-end` for
   d3d11); mingw compilers at `build/dxmt-src/llvm-mingw-own/bin/`.
 - A refusal answers `D3DERR_NOTAVAILABLE`, logged once by name. rt tests use device handles no other test uses:

@@ -18,7 +18,7 @@
 - fex-tests rule (README): freestanding x86-64, prints `RESULT: PASS`/`FAIL`, passes on a real x86-64 kernel, fails without its patch, listed in `run-all.sh` and the README tables.
 - Builder runs: `sh eac-vm/builder.sh sync eac-vm/fex-tests fex-tests`; FEX built by `sh eac-vm/image/guest-stages.sh fex`; installed for tests with `sh eac-vm/builder.sh ssh 'sudo install -m 755 fex-linux/build/Bin/FEX fex-linux/build/Bin/FEXServer /usr/local/bin/ && sudo systemctl restart systemd-binfmt'`.
 - Images from committed sources only: `sh eac-vm/builder.sh sync eac-vm/image mn-image && sh eac-vm/builder.sh ssh 'sh mn-image/build.sh'`; `build/eac-vm-work/run-game.sh` equals `eac-vm/guest/run-game.sh` after any diagnostic.
-- AoE2 only via `open steam://rungameid/813780` with Steam already running; one VM at a time; menu = `is_menu.py` (scratchpad), never PNG size. Scratchpad tools: `launches3.sh <n> <label> [launcher copy]`, `is_menu.py`, `timeshots.sh`, `stats_dec.py`, `run-game.probeB.sh` (block naming), all in `/private/tmp/claude-501/-Users-chad-Documents-MacProton/7478e930-d11c-4271-8746-ea69c5da55ac/scratchpad`.
+- AoE2 only via `open steam://rungameid/813780` with Steam already running; one VM at a time; menu = `is_menu.py` (scratchpad), never PNG size. Scratchpad tools: `launches3.sh <n> <label> [launcher copy]`, `is_menu.py`, `timeshots.sh`, `stats_dec.py`, `run-game.probeB.sh` (block naming), all in `/private/tmp/claude-501/-Users-chad-Documents-Neutron/7478e930-d11c-4271-8746-ea69c5da55ac/scratchpad`.
 - Values: stub 16 bytes (`ldr TMP1, literal` / `b common` / 8-byte RIP), 8-aligned; `DiskCache::FormatVersion` 30 -> 31; `MAX_CODE_SIZE` 512 MiB.
 
 ## Review Focus

@@ -11,7 +11,7 @@
 
 **Tech Stack:** Swift 6.4 (tools-version 6.0), SwiftUI (MenuBarExtra, Window, Table, `fileImporter`), ServiceManagement (`SMAppService`), swift-testing, `hdiutil`.
 
-**Spec:** `docs/superpowers/specs/2026-09-27-macneutron-app-design.md` (builds on `2026-09-27-macproton-runtime-design.md`).
+**Spec:** `docs/superpowers/specs/2026-09-27-macneutron-app-design.md` (builds on `2026-09-27-neutron-runtime-design.md`).
 
 ## Global Constraints
 
@@ -125,10 +125,10 @@ Check: 40 s later, `grep "AppID 1062090" "$S/logs/content_log.txt" | tail -2` sh
 
 ---
 
-### Task 2: Rename MacProton → MacNeutron
+### Task 2: Rename Neutron → MacNeutron
 
 **Files:**
-- Rename: `Sources/MacProtonCore` → `Sources/MacNeutronCore`, `Sources/macproton` → `Sources/macneutron`, `Tests/MacProtonCoreTests` → `Tests/MacNeutronCoreTests`
+- Rename: `Sources/NeutronCore` → `Sources/MacNeutronCore`, `Sources/neutron` → `Sources/macneutron`, `Tests/NeutronCoreTests` → `Tests/MacNeutronCoreTests`
 - Modify (text): every tracked file under `Package.swift`, `Makefile`, `README.md`, `Sources`, `Tests` and `docs/testing`. The historical specs and plans in `docs/superpowers` are left as written.
 
 **Interfaces:**
@@ -139,29 +139,29 @@ Check: 40 s later, `grep "AppID 1062090" "$S/logs/content_log.txt" | tail -2` sh
 
 ```sh
 #!/bin/sh
-# Task 1 of the app plan: MacProton -> MacNeutron in code, tests, build files and user docs.
+# Task 1 of the app plan: Neutron -> MacNeutron in code, tests, build files and user docs.
 # Historical specs/plans under docs/superpowers are left as written.
 set -eu
-git mv Sources/MacProtonCore Sources/MacNeutronCore
-git mv Sources/macproton Sources/macneutron
-git mv Tests/MacProtonCoreTests Tests/MacNeutronCoreTests
+git mv Sources/NeutronCore Sources/MacNeutronCore
+git mv Sources/neutron Sources/macneutron
+git mv Tests/NeutronCoreTests Tests/MacNeutronCoreTests
 files=$(git ls-files Package.swift Makefile README.md Sources Tests docs/testing)
-sed -i '' -e 's/MacProtonCore/MacNeutronCore/g' -e 's/MacProton/MacNeutron/g' \
-          -e 's/macproton/macneutron/g' -e 's/MACPROTON_/MACNEUTRON_/g' $files
+sed -i '' -e 's/NeutronCore/MacNeutronCore/g' -e 's/Neutron/MacNeutron/g' \
+          -e 's/neutron/macneutron/g' -e 's/NEUTRON_/MACNEUTRON_/g' $files
 ```
 
 Run it from the repo root: `sh rename.sh && rm rename.sh`. Save the script to a temp path first, or paste its lines into the shell.
 
 - [ ] **Step 2: Confirm nothing was missed and everything passes**
 
-Run: `git grep -n -i macproton -- Sources Tests Package.swift Makefile README.md docs/testing; swift test 2>&1 | tail -1`
+Run: `git grep -n -i neutron -- Sources Tests Package.swift Makefile README.md docs/testing; swift test 2>&1 | tail -1`
 Expected: no `git grep` output, then `Test run with 69 tests in 0 suites passed`.
 
 - [ ] **Step 3: Commit**
 
 ```bash
 git add -A
-git commit -m "refactor: rename MacProton to MacNeutron"
+git commit -m "refactor: rename Neutron to MacNeutron"
 ```
 
 ---

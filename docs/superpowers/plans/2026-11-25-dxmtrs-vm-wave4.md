@@ -1,10 +1,10 @@
 # DXMTRS + VM Bridge Wave 4 Implementation Plan
 
-> **For agentic workers:** Track 1 (`build/wine-arm64-src/dxmt`) and Track 2 (`MacProton/vm/{metal,d3d,guest}`) modify completely disjoint trees and execute in parallel. Every Critical/Major/Minor finding from the Builder Check Review is mandatory. Do NOT run `git commit` or `git push`.
+> **For agentic workers:** Track 1 (`build/wine-arm64-src/dxmt`) and Track 2 (`Neutron/vm/{metal,d3d,guest}`) modify completely disjoint trees and execute in parallel. Every Critical/Major/Minor finding from the Builder Check Review is mandatory. Do NOT run `git commit` or `git push`.
 
 **Goal:** Eliminate the 3 live-measured SMITE 2 bottlenecks (`42.2` CBs/f + `24.1/f` CPU-deferred fences + timestamp wraparound; `65–104/f` full GPU joins + `71/f` null encoders + `7/f` Lobby refused clear folds; `490/f` VM exits + `308/f` global `submit_lock` drains) to achieve locked 120 fps (`GPUTime < 8.33 ms`, `RenderThreadTime < 8.33 ms`) with **zero Linux VM EROFS disk-image rebuilds**.
 
-**Design Spec:** [2026-11-25-dxmtrs-vm-wave4-design.md](file:///Users/chad/Documents/MacProton/docs/superpowers/specs/2026-11-25-dxmtrs-vm-wave4-design.md)
+**Design Spec:** [2026-11-25-dxmtrs-vm-wave4-design.md](file:///Users/chad/Documents/Neutron/docs/superpowers/specs/2026-11-25-dxmtrs-vm-wave4-design.md)
 
 ---
 
@@ -130,7 +130,7 @@
 
 ---
 
-## Track 2: `vm/d3d`, `vm/metal`, `vm/guest` (`MacProton`)
+## Track 2: `vm/d3d`, `vm/metal`, `vm/guest` (`Neutron`)
 
 ### Step 2.1 (Task 4): Host `macneutron-vm` Contention & Submit-Drain Fixes (Tier 1)
 **Files:**

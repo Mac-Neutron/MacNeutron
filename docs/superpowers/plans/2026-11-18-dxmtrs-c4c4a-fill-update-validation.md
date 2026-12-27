@@ -54,9 +54,9 @@ to succeed and Wine counts them as failures (R3 f13).
   render target stay CPU-authoritative (their core texture is an upload of their staging), because the core
   cannot read a non-target texture back. 4a's `ColorFill` of a plain surface is a staging fill; 4b's
   plain-to-plain copy has to keep it.
-- Every build, gate and `$D` checkout runs under `/usr/bin/lockf -k ~/Documents/MacProton/build/pipeline.lock`;
+- Every build, gate and `$D` checkout runs under `/usr/bin/lockf -k ~/Documents/Neutron/build/pipeline.lock`;
   no make in a worktree. **No implementer runs `dxmt/toolchain.sh`**; the compiler is
-  `~/Documents/MacProton/build/dxmt-src/llvm-mingw-own/bin`.
+  `~/Documents/Neutron/build/dxmt-src/llvm-mingw-own/bin`.
 - **Job scripts** live in `build/c4c/s4a/gates`, each copied from `build/c4c/s3b/gates` and edited **before**
   its first run; a job that has run is never edited and **a rerun is a new job name** (`ja2.sh`, `JT=jt3b`;
   `jt.sh` reads `J=${JT:?}`), so no run's evidence is overwritten (R3 f14); jobs test committed tips. Before

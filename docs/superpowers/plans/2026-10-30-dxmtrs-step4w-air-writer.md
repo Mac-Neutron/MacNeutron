@@ -43,7 +43,7 @@ Format follows `2026-10-30-dxmtrs-step3-d3d10core-dxgi.md` and `2026-10-30-dxmtr
 method is in `2026-10-29-dxmtrs-phase0.md` Tasks 3-4.
 
 **Paths:**
-- `$M` = `~/Documents/MacProton`.
+- `$M` = `~/Documents/Neutron`.
 - `$W` = `$M/build/step4/w` (4-D7: every output under `build/step4`).
 - `$F` = `$M/build/forks/llvm-project` (origin `Mac-Neutron/llvm-project`).
 - `$FW` = `$W/llvm-src`: `$F`'s integration worktree on `air-23`, and the source of the in-tree build.

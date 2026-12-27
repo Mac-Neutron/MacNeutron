@@ -38,7 +38,7 @@ Under `runtime.mode = core`, with mtld3d's answers and rules:
   Every refusal this slice lifts is lifted in the commit that puts the core arm in front of that path, and in
   no other. (`backbuffer_handle()` and `live_color_handle()` do not panic: they read fields that are null for
   every surface of a core device, which is what makes an unarmed path take the wrong branch silently.)
-- Every build, gate and `$D` checkout runs under `/usr/bin/lockf -k ~/Documents/MacProton/build/pipeline.lock`;
+- Every build, gate and `$D` checkout runs under `/usr/bin/lockf -k ~/Documents/Neutron/build/pipeline.lock`;
   no make in a worktree.
 - **Job scripts** live in `build/c4c/s3/gates`, each copied from `build/c4c/s2b/gates` and edited **before** its
   first run; a job that has run is never edited (a new job is a new file); jobs test committed tips. **Before

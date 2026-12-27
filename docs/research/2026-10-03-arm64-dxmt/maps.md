@@ -1,7 +1,7 @@
 ### build
 The ARM64X build works. With one source fix, the full DXMT D3D12-on build succeeds against our wine.app. That fix is replacing `__rdtsc` in `d3d12_stats.cpp`, which I made in a copy under sp2-explore. 107 of the 108 PE objects compile unchanged.
 
-Scope: I went past "configure only" and ran a full build. Everything is under `/Users/chad/Documents/MacProton/build/arm64/sp2-explore/`:
+Scope: I went past "configure only" and ran a full build. Everything is under `/Users/chad/Documents/Neutron/build/arm64/sp2-explore/`:
 - `probe/`: macro and `-marm64x` probes.
 - `arm64x-x86llvm/`: configure against the x86_64 LLVM, plus the per-object PE compile.
 - `arm64x/`: configure against the arm64 LLVM, plus the `winemetal.so` link.
@@ -14,7 +14,7 @@ Nothing tracked was edited, and nothing under `build/dxmt*`, `build/wine-arm64*`
 
 **(1) Cross file and flags**
 - **The cross file already exists (VERIFIED).** It is `build/dxmt-src/dxmt/build-arm64ec.txt`, from upstream commits 7ef5d9c and 3b78076 (Feifan He, both ancestors of our pin 1fba8d2). It sets `c/cpp/ar/strip/windres = arm64ec-w64-mingw32-*`, `c_args/cpp_args/c_link_args/cpp_link_args = ['-marm64x']`, and host `cpu_family='aarch64'`.
-- **The command I ran (VERIFIED):** `PATH=build/dxmt-src/llvm-mingw/bin:$PATH meson setup <dir> build/dxmt-src/dxmt --cross-file build/dxmt-src/dxmt/build-arm64ec.txt --buildtype release --strip --prefix <dir>-install -Dwine_builtin_dll=false -Denable_d3d12=true -Dwine_install_path=/Users/chad/Documents/MacProton/build/wine-arm64/wine.app/Contents/Resources -Dnative_llvm_path=<arm64 LLVM prefix>`. Configure returned 0 and found winecrt0, ntdll, dbghelp and wine.app's `bin/winebuild`, with 15 targets. The toolchain is clang 23.1.1 (llvm-mingw 20260908).
+- **The command I ran (VERIFIED):** `PATH=build/dxmt-src/llvm-mingw/bin:$PATH meson setup <dir> build/dxmt-src/dxmt --cross-file build/dxmt-src/dxmt/build-arm64ec.txt --buildtype release --strip --prefix <dir>-install -Dwine_builtin_dll=false -Denable_d3d12=true -Dwine_install_path=/Users/chad/Documents/Neutron/build/wine-arm64/wine.app/Contents/Resources -Dnative_llvm_path=<arm64 LLVM prefix>`. Configure returned 0 and found winecrt0, ntdll, dbghelp and wine.app's `bin/winebuild`, with 15 targets. The toolchain is clang 23.1.1 (llvm-mingw 20260908).
 - **The output is ARM64X despite the file name (VERIFIED).** `-marm64x` makes the driver run two compiles, one for aarch64 and one for arm64ec, and embed the second in a `.obj.arm64ec` section. All six outputs are ARM64X: `winemetal.dll`, `d3d11`, `d3d10core`, `dxgi`, `d3d12` and `dxmt-replay.exe`. Their raw machine field is 0xAA64, the same as Wine's own `aarch64-windows/d3d11.dll`.
 - **Pure ARM64EC (INFERRED).** Dropping `-marm64x` would give EC-only DLLs that load only in EC processes.
 - **Why `__rdtsc` went unnoticed (VERIFIED).** Upstream CI's arm64ec jobs never pass `-Denable_d3d12` (`.github/workflows/ci.yml`, `build-clang-*-arm64ec-windows-cross`). The `__rdtsc` came in with our commit d245c13.
@@ -82,13 +82,13 @@ The arm64ec compile defines `__x86_64__`, `__amd64__` and `__arm64ec__`, but not
 
 **Lead on the second blocker (outside this task):** 3Shain's Wine 8.16 `winemac.so` exports `_macdrv_functions`, `_get_win_data` and `_macdrv_view_create_metal_view`. Wine 11.19's exports only `___wine_unix_call_funcs` and `___wine_unix_call_wow64_funcs` (both VERIFIED). The shim is runtime-only.
 
-Logs are in `/Users/chad/Documents/MacProton/build/arm64/sp2-explore/`:
+Logs are in `/Users/chad/Documents/Neutron/build/arm64/sp2-explore/`:
 - `configure-x86llvm.log`, `configure-arm64.log`, `cfg-winebuild.log`
 - `d3d12_stats.log`, `pe-objs.log`, `native.log`
 - `full.log`, `llvm-arm64.log`
 
 ### window
-I've written the smallest Wine patch that should let DXMT present on 11.19, and checked that it builds and exports the table DXMT looks for. Whether DXMT actually draws on arm64 is still untested, because no arm64 DXMT build exists yet. The patch is `/Users/chad/Documents/MacProton/build/arm64/sp2-explore/window/0013-winemac.drv-Export-macdrv_functions-so-DXMT-can-present.patch` (135 lines added, 1 removed; `git apply --check` is clean on wine-arm64-src d368103).
+I've written the smallest Wine patch that should let DXMT present on 11.19, and checked that it builds and exports the table DXMT looks for. Whether DXMT actually draws on arm64 is still untested, because no arm64 DXMT build exists yet. The patch is `/Users/chad/Documents/Neutron/build/arm64/sp2-explore/window/0013-winemac.drv-Export-macdrv_functions-so-DXMT-can-present.patch` (135 lines added, 1 removed; `git apply --check` is clean on wine-arm64-src d368103).
 
 ## How DXMT attaches to a window (all VERIFIED)
 - **Windows side:** `d3d11_swapchain.cpp:135` and `d3d12_swapchain.cpp:177` call `CreateMetalViewFromHWND` (`winemetal_thunks.c:715`, unix call 72, hwnd passed as a uint64). Release is `d3d11_swapchain.cpp:210` / `d3d12_swapchain.cpp:233` (unix call 73). `nextDrawable` is called from a Windows thread via a unix call (`dxmt_presenter.cpp:159`).
@@ -171,7 +171,7 @@ How it behaves:
 - **Holding the lock across two main-thread round trips:** same as Wine 8.16 and CrossOver. An optional hardening is to copy the fields, unlock, and make release just `free`.
 - **Not D3DMetal-compatible:** the 10-slot table omits D3DMetal's 24 slots, which matters only if the x86_64 stack moves to Wine 11.19.
 
-Files are in `/Users/chad/Documents/MacProton/build/arm64/sp2-explore/window/`:
+Files are in `/Users/chad/Documents/Neutron/build/arm64/sp2-explore/window/`:
 - 0013-winemac.drv-Export-macdrv_functions-so-DXMT-can-present.patch
 - build.sh
 - dlsym_test.c
@@ -419,7 +419,7 @@ wine.app/Contents/Resources/DXMT/{version,COPYING.LIB,LICENSE,LICENSE.OLD}
   - Any shipping path must run `dxmt/published.sh <clone> <commit>` (Makefile:79) for the commit inside wine.app.
 
 ## Experiments
-All under `/Users/chad/Documents/MacProton/build/arm64/sp2-explore/`:
+All under `/Users/chad/Documents/Neutron/build/arm64/sp2-explore/`:
 - `seal/` — adding files after signing breaks verify.
 - `rpath/` — the `@rpath/winemac.so` test, working and failing cases.
 - `layout/` — the proposed layout, re-signed, passes verify.
@@ -427,11 +427,11 @@ All under `/Users/chad/Documents/MacProton/build/arm64/sp2-explore/`:
 Nothing tracked, nothing in `build/dxmt*` or `build/wine-arm64*`, and nothing in the installed tool folder was modified.
 
 ### upstream
-Upstream DXMT already builds an ARM64X Windows side and an arm64 `winemetal.so`, and that output runs on CrossOver 27 Preview. The only missing piece for SP2 is the winemac export. Nothing was built, downloaded or modified. I created the empty `/Users/chad/Documents/MacProton/build/arm64/sp2-explore/`.
+Upstream DXMT already builds an ARM64X Windows side and an arm64 `winemetal.so`, and that output runs on CrossOver 27 Preview. The only missing piece for SP2 is the winemac export. Nothing was built, downloaded or modified. I created the empty `/Users/chad/Documents/Neutron/build/arm64/sp2-explore/`.
 
 Local evidence comes from:
-- `/Users/chad/Documents/MacProton/build/dxmt-src/dxmt`, where `origin/main` is the chadouming fork's main. It was fetched 2026-10-02 and is level with upstream `7c8dee1`.
-- `/Users/chad/Documents/MacProton/build/wine-arm64-src/{wine,wine-build}`, which is Wine 11.19 (`455e350`, 2026-10-02) plus the SP1 patches.
+- `/Users/chad/Documents/Neutron/build/dxmt-src/dxmt`, where `origin/main` is the chadouming fork's main. It was fetched 2026-10-02 and is level with upstream `7c8dee1`.
+- `/Users/chad/Documents/Neutron/build/wine-arm64-src/{wine,wine-build}`, which is Wine 11.19 (`455e350`, 2026-10-02) plus the SP1 patches.
 
 ## 1. Does upstream 3Shain/dxmt build ARM64EC/ARM64X?
 **Yes, in CI since March 2026. No tagged release contains it.**

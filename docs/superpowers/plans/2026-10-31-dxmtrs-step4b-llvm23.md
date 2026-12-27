@@ -28,7 +28,7 @@ run once, then one fix pass, then the benches with the maintainer's go-ahead, th
 - 5b's plan (`2026-10-30-dxmtrs-step5b-d3d11.md`, P2, P3 and P24: the key coordination).
 
 **Paths** (home is `~`):
-- `$M` = `~/Documents/MacProton`, `$B` = `$M/build`, `$SRC` = `$B/wine-arm64-src`, `$D` = `$SRC/dxmt` (the pipeline's
+- `$M` = `~/Documents/Neutron`, `$B` = `$M/build`, `$SRC` = `$B/wine-arm64-src`, `$D` = `$SRC/dxmt` (the pipeline's
   DXMTRS checkout; never edited, checked out only inside a lock job).
 - `$S` = `$B/step4` (4a's folder: `base/`, `corpus/`, `bin/base-0439fa9`, `llvm15`); `$W` = `$S/w` (4W's folder:
   `llvm23/` is the installed LLVM 23 with tools, `in/`, `t/`, `reports/`); `$B4` = `$S/b` (this plan's scratch).

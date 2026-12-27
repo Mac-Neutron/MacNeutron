@@ -1,6 +1,6 @@
 # Interface digest: the dev check scripts (sub-project 5, §8.1, §8.2, §9 L1-L6)
 
-Code at `69f0e4f` (main). All paths relative to `/Users/chad/Documents/MacProton`. Read-only survey; nothing built or run.
+Code at `69f0e4f` (main). All paths relative to `/Users/chad/Documents/Neutron`. Read-only survey; nothing built or run.
 
 ## 0. Cross-cutting facts the plan writer needs
 

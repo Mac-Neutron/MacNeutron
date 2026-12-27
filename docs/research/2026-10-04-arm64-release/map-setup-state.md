@@ -1,6 +1,6 @@
 # Sub-project 5 map: setup, state and UI
 
-Reader: setup/state/UI area. Read-only. Repo `/Users/chad/Documents/MacProton`, HEAD `95f8883`. All paths are relative to the repo unless absolute. Line numbers are from the files as of that commit.
+Reader: setup/state/UI area. Read-only. Repo `/Users/chad/Documents/Neutron`, HEAD `95f8883`. All paths are relative to the repo unless absolute. Line numbers are from the files as of that commit.
 
 Summary: the Swift side knows about exactly one runtime, the Rosetta tool folder (`ToolLayout`), and assumes it all the way through. That covers setup, preflight, prefix identity, the Steam bridge, DXMT install, the per-game UI and Steam Play mode's own Rosetta gate. nothing in `Sources/` refers to wine.app, `aarch64` or `MACNEUTRON_ARM64` (`grep -rn -E 'wine\.app|aarch64|MACNEUTRON_ARM64' Sources` matches only `wine.appending(...)` in `DXMTInstaller.swift:75,80`). `wine-arm64/check.sh` is the only code that installs it, prepares a prefix for it and runs it. Its recipe is the template the launcher has to take over.
 

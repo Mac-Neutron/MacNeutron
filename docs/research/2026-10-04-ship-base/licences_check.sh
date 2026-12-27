@@ -3,7 +3,7 @@
 # Fails, naming each gap, unless every notice the shipped binaries need is in the bundle. Read-only.
 # ponytail: a flat path list, no manifest format; add one when a second bundle needs the same list.
 set -u
-ROOT=/Users/chad/Documents/MacProton
+ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
 APP=${1:-$ROOT/build/wine-arm64/wine.app}
 R="$APP/Contents/Resources"
 L="$R/licenses"

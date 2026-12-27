@@ -1,6 +1,6 @@
 # SP5 interface digest: Swift launcher core (MacNeutronCore)
 
-Repo `/Users/chad/Documents/MacProton` at `69f0e4f` (+ the spec's working-tree edit). Read-only. The spec,
+Repo `/Users/chad/Documents/Neutron` at `69f0e4f` (+ the spec's working-tree edit). Read-only. The spec,
 `docs/superpowers/specs/2026-10-04-macneutron-arm64-release-design.md`, is the authority. Paths are relative to the repo.
 Covers spec §3.1-3.8, §3.10 and §5.1 for `Sources/MacNeutronCore/{ToolLayout,Launcher,LaunchEnvironment,GraphicsBackend,
 GameSettings,CompatContext,Preflight,PrefixManager,SteamBridge,ShaderPrecache,LauncherLog,ProcessRunner,Verb,OrphanPrefixes}.swift`

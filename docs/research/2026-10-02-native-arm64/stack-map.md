@@ -139,7 +139,7 @@
 | README.md:39 | 461 MB | ARM64 TWIN | |
 | README.md:58 | `MACNEUTRON_NO_MSYNC` | NEUTRAL | msync rule |
 | README.md:104-105 | lsteamclient "built by the runtime" | ARM64 TWIN | `arm64-1117` carries `dlls/lsteamclient` (275 entries; citi94: 404) (V, api.github.com 2026-10-02) |
-| docs/.../2026-09-27-macproton-runtime-design.md:71 | tool name must not contain `arm64` | NEUTRAL | Constrains how a second compat tool is named |
+| docs/.../2026-09-27-neutron-runtime-design.md:71 | tool name must not contain `arm64` | NEUTRAL | Constrains how a second compat tool is named |
 
 **Tests to delete or rewrite (V):**
 - Whole files:
@@ -183,7 +183,7 @@
   - dappermint/FEX `main` = `4efc3abc8aca` (2026-08-26)
 - **Session 1cf87734's files** (`layers/up` = 3Shain/dxmt fb45156, and others) also sit in a scratchpad. Expect them to be cleaned up too.
 
-**Resume recipe** (V from the spike transcript). Build in `$WD=/Users/chad/Documents/MacProton/build/arm64` (gitignored, durable), not in a scratchpad.
+**Resume recipe** (V from the spike transcript). Build in `$WD=/Users/chad/Documents/Neutron/build/arm64` (gitignored, durable), not in a scratchpad.
 
 ```sh
 T=<toolchain bin>   # try the repo's build/dxmt-src/llvm-mingw/bin (20260908) first (untested, I); fall back to 20260922

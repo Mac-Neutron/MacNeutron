@@ -184,7 +184,7 @@ Some evidence comes from a scratch deps build that an earlier reviewer left in `
 - **Homebrew's `libgnutls.30`:** it names 8 `/opt/homebrew` dependencies.
 - **Pins:** the tarball SHA-256 values match the pins.
 
-Probe files: `/private/tmp/claude-501/-Users-chad-Documents-MacProton/4df1af36-0116-433f-917f-5078e899b9af/scratchpad/sp3-review/` (`gt.tv3`, `ntdll.dis`, `lic2.out`, `cx_msync.c`, `cx_server_msync.c`, `gt_trial_exports.txt`, `ft_trial_exports.txt`).
+Probe files: `/private/tmp/claude-501/-Users-chad-Documents-Neutron/4df1af36-0116-433f-917f-5078e899b9af/scratchpad/sp3-review/` (`gt.tv3`, `ntdll.dis`, `lic2.out`, `cx_msync.c`, `cx_server_msync.c`, `gt_trial_exports.txt`, `ft_trial_exports.txt`).
 
 ## feasibility
 # Ship-base Wine spec (sub-project 3): feasibility re-check
@@ -199,7 +199,7 @@ The spec can't be completed as written in three places:
 **Side effects of this re-check (please clean up):**
 - My T3 re-run wrote a third crash report: `~/Library/Logs/DiagnosticReports/t3-2026-10-04-080145.ips`. The two from the first review are still there. All three can be deleted.
 - One `git show` in `build/arm64/crossover/wine` used a malformed ref (a zsh `:s` modifier problem). Git tried a lazy fetch from the clone's remote, which failed (`not our ref`). After that I set `GIT_NO_LAZY_FETCH=1`.
-- Probe files are in `/private/tmp/claude-501/-Users-chad-Documents-MacProton/4df1af36-0116-433f-917f-5078e899b9af/scratchpad/sp3-review/` (`gt.tv2`, `sk-int/`).
+- Probe files are in `/private/tmp/claude-501/-Users-chad-Documents-Neutron/4df1af36-0116-433f-917f-5078e899b9af/scratchpad/sp3-review/` (`gt.tv2`, `sk-int/`).
 
 ## Findings, most serious first
 

@@ -238,7 +238,7 @@ breaks one goes to the step ledger and, when it changes the plan, into the repor
   run nothing heavy, ledger where it stopped; a killed run is void and reruns in full.
 - **Usage stop rule:** weekly usage checked between tasks; at 95% stop (state in the ledgers); at 90%+ only work that
   lands something already done.
-- **Names.** `$M` = `~/Documents/MacProton`, `$D` = `$M/build/wine-arm64-src/dxmt`, `$S` = `$M/build/c3c`, `$B` =
+- **Names.** `$M` = `~/Documents/Neutron`, `$D` = `$M/build/wine-arm64-src/dxmt`, `$S` = `$M/build/c3c`, `$B` =
   `$M/build`. Integration worktree `$S/wt` (DXMTRS `c3c` from b4da41c5), `$S/wt-mn` (MacNeutron `c3c-mn` from 47a8c26).
   Lanes: `sh $S/lane.sh <lane>` cuts `$S/wt-<lane>` on `c3c-<lane>` from `c3c` (submodules filled read-only); `sh
   $S/integrate.sh <lane>` rebases, fast-forwards `c3c`, checks `git cherry` empty. A conflict in `Cargo.lock` or

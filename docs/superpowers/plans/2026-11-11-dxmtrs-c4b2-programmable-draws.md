@@ -331,7 +331,7 @@ into `allocate_argument_buffer` and `WmtcmdRenderDrawIndexed { base_vertex: 0, i
   lines (a "no line" row is a broken run, not RED), the triangle rows pass. Expected: default `d3d9-check: ok`; core
   `d3d9-check: FAIL` naming `shaders-<the 22 rows>` and `shaders-runtime`. A row mtld3d fails is a wrong expectation
   (fixed in a follow-up commit, re-run) or an mtld3d bug (ledgered, dropped from the parity set, named in the final
-  message). Keep this build's ARM64X `d3d9.dll` and `mtld3d.dll` in `$HOME/Documents/MacProton/build/c4/red-b2/`.
+  message). Keep this build's ARM64X `d3d9.dll` and `mtld3d.dll` in `$HOME/Documents/Neutron/build/c4/red-b2/`.
 
 ### Task 4: the front end on the core (`src/d3d9/src`)
 
@@ -379,7 +379,7 @@ ShaderStage) -> Result<(ParsedShader, CoreShaderMeta, ShaderCode), i32>` (intern
   conformance default, loopback, facade, licences) plus the plain `d3d9.dll`'s imports and section sizes as `main`'s,
   and `d3d9-check` default and msl with the shader rows.
 - [ ] Job B (`DXMT_D3D9_CORE=1`; `cargo build --release` first): `d3d9-check` core lane, every row green; the mutation
-  RED without a rebuild (`MTLD3D_PE=$HOME/Documents/MacProton/build/c4/red-b2`: 22 shader FAIL lines, triangle rows
+  RED without a rebuild (`MTLD3D_PE=$HOME/Documents/Neutron/build/c4/red-b2`: 22 shader FAIL lines, triangle rows
   pass); Mac bench mtld3d vs core, `ff` and `prog`, 0 and 600 frames, each with `debug.presentOccluded=true`, its
   runtime proven, no refusal or `does not build` line, its `mode` checked, into `build/c4/probe-b2.md`. The 10% line
   (CPU(600) − CPU(0) per frame, core vs mtld3d, same lane) on `prog`; `ff`'s core/mtld3d ratio in this job against

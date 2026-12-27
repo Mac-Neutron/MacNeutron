@@ -566,7 +566,7 @@ be run by hand from the frozen reference.
 - **§2 row 9:** folded into row 5 (GPTK, DXVK, the AVX switch and the Rosetta preflight are deleted there).
 - **§11:** the notarization risk points to R0.
 
-**Status lines added to earlier documents:** `2026-09-27-macproton-runtime-design.md`,
+**Status lines added to earlier documents:** `2026-09-27-neutron-runtime-design.md`,
 `2026-09-27-macneutron-app-design.md`, `2026-09-28-macneutron-metalfx-design.md`,
 `2026-09-28-macneutron-metalfx-upscaler-design.md`, `2026-09-28-macneutron-steam-bridge-design.md` and
 `2026-09-28-macneutron-dxmt-fork-design.md` get "Superseded in part by `2026-10-04-macneutron-arm64-release-design.md`

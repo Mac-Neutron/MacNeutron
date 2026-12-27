@@ -38,7 +38,7 @@ R's layout as `stepR-layout` dcf027f has it, step 3's and 5a's plans assumed lan
 `step5w`) and 4a's `airconv-ir` API as its Task P1 states it. Task 0 Step 1 records every head actually rebased onto
 and re-reads every path and line cited here, ledgering each that moved.
 
-Paths: `<M>` = `~/Documents/MacProton`, `$B` = `<M>/build`, `$D` = `$B/wine-arm64-src/dxmt`, `$S` =
+Paths: `<M>` = `~/Documents/Neutron`, `$B` = `<M>/build`, `$D` = `$B/wine-arm64-src/dxmt`, `$S` =
 `$B/step5c`, `$W` = `$B/eac-vm-work`, `$A` = `$B/wine-arm64/wine.app/Contents/Resources`, `$R` = `~/.rustup/toolchains`,
 `C/` = `src/d3d12/` in a DXMTRS tree. Ledger: `.superpowers/sdd/2026-10-30-dxmtrs-step5c-d3d12/progress.md`.
 

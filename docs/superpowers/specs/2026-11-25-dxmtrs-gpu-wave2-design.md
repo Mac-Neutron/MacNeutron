@@ -42,8 +42,8 @@ Rather than rolling back our major stack upgrades (Rust `DXMTRS`, LLVM 23 `airco
 
 ## 3. Constraints
 
-1. **Host-only native build**: Changes live in `/Users/chad/Documents/MacProton/build/wine-arm64-src/dxmt` (`src/d3d12`, `src/dxmt`, `src/winemetal`) and are built via `vm/dxmt-native/build.sh`. `winemetal.dll` inside the guest VM is NOT rebuilt; wire structs in `winemetal/wire` must remain byte-for-byte compatible.
-2. **Existing uncommitted Wave 1 work**: Both `MacProton` and `dxmt` working trees contain live-verified Wave 1 changes. Build directly on top of them without reverting Wave 1 or touching `/Applications/MacNeutron.app`.
+1. **Host-only native build**: Changes live in `/Users/chad/Documents/Neutron/build/wine-arm64-src/dxmt` (`src/d3d12`, `src/dxmt`, `src/winemetal`) and are built via `vm/dxmt-native/build.sh`. `winemetal.dll` inside the guest VM is NOT rebuilt; wire structs in `winemetal/wire` must remain byte-for-byte compatible.
+2. **Existing uncommitted Wave 1 work**: Both `Neutron` and `dxmt` working trees contain live-verified Wave 1 changes. Build directly on top of them without reverting Wave 1 or touching `/Applications/MacNeutron.app`.
 3. **Shader cache preservation**: Do not touch `dxmt-translator` or change shader IR/metallib output; all six optimizations operate at the Metal encoding, pipeline descriptor, texture allocation, and synchronization layers so existing cached shaders benefit immediately.
 4. **DXMT repository conventions**: Must pass `tools/audit.sh`, `cargo fmt --check`, `cargo clippy --workspace --exclude mtld3d-tests --all-targets -- -D warnings`, and all unit tests in `d3d12`, `dxmt-core`, `winemetal`, and `winemetal-unix`.
 5. **Runtime escape hatches**: Every one of the six optimizations defaults to ON and can be individually disabled via an environment variable parsed in `dxmt_core::settings::Settings` (or `queue::order::serial_from_env` for overlap) following existing `DXMT_D3D12_*` conventions.

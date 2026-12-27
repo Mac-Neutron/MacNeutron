@@ -85,7 +85,7 @@ Of the 11 findings, 10 survive: 9 confirmed with my own evidence and 1 (finding 
 - **N1. §6.2 doesn't name FEX's real code buffer.** The JIT buffer is `SharedCodeBufferManager.cpp:21`: 16 MB at first, up to 128 MB, with its last page set to no access as a guard. The dual-view port has to replace this allocation and keep the guard page on the write view. Without naming it, G5's "FEX code-buffer pages" is not well defined.
 - **N2. §6.2's `Module.cpp:629` example is wrong.** That page holds x64 code that the host never executes, so it never flips. §6.2's "few other RWX allocations" should list `Dispatcher.cpp:40` instead: host code written once at startup, carrying the EC attribute, and today going through patch 6's flip. G5 should say whether dispatcher pages count.
 
-Files are in /private/tmp/claude-501/-Users-chad-Documents-MacProton/4df1af36-0116-433f-917f-5078e899b9af/scratchpad/skeptic2/:
+Files are in /private/tmp/claude-501/-Users-chad-Documents-Neutron/4df1af36-0116-433f-917f-5078e899b9af/scratchpad/skeptic2/:
 - ctr2.c
 - ctr2
 - probe_unsigned
@@ -94,7 +94,7 @@ Files are in /private/tmp/claude-501/-Users-chad-Documents-MacProton/4df1af36-01
 ## consistency
 **Skeptic pass on the consistency findings for the native arm64 spec**
 
-All 17 findings survive. Four sub-claims are refuted or corrected (listed at the end), and none of them changes the ranking. I found one new candidate while checking and dropped it, because FEX already handles it. "spec:N" means line N of `/Users/chad/Documents/MacProton/docs/superpowers/specs/2026-10-02-macneutron-native-arm64-design.md`.
+All 17 findings survive. Four sub-claims are refuted or corrected (listed at the end), and none of them changes the ranking. I found one new candidate while checking and dropped it, because FEX already handles it. "spec:N" means line N of `/Users/chad/Documents/Neutron/docs/superpowers/specs/2026-10-02-macneutron-native-arm64-design.md`.
 
 ### 1. CONFIRMED: the bundle layout decides which binary every child process runs (blocks the plan)
 - **Sections:** §4 (spec:171-176), §7.2 (spec:297-299)

@@ -83,7 +83,7 @@ Run:
 
 ```bash
 T=$(ls -d /var/folders/*/*/T/tmph_16yur4/gpu.trace 2>/dev/null | head -1); echo "${T:-no M2 trace}"
-python3 dxmt/tools/gpu-trace.py "${T:-/private/tmp/claude-501/-Users-chad-Documents-MacProton/b56e92d0-84e3-4072-a071-4c3ba8d09535/scratchpad/prof/metal4.trace}" | grep -c 'GPU idle per frame'
+python3 dxmt/tools/gpu-trace.py "${T:-/private/tmp/claude-501/-Users-chad-Documents-Neutron/b56e92d0-84e3-4072-a071-4c3ba8d09535/scratchpad/prof/metal4.trace}" | grep -c 'GPU idle per frame'
 ```
 
 Expected: `0`.

@@ -32,7 +32,7 @@ Under `runtime.mode = core`:
   are gates. The mtld3d lines touched: a constructor added to `BufferBacking`, and
   `release_backing_after_upload` split so that its caller passes the `buffer.ignoreLockBounds` knob (same
   behaviour).
-- Every build, gate and `$D` checkout runs under `/usr/bin/lockf -k ~/Documents/MacProton/build/pipeline.lock`;
+- Every build, gate and `$D` checkout runs under `/usr/bin/lockf -k ~/Documents/Neutron/build/pipeline.lock`;
   no make in a worktree.
 - **Job scripts** live in `build/c4c/s2b/gates`, each copied from `build/c4c/s2/gates` and edited **before** its
   first run; a job that has run is never edited; jobs test committed tips. The s2 scripts name s2 by absolute

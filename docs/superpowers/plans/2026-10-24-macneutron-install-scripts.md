@@ -41,7 +41,7 @@ Proton's marks in run-game.sh's registry block).
 - Standing rules:
   - Commit locally with explicit paths only; never push.
   - Launcher tests use a temp `MACNEUTRON_VM_DIR` or `MACNEUTRON_VM=0`.
-  - Guest gates use `BUILD_DIR=~/Documents/MacProton/build`, the main checkout's dev VM. If another session holds the
+  - Guest gates use `BUILD_DIR=~/Documents/Neutron/build`, the main checkout's dev VM. If another session holds the
     dev VM (the builder or an image rebuild), ask it before booting.
   - Never open MacNeutron.app, and never start or quit Steam. The 3DMark loop exception allows
     `open steam://rungameid/231350` while Steam runs.
@@ -332,7 +332,7 @@ Follow `fonts.sh`'s pattern:
 - [ ] **Step 2: Run the gate to see it fail**
 
 Run: `sh eac-vm/guest/build-win-tests.sh` (after adding `exitcode.c`), then
-`BUILD_DIR=~/Documents/MacProton/build sh eac-vm/tests/install-scripts.sh`
+`BUILD_DIR=~/Documents/Neutron/build sh eac-vm/tests/install-scripts.sh`
 Expected: `install-scripts: FAIL status ...`. Today's run-game.sh defines no `mn_run`, so the facts' function call
 fails and check1 finds no values.
 
@@ -390,7 +390,7 @@ In the spec's §4.5, add the timeout bullet, worded as Review Focus 5.
 
 - [ ] **Step 4: Run the gate and its neighbours to see them pass**
 
-Run, with `BUILD_DIR=~/Documents/MacProton/build`: `sh eac-vm/tests/install-scripts.sh`,
+Run, with `BUILD_DIR=~/Documents/Neutron/build`: `sh eac-vm/tests/install-scripts.sh`,
 `sh eac-vm/tests/fonts.sh` (same registry block) and `sh eac-vm/tests/game-exit.sh` (a game without scripts).
 Expected: `install-scripts: ok`, `fonts: ok`, `game-exit: ok`.
 
@@ -509,7 +509,7 @@ Expected: all pass.
 
 - [ ] **Step 3: Run the milestone guest gates**
 
-With `BUILD_DIR=~/Documents/MacProton/build`, run `install-scripts.sh`, `fonts.sh`, `game-exit.sh`, `user-shares.sh`
+With `BUILD_DIR=~/Documents/Neutron/build`, run `install-scripts.sh`, `fonts.sh`, `game-exit.sh`, `user-shares.sh`
 and `d3d-smoke.sh`.
 Expected: each prints `ok`.
 

@@ -85,7 +85,7 @@ start with `build/` (untracked, local build output on the maintainer's Mac) or a
   GPTK and the bundled DXMT (`:101-104`). CLI: `macneutron install-runtime [--tool-dir] [--tarball]`
   (`Sources/MacNeutronCore/CommandLineTool.swift:9,31`).
 - Contents: CrossOver 26.3 changes on Wine 11.17 x86_64, DXMT 0.80, DXVK-macOS (`RuntimeInstaller.swift:10`;
-  `docs/superpowers/specs/2026-09-27-macproton-runtime-design.md:75`), and its own `lsteamclient` x86_64/i386
+  `docs/superpowers/specs/2026-09-27-neutron-runtime-design.md:75`), and its own `lsteamclient` x86_64/i386
   (`docs/superpowers/specs/2026-09-28-macneutron-steam-bridge-design.md:44`).
 - It "ships the full x86_64 set (gnutls 3.8.9, nettle 3.10, FreeType, plus FFmpeg, GStreamer, MoltenVK, krb5) with no
   licence files [V]. That is not a precedent to copy." (`docs/research/2026-10-04-ship-base/brief.md:26`; same in

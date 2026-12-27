@@ -34,7 +34,7 @@ path and line cited here against those two trees and ledgered each correction. D
 `A/dxbc_converter.hpp` (+2 after `:463`) and `A/dxil/dxil_types.hpp` (+3 after `:146`). MacNeutron line numbers are
 `dxmtrs`'s (c36dab4): `dxil-translate.mm`'s are the tool before G2 and G3 changed it on `step4-mn`.
 
-Paths: `<M>` = `~/Documents/MacProton`, `$B` = `<M>/build`, `$D` = `$B/wine-arm64-src/dxmt` (the pipeline's
+Paths: `<M>` = `~/Documents/Neutron`, `$B` = `<M>/build`, `$D` = `$B/wine-arm64-src/dxmt` (the pipeline's
 DXMTRS checkout), `$SRC` = `$B/wine-arm64-src`, `$W` = `$B/eac-vm-work`, `$S` = `$B/step4`, `$R` =
 `~/.rustup/toolchains`, `A/` = `src/airconv/` in a DXMTRS tree, `L15/` = `$B/dxmt-src/llvm-project/llvm`. Ledger:
 `.superpowers/sdd/2026-10-30-dxmtrs-step4a-translator/progress.md`.

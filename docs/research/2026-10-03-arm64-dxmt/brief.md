@@ -1,6 +1,6 @@
 # SP2 design-input brief: DXMT on the native arm64 stack
 
-Sources: the build, window, tests, bundle and upstream reports, plus re-checks I ran today. Paths are relative to `/Users/chad/Documents/MacProton`. Unlabelled facts are VERIFIED; anything not checked is marked INFERRED.
+Sources: the build, window, tests, bundle and upstream reports, plus re-checks I ran today. Paths are relative to `/Users/chad/Documents/Neutron`. Unlabelled facts are VERIFIED; anything not checked is marked INFERRED.
 
 ## 0. Corrections and dropped claims
 
@@ -250,4 +250,4 @@ Total about 6-10 working days, assuming T5 doesn't need a fallback (INFERRED).
 
 **User action, not a question:** push the T1 fork commit to `chadouming/dxmt` branch `macneutron`, so `published.sh` passes for any shipped bundle.
 
-All experiment artefacts are in `/Users/chad/Documents/MacProton/build/arm64/sp2-explore/`; the patch is in `window/`. Nothing tracked, nothing under `build/dxmt*` or `build/wine-arm64*`, and nothing in the installed tool folder was changed.
+All experiment artefacts are in `/Users/chad/Documents/Neutron/build/arm64/sp2-explore/`; the patch is in `window/`. Nothing tracked, nothing under `build/dxmt*` or `build/wine-arm64*`, and nothing in the installed tool folder was changed.

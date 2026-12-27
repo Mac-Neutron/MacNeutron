@@ -24,13 +24,13 @@ Notes on these:
 - **Signature check:** `codesign -d --entitlements - wine.app` shows all six entitlements, with `Identifier=net.authspot.macneutron.wine`, `flags=0x10000(runtime)` and `TeamIdentifier=49QMZXLR8S`. `build/loader/wine --version` printed `wine-11.19-1-ga164268` (run after patch 1).
 - **Strict verify fails.** `codesign --verify --strict` reports "invalid destination for symbolic link in bundle", because the symlink points outside the bundle. Normal verify passes and the kernel accepts it, but notarization would not. A shipped build has to put `ntdll.so` and `lib/wine` inside the bundle.
 
-### Commands (in `/Users/chad/Documents/MacProton/build/arm64/entitled`)
+### Commands (in `/Users/chad/Documents/Neutron/build/arm64/entitled`)
 ```
 ./build.sh       # configure once (exact recipe, out of tree in build/, source in wine/) + make -j16
 ./mkbundle.sh    # wine.app + codesign -f -s "Developer ID Application: Chad Cormier Roussel (49QMZXLR8S)" --options runtime --entitlements ent.plist wine.app + build/loader/wine symlink; rerun if make ever relinks loader/wine
 codesign -d --entitlements - wine.app; build/loader/wine --version
 rm -rf pfx; WINEDLLOVERRIDES="mscoree,mshtml=" WINEDEBUG=+process,+virtual ./run.sh wineboot-final wineboot -i
-PATH=/Users/chad/Documents/MacProton/build/dxmt-src/llvm-mingw/bin:$PATH aarch64-w64-mingw32-clang -O1 -o hello/hello.exe hello/hello.c
+PATH=/Users/chad/Documents/Neutron/build/dxmt-src/llvm-mingw/bin:$PATH aarch64-w64-mingw32-clang -O1 -o hello/hello.exe hello/hello.c
 ./run.sh hello hello/hello.exe
 ```
 `run.sh` caps each run at 180 s, waits up to 60 s for wineserver to exit, kills only `build/arm64/entitled` paths, and writes `logs/<name>.rc`. Without `WINEDLLOVERRIDES="mscoree,mshtml="`, wineboot reaches the 180 s cap at the Mono/Gecko install dialog (`SYSLINK_SetFont`). That is a dialog waiting for input, not a hang in Wine (INFERRED).
@@ -77,7 +77,7 @@ RWX VirtualAlloc 00000000006F0000: first run 42, after rewrite 7
 - **A preloader.**
 - **citi94 for its original 16K mixed-page reason:** 4K mode avoids that; the patch is still needed for RWX memory.
 
-Everything is in `/Users/chad/Documents/MacProton/build/arm64/entitled/`:
+Everything is in `/Users/chad/Documents/Neutron/build/arm64/entitled/`:
 - `patches/0001`–`0006`
 - `wine/` (local commits on top of 455e350)
 - `build/`, `wine.app/`, `ent.plist`

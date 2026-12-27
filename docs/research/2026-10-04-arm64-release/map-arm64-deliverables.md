@@ -1,7 +1,7 @@
 # MAP: what sub-projects 1-3 hand the launcher (sub-project 5 grounding)
 
 Reader area: the arm64 deliverables (`wine.app`, the bridge's arm64 outputs, the check scripts that show how to drive
-them). Read-only. All paths repo-relative to `/Users/chad/Documents/MacProton`. "spec-N" = native-arm64
+them). Read-only. All paths repo-relative to `/Users/chad/Documents/Neutron`. "spec-N" = native-arm64
 (`docs/superpowers/specs/2026-10-02-macneutron-native-arm64-design.md`), "spec-D" = arm64 DXMT (`2026-10-03-...`),
 "spec-S" = ship-base (`2026-10-04-...`).
 

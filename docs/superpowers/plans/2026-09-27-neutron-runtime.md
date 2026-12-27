@@ -1,30 +1,30 @@
-# MacProton Runtime (Sub-project 1) Implementation Plan
+# Neutron Runtime (Sub-project 1) Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Build the `macproton` compatibility tool. It is a Swift CLI that implements Proton's verbs for Steam, on top of a pinned CrossOver-based Wine runtime with D3DMetal, DXMT and DXVK backends, and it can be installed into a Steam compatibility-tools folder.
+**Goal:** Build the `neutron` compatibility tool. It is a Swift CLI that implements Proton's verbs for Steam, on top of a pinned CrossOver-based Wine runtime with D3DMetal, DXMT and DXVK backends, and it can be installed into a Steam compatibility-tools folder.
 
 **Architecture:**
-- One Swift package. The `MacProtonCore` library holds all the logic: verb parsing, building the environment, prefix management, GPTK import and runtime install.
+- One Swift package. The `NeutronCore` library holds all the logic: verb parsing, building the environment, prefix management, GPTK import and runtime install.
 - Every child process goes through a `ProcessRunner` protocol, so unit tests never start Wine.
-- A thin `macproton` executable calls `CommandLineTool.run`.
-- The folder Steam sees contains two VDF manifests, a two-line `proton` shell stub that `exec`s `bin/macproton launch`, and the unpacked runtime in `Libraries/`.
+- A thin `neutron` executable calls `CommandLineTool.run`.
+- The folder Steam sees contains two VDF manifests, a two-line `proton` shell stub that `exec`s `bin/neutron launch`, and the unpacked runtime in `Libraries/`.
 
 **Tech Stack:** Swift 6.4 (tools-version 6.0, Swift 6 language mode), swift-testing, Foundation/CryptoKit/Darwin only, winecx-gptk `runtime-v4.7.3`, mingw-w64 (smoke binaries only).
 
-**Spec:** `docs/superpowers/specs/2026-09-27-macproton-runtime-design.md`
+**Spec:** `docs/superpowers/specs/2026-09-27-neutron-runtime-design.md`
 
 ## Global Constraints
 
 - **Platform:** Apple Silicon only, macOS 26 or later: `platforms: [.macOS("26.0")]`. Rosetta 2 is required at runtime.
 - **Dependencies:** none from third parties. Only Foundation, CryptoKit, Darwin, Dispatch and swift-testing.
 - **Apple files:** never shipped. `import-gptk` copies D3DMetal from the user's own GPTK.
-- **Tool identity:** name `macproton`, `from_oslist "windows"`, `to_oslist "linux"`, `commandline "/proton %verb%"`. The tool name must never contain `arm64`, because Steam ignores those.
+- **Tool identity:** name `neutron`, `from_oslist "windows"`, `to_oslist "linux"`, `commandline "/proton %verb%"`. The tool name must never contain `arm64`, because Steam ignores those.
 - **Runtime pin:** `runtime-v4.7.3`, `https://github.com/dappermint/winecx-gptk/releases/download/runtime-v4.7.3/Libraries.tar.gz`, SHA-256 `a4b5d63493f80698cce5cad8e7212d9a51c8292037b00c478f4652636fcfd331`.
 - **Default locations:**
-  - Tool folder: `~/Library/Application Support/MacProton/compatibilitytools.d/macproton`
-  - Logs: `~/Library/Logs/MacProton`
-  - Download cache: `~/Library/Caches/MacProton`
+  - Tool folder: `~/Library/Application Support/Neutron/compatibilitytools.d/neutron`
+  - Logs: `~/Library/Logs/Neutron`
+  - Download cache: `~/Library/Caches/Neutron`
 - **Paths contain spaces** (Steam lives in "Application Support"). Always pass argument arrays to `Process`; never build shell command strings.
 - **Prefix safety:** nothing under a prefix's `drive_c` is ever deleted.
 - **The launcher never throws to Steam.** Every failure becomes exit 1 plus a `launcher.log` line. Failures that block a launch also post a notification.
@@ -35,7 +35,7 @@ These inputs are implied by the spec but easy to miss. Each is pinned by a test 
 
 1. **Paths with spaces**, e.g. `…/Application Support/…/compatdata/<appid>`, must work end to end. Covered by Task 2 (`readsSteamCompatEnvironment`), Task 10 (`protonStubForwardsArgumentsFromAPathWithSpaces`) and Task 12 (the smoke work dir contains a space).
 2. **Game arguments with spaces, quotes, Unicode or empty strings** reach Wine unchanged. Covered by Task 1 (`keepsArgumentsWithSpacesAndQuotesIntact`), Task 8 (`gameArgumentsPassThroughUnchanged`) and Task 12 (`exitcode.exe` must see exactly 2 arguments).
-3. **A mistyped `MACPROTON_GRAPHICS` in Steam launch options** still launches with the default backend and logs why. Covered by Task 3 (`unknownRequestFallsBackWithNote`) and Task 8 (`invalidGraphicsSettingStillLaunchesWithDefault`).
+3. **A mistyped `NEUTRON_GRAPHICS` in Steam launch options** still launches with the default backend and logs why. Covered by Task 3 (`unknownRequestFallsBackWithNote`) and Task 8 (`invalidGraphicsSettingStillLaunchesWithDefault`).
 4. **Two launches at once on first run** (Steam starts `iscriptevaluator` with `run` alongside the game) must not run `wineboot` twice. Covered by Task 5 (`concurrentLaunchesRunWinebootOnce`).
 5. **Steam's Stop button** (SIGTERM) must kill the game's Wine processes, not just the launcher. Covered by Task 8 (`terminateKillsThePrefixWineserver`), Task 11 (signal handler) and Task 13 (run D).
 
@@ -43,23 +43,23 @@ These inputs are implied by the spec but easy to miss. Each is pinned by a test 
 
 | File | Responsibility |
 |---|---|
-| `Package.swift` | Package: `MacProtonCore` library, `macproton` executable (from Task 11), tests |
+| `Package.swift` | Package: `NeutronCore` library, `neutron` executable (from Task 11), tests |
 | `Makefile` | `build`, `test`, `smoke` |
-| `Sources/MacProtonCore/Verb.swift` | `Verb`, `LaunchRequest.parse` |
-| `Sources/MacProtonCore/CompatContext.swift` | Reads `STEAM_COMPAT_DATA_PATH` and `SteamAppId`; prefix, version and lock paths |
-| `Sources/MacProtonCore/ToolLayout.swift` | Every path inside the tool folder; runtime and GPTK versions |
-| `Sources/MacProtonCore/GraphicsBackend.swift` | Backend selection, DLL overrides, DLLs copied into the prefix |
-| `Sources/MacProtonCore/LaunchEnvironment.swift` | Wine environment; merging `WINEDLLOVERRIDES` |
-| `Sources/MacProtonCore/ProcessRunner.swift` | `ProcessRunner` protocol, `SystemProcessRunner` |
-| `Sources/MacProtonCore/PrefixManager.swift` | Prefix create/upgrade under `flock`, DLL deployment |
-| `Sources/MacProtonCore/LauncherLog.swift` | `launcher.log` with rotation; per-game log path |
-| `Sources/MacProtonCore/Preflight.swift` | Rosetta and runtime checks; `Notifier`, `AppleScriptNotifier` |
-| `Sources/MacProtonCore/Launcher.swift` | The verbs; the SIGTERM kill |
-| `Sources/MacProtonCore/GPTKImporter.swift` | GPTK validation, store, overlay, `gptk.json` |
-| `Sources/MacProtonCore/RuntimeInstaller.swift` | `RuntimePin`, checksum, extract, tool files, download |
-| `Sources/MacProtonCore/CommandLineTool.swift` | Subcommands, option parsing, signal handlers |
-| `Sources/macproton/main.swift` | Entry point |
-| `Tests/MacProtonCoreTests/*.swift` | Unit tests; `Support.swift` holds the fakes and fixtures |
+| `Sources/NeutronCore/Verb.swift` | `Verb`, `LaunchRequest.parse` |
+| `Sources/NeutronCore/CompatContext.swift` | Reads `STEAM_COMPAT_DATA_PATH` and `SteamAppId`; prefix, version and lock paths |
+| `Sources/NeutronCore/ToolLayout.swift` | Every path inside the tool folder; runtime and GPTK versions |
+| `Sources/NeutronCore/GraphicsBackend.swift` | Backend selection, DLL overrides, DLLs copied into the prefix |
+| `Sources/NeutronCore/LaunchEnvironment.swift` | Wine environment; merging `WINEDLLOVERRIDES` |
+| `Sources/NeutronCore/ProcessRunner.swift` | `ProcessRunner` protocol, `SystemProcessRunner` |
+| `Sources/NeutronCore/PrefixManager.swift` | Prefix create/upgrade under `flock`, DLL deployment |
+| `Sources/NeutronCore/LauncherLog.swift` | `launcher.log` with rotation; per-game log path |
+| `Sources/NeutronCore/Preflight.swift` | Rosetta and runtime checks; `Notifier`, `AppleScriptNotifier` |
+| `Sources/NeutronCore/Launcher.swift` | The verbs; the SIGTERM kill |
+| `Sources/NeutronCore/GPTKImporter.swift` | GPTK validation, store, overlay, `gptk.json` |
+| `Sources/NeutronCore/RuntimeInstaller.swift` | `RuntimePin`, checksum, extract, tool files, download |
+| `Sources/NeutronCore/CommandLineTool.swift` | Subcommands, option parsing, signal handlers |
+| `Sources/neutron/main.swift` | Entry point |
+| `Tests/NeutronCoreTests/*.swift` | Unit tests; `Support.swift` holds the fakes and fixtures |
 | `Tests/Smoke/{exitcode.c,d3d11probe.c,smoke.sh}` | Real-Wine smoke test |
 | `docs/testing/acceptance-runtime.md` | Manual Steam acceptance test and results |
 | `README.md` | Build, install and per-game options |
@@ -82,8 +82,8 @@ These inputs are implied by the spec but easy to miss. Each is pinned by a test 
 
 **Files:**
 - Create: `Package.swift`, `.gitignore`, `Makefile`
-- Create: `Sources/MacProtonCore/Verb.swift`
-- Test: `Tests/MacProtonCoreTests/VerbTests.swift`
+- Create: `Sources/NeutronCore/Verb.swift`
+- Test: `Tests/NeutronCoreTests/VerbTests.swift`
 
 **Interfaces:**
 - Consumes: nothing.
@@ -98,14 +98,14 @@ These inputs are implied by the spec but easy to miss. Each is pinned by a test 
 import PackageDescription
 
 let package = Package(
-    name: "MacProton",
+    name: "Neutron",
     platforms: [.macOS("26.0")],
     products: [
-        .library(name: "MacProtonCore", targets: ["MacProtonCore"]),
+        .library(name: "NeutronCore", targets: ["NeutronCore"]),
     ],
     targets: [
-        .target(name: "MacProtonCore"),
-        .testTarget(name: "MacProtonCoreTests", dependencies: ["MacProtonCore"]),
+        .target(name: "NeutronCore"),
+        .testTarget(name: "NeutronCoreTests", dependencies: ["NeutronCore"]),
     ]
 )
 ```
@@ -131,7 +131,7 @@ test:
 
 ```swift
 import Testing
-@testable import MacProtonCore
+@testable import NeutronCore
 
 @Test func parsesSteamInvocation() throws {
     let request = try LaunchRequest.parse(["waitforexitandrun", "/games/Cats/Cats.exe", "-windowed"])
@@ -161,7 +161,7 @@ import Testing
 - [ ] **Step 3: Run it and confirm it fails**
 
 Run: `swift test 2>&1 | tail -5`
-Expected: `error: 'macproton': target 'MacProtonCore' referenced in product 'MacProtonCore' is empty`. The library has no sources yet, so SwiftPM stops before compiling the test. The package name in the message is the folder name.
+Expected: `error: 'neutron': target 'NeutronCore' referenced in product 'NeutronCore' is empty`. The library has no sources yet, so SwiftPM stops before compiling the test. The package name in the message is the folder name.
 
 - [ ] **Step 4: Implement**
 
@@ -223,8 +223,8 @@ git commit -m "feat: parse Proton verbs from Steam's command line"
 ### Task 2: Steam compat context and tool layout
 
 **Files:**
-- Create: `Sources/MacProtonCore/CompatContext.swift`, `Sources/MacProtonCore/ToolLayout.swift`
-- Test: `Tests/MacProtonCoreTests/Support.swift`, `Tests/MacProtonCoreTests/PathsTests.swift`
+- Create: `Sources/NeutronCore/CompatContext.swift`, `Sources/NeutronCore/ToolLayout.swift`
+- Test: `Tests/NeutronCoreTests/Support.swift`, `Tests/NeutronCoreTests/PathsTests.swift`
 
 **Interfaces:**
 - Consumes: nothing.
@@ -236,16 +236,16 @@ git commit -m "feat: parse Proton verbs from Steam's command line"
 
 - [ ] **Step 1: Write the test helpers and the failing tests**
 
-`Tests/MacProtonCoreTests/Support.swift`:
+`Tests/NeutronCoreTests/Support.swift`:
 
 ```swift
 import Foundation
-@testable import MacProtonCore
+@testable import NeutronCore
 
 /// A fresh temp directory whose path contains a space, like Steam's "Application Support".
 func makeTempDir() throws -> URL {
     let dir = FileManager.default.temporaryDirectory
-        .appending(path: "macproton tests/\(UUID().uuidString)", directoryHint: .isDirectory)
+        .appending(path: "neutron tests/\(UUID().uuidString)", directoryHint: .isDirectory)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     return dir
 }
@@ -259,12 +259,12 @@ func write(_ text: String, to url: URL, executable: Bool = false) throws {
 }
 ```
 
-`Tests/MacProtonCoreTests/PathsTests.swift`:
+`Tests/NeutronCoreTests/PathsTests.swift`:
 
 ```swift
 import Foundation
 import Testing
-@testable import MacProtonCore
+@testable import NeutronCore
 
 @Test func readsSteamCompatEnvironment() throws {
     let context = try CompatContext(environment: [
@@ -275,7 +275,7 @@ import Testing
     #expect(context.prefix.path(percentEncoded: false)
         == "/Users/me/Library/Application Support/Steam/steamapps/compatdata/42/pfx/")
     #expect(context.versionFile.lastPathComponent == "version")
-    #expect(context.lockFile.lastPathComponent == "macproton.lock")
+    #expect(context.lockFile.lastPathComponent == "neutron.lock")
 }
 
 @Test func appIDDefaultsToZero() throws {
@@ -290,17 +290,17 @@ import Testing
 }
 
 @Test func layoutPathsFollowTheRuntimeTarball() {
-    let layout = ToolLayout(root: URL(filePath: "/t/macproton", directoryHint: .isDirectory))
-    #expect(layout.wine.path(percentEncoded: false) == "/t/macproton/Libraries/Wine/bin/wine")
-    #expect(layout.wineserver.path(percentEncoded: false) == "/t/macproton/Libraries/Wine/bin/wineserver")
-    #expect(layout.wineLib.path(percentEncoded: false) == "/t/macproton/Libraries/Wine/lib/")
-    #expect(layout.dxmt.path(percentEncoded: false) == "/t/macproton/Libraries/DXMT/")
-    #expect(layout.gptkStore.path(percentEncoded: false) == "/t/macproton/gptk/")
+    let layout = ToolLayout(root: URL(filePath: "/t/neutron", directoryHint: .isDirectory))
+    #expect(layout.wine.path(percentEncoded: false) == "/t/neutron/Libraries/Wine/bin/wine")
+    #expect(layout.wineserver.path(percentEncoded: false) == "/t/neutron/Libraries/Wine/bin/wineserver")
+    #expect(layout.wineLib.path(percentEncoded: false) == "/t/neutron/Libraries/Wine/lib/")
+    #expect(layout.dxmt.path(percentEncoded: false) == "/t/neutron/Libraries/DXMT/")
+    #expect(layout.gptkStore.path(percentEncoded: false) == "/t/neutron/gptk/")
 }
 
 @Test func layoutFromExecutableIsTwoLevelsUp() {
-    let layout = ToolLayout(executable: URL(filePath: "/t/macproton/bin/macproton"))
-    #expect(layout.root.path(percentEncoded: false).hasSuffix("/t/macproton/"))
+    let layout = ToolLayout(executable: URL(filePath: "/t/neutron/bin/neutron"))
+    #expect(layout.root.path(percentEncoded: false).hasSuffix("/t/neutron/"))
 }
 
 @Test func runtimeAndGPTKVersionsComeFromFiles() throws {
@@ -322,7 +322,7 @@ Expected: the build fails with `cannot find 'CompatContext' in scope`.
 
 - [ ] **Step 3: Implement**
 
-`Sources/MacProtonCore/CompatContext.swift`:
+`Sources/NeutronCore/CompatContext.swift`:
 
 ```swift
 import Foundation
@@ -332,7 +332,7 @@ public enum CompatContextError: Error, Equatable, CustomStringConvertible {
 
     public var description: String {
         switch self {
-        case .missing(let name): "\(name) is not set; macproton launch must be started by Steam"
+        case .missing(let name): "\(name) is not set; neutron launch must be started by Steam"
         }
     }
 }
@@ -352,29 +352,29 @@ public struct CompatContext: Equatable, Sendable {
 
     public var prefix: URL { dataPath.appending(path: "pfx", directoryHint: .isDirectory) }
     public var versionFile: URL { dataPath.appending(path: "version") }
-    public var lockFile: URL { dataPath.appending(path: "macproton.lock") }
+    public var lockFile: URL { dataPath.appending(path: "neutron.lock") }
 }
 ```
 
-`Sources/MacProtonCore/ToolLayout.swift`:
+`Sources/NeutronCore/ToolLayout.swift`:
 
 ```swift
 import Foundation
 
-/// Where everything lives inside the `macproton` compatibility tool folder.
+/// Where everything lives inside the `neutron` compatibility tool folder.
 public struct ToolLayout: Equatable, Sendable {
     public let root: URL
 
     public init(root: URL) { self.root = root }
 
-    /// `<root>/bin/macproton` → `<root>`.
+    /// `<root>/bin/neutron` → `<root>`.
     public init(executable: URL) {
         root = executable.resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent()
     }
 
     public static var defaultRoot: URL {
         FileManager.default.homeDirectoryForCurrentUser.appending(
-            path: "Library/Application Support/MacProton/compatibilitytools.d/macproton",
+            path: "Library/Application Support/Neutron/compatibilitytools.d/neutron",
             directoryHint: .isDirectory)
     }
 
@@ -389,7 +389,7 @@ public struct ToolLayout: Equatable, Sendable {
     public var gptkStore: URL { root.appending(path: "gptk", directoryHint: .isDirectory) }
     public var gptkManifest: URL { root.appending(path: "gptk.json") }
     public var runtimeVersionFile: URL { root.appending(path: "runtime-version") }
-    public var launcherBinary: URL { root.appending(path: "bin/macproton") }
+    public var launcherBinary: URL { root.appending(path: "bin/neutron") }
 
     public var runtimeVersion: String? {
         (try? String(contentsOf: runtimeVersionFile, encoding: .utf8))?
@@ -425,8 +425,8 @@ git commit -m "feat: read Steam's compat environment and model the tool folder"
 ### Task 3: Graphics backend selection
 
 **Files:**
-- Create: `Sources/MacProtonCore/GraphicsBackend.swift`
-- Test: `Tests/MacProtonCoreTests/GraphicsBackendTests.swift`
+- Create: `Sources/NeutronCore/GraphicsBackend.swift`
+- Test: `Tests/NeutronCoreTests/GraphicsBackendTests.swift`
 
 **Interfaces:**
 - Consumes: `ToolLayout.libraries`, `.dxmt`, `.dxvk` (Task 2).
@@ -437,7 +437,7 @@ git commit -m "feat: read Steam's compat environment and model the tool folder"
 ```swift
 import Foundation
 import Testing
-@testable import MacProtonCore
+@testable import NeutronCore
 
 @Test func defaultsToD3DMetalWhenGPTKIsImported() {
     let choice = GraphicsBackend.select(requested: nil, gptkImported: true)
@@ -456,7 +456,7 @@ import Testing
 @Test func unknownRequestFallsBackWithNote() {
     let choice = GraphicsBackend.select(requested: "vulkan", gptkImported: false)
     #expect(choice.backend == .dxmt)
-    #expect(choice.note == "unknown MACPROTON_GRAPHICS 'vulkan', using dxmt")
+    #expect(choice.note == "unknown NEUTRON_GRAPHICS 'vulkan', using dxmt")
 }
 
 @Test func d3dmetalWithoutGPTKFallsBackToDXMT() {
@@ -502,7 +502,7 @@ import Foundation
 public enum GraphicsBackend: String, Sendable, CaseIterable {
     case d3dmetal, dxmt, dxvk
 
-    /// Honors `MACPROTON_GRAPHICS` when valid; otherwise D3DMetal if GPTK is imported, else DXMT.
+    /// Honors `NEUTRON_GRAPHICS` when valid; otherwise D3DMetal if GPTK is imported, else DXMT.
     /// `note` explains any fallback so the launcher can log it.
     public static func select(requested: String?, gptkImported: Bool) -> (backend: GraphicsBackend, note: String?) {
         let fallback: GraphicsBackend = gptkImported ? .d3dmetal : .dxmt
@@ -510,7 +510,7 @@ public enum GraphicsBackend: String, Sendable, CaseIterable {
             return (fallback, nil)
         }
         guard let backend = GraphicsBackend(rawValue: raw) else {
-            return (fallback, "unknown MACPROTON_GRAPHICS '\(raw)', using \(fallback.rawValue)")
+            return (fallback, "unknown NEUTRON_GRAPHICS '\(raw)', using \(fallback.rawValue)")
         }
         if backend == .d3dmetal && !gptkImported {
             return (.dxmt, "d3dmetal requested but GPTK is not imported, using dxmt")
@@ -563,8 +563,8 @@ git commit -m "feat: choose D3DMetal, DXMT or DXVK per launch"
 ### Task 4: Wine launch environment
 
 **Files:**
-- Create: `Sources/MacProtonCore/LaunchEnvironment.swift`
-- Test: `Tests/MacProtonCoreTests/LaunchEnvironmentTests.swift`
+- Create: `Sources/NeutronCore/LaunchEnvironment.swift`
+- Test: `Tests/NeutronCoreTests/LaunchEnvironmentTests.swift`
 
 **Interfaces:**
 - Consumes: `CompatContext.prefix` (Task 2), `GraphicsBackend.dllOverrides` (Task 3).
@@ -575,7 +575,7 @@ git commit -m "feat: choose D3DMetal, DXMT or DXVK per launch"
 ```swift
 import Foundation
 import Testing
-@testable import MacProtonCore
+@testable import NeutronCore
 
 private let context = try! CompatContext(environment: ["STEAM_COMPAT_DATA_PATH": "/c/42", "SteamAppId": "42"])
 
@@ -604,7 +604,7 @@ private let context = try! CompatContext(environment: ["STEAM_COMPAT_DATA_PATH":
 }
 
 @Test func optOutsDropDefaults() {
-    let env = LaunchEnvironment.build(base: ["MACPROTON_NO_AVX": "1", "MACPROTON_NO_MSYNC": "1"],
+    let env = LaunchEnvironment.build(base: ["NEUTRON_NO_AVX": "1", "NEUTRON_NO_MSYNC": "1"],
                                       context: context, backend: .dxmt, logging: false)
     #expect(env["ROSETTA_ADVERTISE_AVX"] == nil)
     #expect(env["WINEMSYNC"] == nil)
@@ -636,10 +636,10 @@ public enum LaunchEnvironment {
         if base["WINEDEBUG"] == nil {
             env["WINEDEBUG"] = logging ? "+err,+warn,+loaddll" : "-all"
         }
-        if base["MACPROTON_NO_AVX"] != "1", base["ROSETTA_ADVERTISE_AVX"] == nil {
+        if base["NEUTRON_NO_AVX"] != "1", base["ROSETTA_ADVERTISE_AVX"] == nil {
             env["ROSETTA_ADVERTISE_AVX"] = "1"
         }
-        if base["MACPROTON_NO_MSYNC"] != "1", base["WINEMSYNC"] == nil {
+        if base["NEUTRON_NO_MSYNC"] != "1", base["WINEMSYNC"] == nil {
             env["WINEMSYNC"] = "1"
         }
         return env
@@ -684,9 +684,9 @@ git commit -m "feat: build Wine's environment with user settings winning"
 ### Task 5: Process runner and prefix manager
 
 **Files:**
-- Create: `Sources/MacProtonCore/ProcessRunner.swift`, `Sources/MacProtonCore/PrefixManager.swift`
-- Modify: `Tests/MacProtonCoreTests/Support.swift` (append)
-- Test: `Tests/MacProtonCoreTests/PrefixManagerTests.swift`
+- Create: `Sources/NeutronCore/ProcessRunner.swift`, `Sources/NeutronCore/PrefixManager.swift`
+- Modify: `Tests/NeutronCoreTests/Support.swift` (append)
+- Test: `Tests/NeutronCoreTests/PrefixManagerTests.swift`
 
 **Interfaces:**
 - Consumes: `CompatContext` (Task 2), `ToolLayout` (Task 2), `GraphicsBackend.prefixDLLs` (Task 3), `LaunchEnvironment.build` (Task 4, tests only).
@@ -697,7 +697,7 @@ git commit -m "feat: build Wine's environment with user settings winning"
   - `enum PrefixError { lockFailed(String), winebootFailed(Int32), dllCopyFailed(String) }`
   - Test helpers `FakeRunner` (with `.calls: [Call]`, where `Call` has `tool`, `arguments`, `environment` and `output`), `winebootCreatingPrefix(status:delay:)`, `makeToolLayout()` and `steamEnvironment(dataPath:appID:)`.
 
-- [ ] **Step 1: Append the fakes and fixtures to `Tests/MacProtonCoreTests/Support.swift`**
+- [ ] **Step 1: Append the fakes and fixtures to `Tests/NeutronCoreTests/Support.swift`**
 
 ```swift
 /// Records every process the code under test would start, and answers with `respond`.
@@ -738,7 +738,7 @@ func winebootCreatingPrefix(status: Int32 = 0, delay: TimeInterval = 0) -> FakeR
 
 /// A tool folder with a fake runtime: executable wine/wineserver, DXMT and DXVK DLLs, runtime-version.
 func makeToolLayout() throws -> ToolLayout {
-    let layout = ToolLayout(root: try makeTempDir().appending(path: "macproton", directoryHint: .isDirectory))
+    let layout = ToolLayout(root: try makeTempDir().appending(path: "neutron", directoryHint: .isDirectory))
     try write("#!/bin/sh\n", to: layout.wine, executable: true)
     try write("#!/bin/sh\n", to: layout.wineserver, executable: true)
     for arch in ["x64", "x32"] {
@@ -760,12 +760,12 @@ func steamEnvironment(dataPath: URL, appID: String = "3419430") -> [String: Stri
 
 - [ ] **Step 2: Write the failing tests**
 
-`Tests/MacProtonCoreTests/PrefixManagerTests.swift`:
+`Tests/NeutronCoreTests/PrefixManagerTests.swift`:
 
 ```swift
 import Foundation
 import Testing
-@testable import MacProtonCore
+@testable import NeutronCore
 
 private func makeManager(_ runner: FakeRunner) throws -> (PrefixManager, [String: String]) {
     let layout = try makeToolLayout()
@@ -852,7 +852,7 @@ Expected: the build fails with `cannot find type 'ProcessRunner' in scope`.
 
 - [ ] **Step 4: Implement**
 
-`Sources/MacProtonCore/ProcessRunner.swift`:
+`Sources/NeutronCore/ProcessRunner.swift`:
 
 ```swift
 import Foundation
@@ -894,7 +894,7 @@ public struct SystemProcessRunner: ProcessRunner {
 }
 ```
 
-`Sources/MacProtonCore/PrefixManager.swift`:
+`Sources/NeutronCore/PrefixManager.swift`:
 
 ```swift
 import Darwin
@@ -996,8 +996,8 @@ git commit -m "feat: create and upgrade Wine prefixes under a file lock"
 ### Task 6: Launcher log
 
 **Files:**
-- Create: `Sources/MacProtonCore/LauncherLog.swift`
-- Test: `Tests/MacProtonCoreTests/LauncherLogTests.swift`
+- Create: `Sources/NeutronCore/LauncherLog.swift`
+- Test: `Tests/NeutronCoreTests/LauncherLogTests.swift`
 
 **Interfaces:**
 - Consumes: `makeTempDir` (Task 2, tests).
@@ -1008,7 +1008,7 @@ git commit -m "feat: create and upgrade Wine prefixes under a file lock"
 ```swift
 import Foundation
 import Testing
-@testable import MacProtonCore
+@testable import NeutronCore
 
 @Test func appendsTimestampedLines() throws {
     let log = LauncherLog(directory: try makeTempDir().appending(path: "Logs"))
@@ -1046,7 +1046,7 @@ Expected: the build fails with `cannot find 'LauncherLog' in scope`.
 ```swift
 import Foundation
 
-/// `~/Library/Logs/MacProton`: one line per launch in `launcher.log`, plus opt-in per-game Wine logs.
+/// `~/Library/Logs/Neutron`: one line per launch in `launcher.log`, plus opt-in per-game Wine logs.
 public struct LauncherLog: Sendable {
     public static let rotateBytes = 1_048_576
     public let directory: URL
@@ -1055,7 +1055,7 @@ public struct LauncherLog: Sendable {
 
     public static var standard: LauncherLog {
         LauncherLog(directory: FileManager.default.homeDirectoryForCurrentUser
-            .appending(path: "Library/Logs/MacProton", directoryHint: .isDirectory))
+            .appending(path: "Library/Logs/Neutron", directoryHint: .isDirectory))
     }
 
     public var launcherLog: URL { directory.appending(path: "launcher.log") }
@@ -1106,8 +1106,8 @@ git commit -m "feat: log one line per launch with rotation"
 ### Task 7: Preflight checks and notifications
 
 **Files:**
-- Create: `Sources/MacProtonCore/Preflight.swift`
-- Test: `Tests/MacProtonCoreTests/PreflightTests.swift`
+- Create: `Sources/NeutronCore/Preflight.swift`
+- Test: `Tests/NeutronCoreTests/PreflightTests.swift`
 
 **Interfaces:**
 - Consumes: `ToolLayout` (Task 2), `SystemProcessRunner` (Task 5), `makeToolLayout` (Task 5, tests).
@@ -1122,7 +1122,7 @@ git commit -m "feat: log one line per launch with rotation"
 ```swift
 import Foundation
 import Testing
-@testable import MacProtonCore
+@testable import NeutronCore
 
 @Test func passesWithRosettaAndRuntime() throws {
     try Preflight(rosettaAvailable: { true }).check(try makeToolLayout())
@@ -1169,7 +1169,7 @@ public enum PreflightError: Error, Equatable, CustomStringConvertible {
         case .rosettaMissing:
             "Rosetta 2 is not installed. Run: softwareupdate --install-rosetta --agree-to-license"
         case .runtimeMissing:
-            "The MacProton runtime is missing or incomplete. Repair it with: macproton install-runtime"
+            "The Neutron runtime is missing or incomplete. Repair it with: neutron install-runtime"
         }
     }
 }
@@ -1235,8 +1235,8 @@ git commit -m "feat: check Rosetta and runtime before launch, notify on failure"
 ### Task 8: Launcher (the Proton verbs)
 
 **Files:**
-- Create: `Sources/MacProtonCore/Launcher.swift`
-- Test: `Tests/MacProtonCoreTests/LauncherTests.swift`
+- Create: `Sources/NeutronCore/Launcher.swift`
+- Test: `Tests/NeutronCoreTests/LauncherTests.swift`
 
 **Interfaces:**
 - Consumes: everything from Tasks 1–7: `LaunchRequest.parse`, `CompatContext`, `ToolLayout`, `GraphicsBackend.select`, `LaunchEnvironment.build`, `ProcessRunner`, `PrefixManager.prepare`, `LauncherLog`, `Preflight.check`, `Notifier`.
@@ -1247,7 +1247,7 @@ git commit -m "feat: check Rosetta and runtime before launch, notify on failure"
 ```swift
 import Foundation
 import Testing
-@testable import MacProtonCore
+@testable import NeutronCore
 
 final class RecordingNotifier: Notifier, @unchecked Sendable {
     private let lock = NSLock()
@@ -1331,12 +1331,12 @@ private func makeFixture(runner: FakeRunner = winebootCreatingPrefix(), rosetta:
 @Test func invalidGraphicsSettingStillLaunchesWithDefault() throws {
     let f = try makeFixture()
     var env = f.env
-    env["MACPROTON_GRAPHICS"] = "vulkan"
+    env["NEUTRON_GRAPHICS"] = "vulkan"
     #expect(f.launcher.launch(["run", "/g/Game.exe"], environment: env) == 0)
     #expect(f.runner.calls.last?.environment["WINEDLLOVERRIDES"]?.hasPrefix("dxgi=n,b;d3d10core=n,b;d3d11=n,b") == true)
     let logged = try String(contentsOf: f.launcher.log.launcherLog, encoding: .utf8)
     #expect(logged.contains("backend=dxmt"))
-    #expect(logged.contains("note=unknown MACPROTON_GRAPHICS 'vulkan'"))
+    #expect(logged.contains("note=unknown NEUTRON_GRAPHICS 'vulkan'"))
 }
 
 @Test func missingRosettaNotifiesAndFails() throws {
@@ -1353,10 +1353,10 @@ private func makeFixture(runner: FakeRunner = winebootCreatingPrefix(), rosetta:
     #expect(f.notifier.posted.count == 1)
 }
 
-@Test func macprotonLogSendsGameOutputToPerGameLog() throws {
+@Test func neutronLogSendsGameOutputToPerGameLog() throws {
     let f = try makeFixture()
     var env = f.env
-    env["MACPROTON_LOG"] = "1"
+    env["NEUTRON_LOG"] = "1"
     _ = f.launcher.launch(["run", "/g/Game.exe"], environment: env)
     let gameLog = f.launcher.log.gameLog(appID: "42")
     #expect(f.runner.calls.last?.output == gameLog)
@@ -1421,9 +1421,9 @@ public struct Launcher: Sendable {
             return fail(error.description, argv: argv, notify: true)
         }
 
-        let (backend, note) = GraphicsBackend.select(requested: environment["MACPROTON_GRAPHICS"],
+        let (backend, note) = GraphicsBackend.select(requested: environment["NEUTRON_GRAPHICS"],
                                                      gptkImported: layout.gptkImported)
-        let logging = environment["MACPROTON_LOG"] == "1"
+        let logging = environment["NEUTRON_LOG"] == "1"
         let env = LaunchEnvironment.build(base: environment, context: context, backend: backend, logging: logging)
         let gameLog = logging ? log.gameLog(appID: context.appID) : nil
         if let gameLog { writeHeader(to: gameLog, request: request, environment: env) }
@@ -1487,8 +1487,8 @@ public struct Launcher: Sendable {
 
     private func fail(_ message: String, argv: [String], notify: Bool) -> Int32 {
         log.append("error: \(message) argv=\(argv)")
-        FileHandle.standardError.write(Data("macproton: \(message)\n".utf8))
-        if notify { notifier.post(title: "MacProton", message: message) }
+        FileHandle.standardError.write(Data("neutron: \(message)\n".utf8))
+        if notify { notifier.post(title: "Neutron", message: message) }
         return 1
     }
 }
@@ -1511,8 +1511,8 @@ git commit -m "feat: implement Proton verbs for Steam"
 ### Task 9: GPTK importer
 
 **Files:**
-- Create: `Sources/MacProtonCore/GPTKImporter.swift`
-- Test: `Tests/MacProtonCoreTests/GPTKImporterTests.swift`
+- Create: `Sources/NeutronCore/GPTKImporter.swift`
+- Test: `Tests/NeutronCoreTests/GPTKImporterTests.swift`
 
 **Interfaces:**
 - Consumes: `ToolLayout.gptkStore`, `.gptkManifest`, `.wineLib`, `.gptkVersion` (Task 2); `ProcessRunner`, `SystemProcessRunner` (Task 5).
@@ -1526,7 +1526,7 @@ git commit -m "feat: implement Proton verbs for Steam"
 ```swift
 import Foundation
 import Testing
-@testable import MacProtonCore
+@testable import NeutronCore
 
 /// A fake GPTK volume: `<volume>/redist/lib/...` with D3DMetal version `version`.
 private func makeGPTKVolume(version: String = "3.0", omit: String? = nil) throws -> URL {
@@ -1735,8 +1735,8 @@ git commit -m "feat: import D3DMetal from a user-supplied GPTK"
 ### Task 10: Runtime installer
 
 **Files:**
-- Create: `Sources/MacProtonCore/RuntimeInstaller.swift`
-- Test: `Tests/MacProtonCoreTests/RuntimeInstallerTests.swift`
+- Create: `Sources/NeutronCore/RuntimeInstaller.swift`
+- Test: `Tests/NeutronCoreTests/RuntimeInstallerTests.swift`
 
 **Interfaces:**
 - Consumes: `ToolLayout` (Task 2), `ProcessRunner` (Task 5), `GPTKImporter.applyOverlay` (Task 9).
@@ -1750,7 +1750,7 @@ git commit -m "feat: import D3DMetal from a user-supplied GPTK"
 ```swift
 import Foundation
 import Testing
-@testable import MacProtonCore
+@testable import NeutronCore
 
 /// A tiny tarball shaped like winecx-gptk's `Libraries.tar.gz`, and a pin that matches it.
 private func makeRuntimeTarball(includeWineserver: Bool = true) throws -> (URL, RuntimePin) {
@@ -1768,16 +1768,16 @@ private func makeRuntimeTarball(includeWineserver: Bool = true) throws -> (URL, 
     return (tarball, RuntimePin(version: "runtime-test-1", url: tarball, sha256: try RuntimeInstaller.sha256(of: tarball)))
 }
 
-/// Stands in for bin/macproton: prints each argument on its own line.
+/// Stands in for bin/neutron: prints each argument on its own line.
 private func makeEchoLauncher() throws -> URL {
-    let url = try makeTempDir().appending(path: "macproton")
+    let url = try makeTempDir().appending(path: "neutron")
     try write("#!/bin/sh\nfor a in \"$@\"; do echo \"$a\"; done\n", to: url, executable: true)
     return url
 }
 
 @Test func installsRuntimeAndToolFiles() throws {
     let (tarball, pin) = try makeRuntimeTarball()
-    let layout = ToolLayout(root: try makeTempDir().appending(path: "compatibilitytools.d/macproton"))
+    let layout = ToolLayout(root: try makeTempDir().appending(path: "compatibilitytools.d/neutron"))
     try RuntimeInstaller.install(tarball: tarball, pin: pin, layout: layout, launcherBinary: try makeEchoLauncher())
     let fm = FileManager.default
     #expect(fm.isExecutableFile(atPath: layout.wine.path(percentEncoded: false)))
@@ -1793,7 +1793,7 @@ private func makeEchoLauncher() throws -> URL {
 
 @Test func protonStubForwardsArgumentsFromAPathWithSpaces() throws {
     let (tarball, pin) = try makeRuntimeTarball()
-    let layout = ToolLayout(root: try makeTempDir().appending(path: "Application Support/macproton"))
+    let layout = ToolLayout(root: try makeTempDir().appending(path: "Application Support/neutron"))
     try RuntimeInstaller.install(tarball: tarball, pin: pin, layout: layout, launcherBinary: try makeEchoLauncher())
     let out = try makeTempDir().appending(path: "out.txt")
     let status = try SystemProcessRunner().run(layout.root.appending(path: "proton"),
@@ -1844,7 +1844,7 @@ Expected: the build fails with `cannot find 'RuntimePin' in scope`.
 import CryptoKit
 import Foundation
 
-/// The Wine runtime release MacProton is tested against.
+/// The Wine runtime release Neutron is tested against.
 public struct RuntimePin: Equatable, Sendable {
     public let version: String
     public let url: URL
@@ -1872,17 +1872,17 @@ public enum RuntimeInstallError: Error, Equatable, CustomStringConvertible {
     }
 }
 
-/// Installs the Wine runtime and the Steam-facing tool files into a `macproton` tool folder.
+/// Installs the Wine runtime and the Steam-facing tool files into a `neutron` tool folder.
 public enum RuntimeInstaller {
     static let compatibilityTool = """
         "compatibilitytools"
         {
           "compat_tools"
           {
-            "macproton"
+            "neutron"
             {
               "install_path" "."
-              "display_name" "MacProton"
+              "display_name" "Neutron"
               "from_oslist"  "windows"
               "to_oslist"    "linux"
             }
@@ -1900,7 +1900,7 @@ public enum RuntimeInstaller {
         """
     static let protonStub = """
         #!/bin/sh
-        exec "$(dirname "$0")/bin/macproton" launch "$@"
+        exec "$(dirname "$0")/bin/neutron" launch "$@"
 
         """
 
@@ -1982,12 +1982,12 @@ git commit -m "feat: install the pinned Wine runtime and Steam tool files"
 
 ---
 
-### Task 11: `macproton` CLI
+### Task 11: `neutron` CLI
 
 **Files:**
 - Modify: `Package.swift` (add the executable product and target)
-- Create: `Sources/MacProtonCore/CommandLineTool.swift`, `Sources/macproton/main.swift`, `README.md`
-- Test: `Tests/MacProtonCoreTests/CommandLineToolTests.swift`
+- Create: `Sources/NeutronCore/CommandLineTool.swift`, `Sources/neutron/main.swift`, `README.md`
+- Test: `Tests/NeutronCoreTests/CommandLineToolTests.swift`
 
 **Interfaces:**
 - Consumes: `Launcher` (Task 8), `GPTKImporter.importGPTK` (Task 9), `RuntimeInstaller`, `RuntimePin.current` (Task 10), `ToolLayout(executable:)`, `ToolLayout.defaultRoot` (Task 2).
@@ -1998,7 +1998,7 @@ git commit -m "feat: install the pinned Wine runtime and Steam tool files"
 ```swift
 import Foundation
 import Testing
-@testable import MacProtonCore
+@testable import NeutronCore
 
 @Test func unknownCommandPrintsUsage() async {
     #expect(await CommandLineTool.run(["frobnicate"], environment: [:], executable: URL(filePath: "/x")) == 2)
@@ -2044,32 +2044,32 @@ Replace `Package.swift`:
 import PackageDescription
 
 let package = Package(
-    name: "MacProton",
+    name: "Neutron",
     platforms: [.macOS("26.0")],
     products: [
-        .executable(name: "macproton", targets: ["macproton"]),
-        .library(name: "MacProtonCore", targets: ["MacProtonCore"]),
+        .executable(name: "neutron", targets: ["neutron"]),
+        .library(name: "NeutronCore", targets: ["NeutronCore"]),
     ],
     targets: [
-        .target(name: "MacProtonCore"),
-        .executableTarget(name: "macproton", dependencies: ["MacProtonCore"]),
-        .testTarget(name: "MacProtonCoreTests", dependencies: ["MacProtonCore"]),
+        .target(name: "NeutronCore"),
+        .executableTarget(name: "neutron", dependencies: ["NeutronCore"]),
+        .testTarget(name: "NeutronCoreTests", dependencies: ["NeutronCore"]),
     ]
 )
 ```
 
-`Sources/MacProtonCore/CommandLineTool.swift`:
+`Sources/NeutronCore/CommandLineTool.swift`:
 
 ```swift
 import Dispatch
 import Foundation
 
-/// `macproton` subcommands. Kept out of main.swift so they can be tested.
+/// `neutron` subcommands. Kept out of main.swift so they can be tested.
 public enum CommandLineTool {
     public static let usage = """
-        usage: macproton launch <verb> <target> [args...]
-               macproton import-gptk [--tool-dir <dir>] <GPTK volume | redist | redist/lib>
-               macproton install-runtime [--tool-dir <dir>] [--tarball <Libraries.tar.gz>]
+        usage: neutron launch <verb> <target> [args...]
+               neutron import-gptk [--tool-dir <dir>] <GPTK volume | redist | redist/lib>
+               neutron install-runtime [--tool-dir <dir>] [--tarball <Libraries.tar.gz>]
         """
 
     public static func run(_ args: [String], environment: [String: String], executable: URL) async -> Int32 {
@@ -2121,7 +2121,7 @@ public enum CommandLineTool {
 
     static func cachedDownload(_ pin: RuntimePin) async throws -> URL {
         let cache = FileManager.default.homeDirectoryForCurrentUser
-            .appending(path: "Library/Caches/MacProton", directoryHint: .isDirectory)
+            .appending(path: "Library/Caches/Neutron", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
         let tarball = cache.appending(path: "\(pin.version).tar.gz")
         if !FileManager.default.fileExists(atPath: tarball.path(percentEncoded: false)) {
@@ -2154,17 +2154,17 @@ public enum CommandLineTool {
     }
 
     private static func failure(_ error: any Error) -> Int32 {
-        FileHandle.standardError.write(Data("macproton: \(error)\n".utf8))
+        FileHandle.standardError.write(Data("neutron: \(error)\n".utf8))
         return 1
     }
 }
 ```
 
-`Sources/macproton/main.swift`:
+`Sources/neutron/main.swift`:
 
 ```swift
 import Foundation
-import MacProtonCore
+import NeutronCore
 
 let executable = Bundle.main.executableURL ?? URL(filePath: CommandLine.arguments[0])
 exit(await CommandLineTool.run(Array(CommandLine.arguments.dropFirst()),
@@ -2175,7 +2175,7 @@ exit(await CommandLineTool.run(Array(CommandLine.arguments.dropFirst()),
 `README.md`:
 
 ~~~~markdown
-# MacProton
+# Neutron
 
 Proton for macOS: Windows games from your Steam library, launched by the native macOS Steam
 client and translated by Wine and Apple's D3DMetal.
@@ -2195,20 +2195,20 @@ make smoke   # real Wine; needs `brew install mingw-w64`
 ## Install the runtime
 
 ```sh
-.build/release/macproton install-runtime                  # downloads the pinned Wine runtime (461 MB)
-.build/release/macproton import-gptk "/Volumes/<GPTK>"    # optional: Apple's GPTK from developer.apple.com
+.build/release/neutron install-runtime                  # downloads the pinned Wine runtime (461 MB)
+.build/release/neutron import-gptk "/Volumes/<GPTK>"    # optional: Apple's GPTK from developer.apple.com
 ```
 
-MacProton never ships Apple's files; `import-gptk` copies D3DMetal from the GPTK you downloaded.
+Neutron never ships Apple's files; `import-gptk` copies D3DMetal from the GPTK you downloaded.
 
 ## Per-game options (Steam launch options)
 
 | Option | Effect |
 |---|---|
-| `MACPROTON_GRAPHICS=d3dmetal\|dxmt\|dxvk %command%` | Pick the Direct3D backend |
-| `MACPROTON_LOG=1 %command%` | Wine log in `~/Library/Logs/MacProton/steam-<appid>.log` |
-| `MACPROTON_NO_AVX=1 %command%` | Don't advertise AVX through Rosetta |
-| `MACPROTON_NO_MSYNC=1 %command%` | Turn off msync |
+| `NEUTRON_GRAPHICS=d3dmetal\|dxmt\|dxvk %command%` | Pick the Direct3D backend |
+| `NEUTRON_LOG=1 %command%` | Wine log in `~/Library/Logs/Neutron/steam-<appid>.log` |
+| `NEUTRON_NO_AVX=1 %command%` | Don't advertise AVX through Rosetta |
+| `NEUTRON_NO_MSYNC=1 %command%` | Turn off msync |
 ~~~~
 
 - [ ] **Step 4: Run the tests and try the binary**
@@ -2216,17 +2216,17 @@ MacProton never ships Apple's files; `import-gptk` copies D3DMetal from the GPTK
 Run: `swift test 2>&1 | tail -3`
 Expected: `Test run with 65 tests in 0 suites passed`
 
-Run: `swift build -c release && .build/release/macproton; echo "exit=$?"`
+Run: `swift build -c release && .build/release/neutron; echo "exit=$?"`
 Expected: the three usage lines, then `exit=2`.
 
-Run: `STEAM_COMPAT_DATA_PATH=/tmp/x .build/release/macproton launch run /x.exe; echo "exit=$?"`
-Expected: `macproton: The MacProton runtime is missing or incomplete. Repair it with: macproton install-runtime`, then `exit=1`. A matching macOS notification appears.
+Run: `STEAM_COMPAT_DATA_PATH=/tmp/x .build/release/neutron launch run /x.exe; echo "exit=$?"`
+Expected: `neutron: The Neutron runtime is missing or incomplete. Repair it with: neutron install-runtime`, then `exit=1`. A matching macOS notification appears.
 
 - [ ] **Step 5: Commit**
 
 ```bash
 git add Package.swift Sources Tests README.md
-git commit -m "feat: macproton CLI with launch, import-gptk and install-runtime"
+git commit -m "feat: neutron CLI with launch, import-gptk and install-runtime"
 ```
 
 ---
@@ -2240,7 +2240,7 @@ git commit -m "feat: macproton CLI with launch, import-gptk and install-runtime"
 - Modify: `Makefile` (add `smoke`)
 
 **Interfaces:**
-- Consumes: the `macproton` binary (Task 11). It runs `install-runtime --tool-dir`, `import-gptk --tool-dir`, and the installed `proton` stub.
+- Consumes: the `neutron` binary (Task 11). It runs `install-runtime --tool-dir`, `import-gptk --tool-dir`, and the installed `proton` stub.
 - Produces: `make smoke`, which exits 0 only when every backend passes both probes.
 
 - [ ] **Step 1: Install the cross-compiler**
@@ -2306,10 +2306,10 @@ int main(void) {
 #!/bin/sh
 # Real-Wine smoke test (spec section 7). Not run in CI: GitHub's macOS runners are unreliable for GPU work.
 # Needs: `brew install mingw-w64`, and network on the first run (461 MB runtime download, then cached).
-# Optional: MACPROTON_TARBALL=<Libraries.tar.gz> skips the download; GPTK=<mounted GPTK volume> adds d3dmetal.
+# Optional: NEUTRON_TARBALL=<Libraries.tar.gz> skips the download; GPTK=<mounted GPTK volume> adds d3dmetal.
 set -eu
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-WORK="${TMPDIR:-/tmp}/macproton smoke"   # a space on purpose: Steam's paths have one
+WORK="${TMPDIR:-/tmp}/neutron smoke"   # a space on purpose: Steam's paths have one
 TOOL="$WORK/tool"
 rm -rf "$WORK/compatdata"
 mkdir -p "$WORK/bin"
@@ -2317,20 +2317,20 @@ mkdir -p "$WORK/bin"
 x86_64-w64-mingw32-gcc -O2 -o "$WORK/bin/exitcode.exe" "$ROOT/Tests/Smoke/exitcode.c"
 x86_64-w64-mingw32-gcc -O2 -o "$WORK/bin/d3d11probe.exe" "$ROOT/Tests/Smoke/d3d11probe.c" -ld3d11 -luser32
 
-if [ -n "${MACPROTON_TARBALL:-}" ]; then
-  "$ROOT/.build/release/macproton" install-runtime --tool-dir "$TOOL" --tarball "$MACPROTON_TARBALL"
+if [ -n "${NEUTRON_TARBALL:-}" ]; then
+  "$ROOT/.build/release/neutron" install-runtime --tool-dir "$TOOL" --tarball "$NEUTRON_TARBALL"
 else
-  "$ROOT/.build/release/macproton" install-runtime --tool-dir "$TOOL"
+  "$ROOT/.build/release/neutron" install-runtime --tool-dir "$TOOL"
 fi
 if [ -n "${GPTK:-}" ]; then
-  "$TOOL/bin/macproton" import-gptk --tool-dir "$TOOL" "$GPTK"
+  "$TOOL/bin/neutron" import-gptk --tool-dir "$TOOL" "$GPTK"
 fi
 
 fail=0
 check() { # backend exe expected-exit [args...]
   backend=$1; exe=$2; want=$3; shift 3
   set +e
-  STEAM_COMPAT_DATA_PATH="$WORK/compatdata/$backend" SteamAppId=0 MACPROTON_GRAPHICS=$backend \
+  STEAM_COMPAT_DATA_PATH="$WORK/compatdata/$backend" SteamAppId=0 NEUTRON_GRAPHICS=$backend \
     "$TOOL/proton" waitforexitandrun "$WORK/bin/$exe" "$@"
   got=$?
   set -e
@@ -2343,7 +2343,7 @@ for backend in $backends; do
   check "$backend" exitcode.exe 2 "a b" "c"
   check "$backend" d3d11probe.exe 0
 done
-tail -n 6 "$HOME/Library/Logs/MacProton/launcher.log"
+tail -n 6 "$HOME/Library/Logs/Neutron/launcher.log"
 exit $fail
 ```
 
@@ -2369,13 +2369,13 @@ Run: `make smoke` (add `GPTK="/Volumes/<GPTK volume>"` if the user has mounted G
 Expected: `PASS dxmt exitcode.exe`, `PASS dxmt d3d11probe.exe`, `PASS dxvk exitcode.exe`, `PASS dxvk d3d11probe.exe`, plus the two `d3dmetal` lines when GPTK is given. Then the last `launcher.log` lines. The script exits 0. The first launch per backend creates a prefix and takes longer.
 
 If it fails:
-- **`badArchive` from `install-runtime`:** the real tarball's top-level folder isn't `Libraries/`. List it with `tar -tzf ~/Library/Caches/MacProton/runtime-v4.7.3.tar.gz | head`, then fix the paths in `ToolLayout` and the test fixture in `RuntimeInstallerTests`. Don't work around it in the script.
-- **`d3d11probe` fails on `dxmt`/`dxvk`:** rerun a single case with `MACPROTON_LOG=1` and read `~/Library/Logs/MacProton/steam-0.log`.
+- **`badArchive` from `install-runtime`:** the real tarball's top-level folder isn't `Libraries/`. List it with `tar -tzf ~/Library/Caches/Neutron/runtime-v4.7.3.tar.gz | head`, then fix the paths in `ToolLayout` and the test fixture in `RuntimeInstallerTests`. Don't work around it in the script.
+- **`d3d11probe` fails on `dxmt`/`dxvk`:** rerun a single case with `NEUTRON_LOG=1` and read `~/Library/Logs/Neutron/steam-0.log`.
 - **GPTK import fails validation:** the error lists the missing files. Compare with `ls -R` of the GPTK `redist/lib` and update `GPTKImporter.requiredFiles`, with a test fixture for that GPTK version.
 
 - [ ] **Step 4: Update the spec's §8.1 with the outcome**
 
-Edit `docs/superpowers/specs/2026-09-27-macproton-runtime-design.md` §8 item 1. Record whether GPTK 3.0 or 4.0 was used, whether d3dmetal passed, and the date.
+Edit `docs/superpowers/specs/2026-09-27-neutron-runtime-design.md` §8 item 1. Record whether GPTK 3.0 or 4.0 was used, whether d3dmetal passed, and the date.
 
 - [ ] **Step 5: Commit**
 
@@ -2394,7 +2394,7 @@ git commit -m "test: real-Wine smoke test across graphics backends"
 - Create: `docs/testing/acceptance-runtime.md`
 
 **Interfaces:**
-- Consumes: the installed tool from Task 12's flow, or `macproton install-runtime` into the default tool folder.
+- Consumes: the installed tool from Task 12's flow, or `neutron install-runtime` into the default tool folder.
 - Produces: a filled-in results row, the spec's acceptance criterion (§7) demonstrated, and §8.4 resolved.
 
 - [ ] **Step 1: Write the checklist**
@@ -2403,7 +2403,7 @@ git commit -m "test: real-Wine smoke test across graphics backends"
 # Runtime acceptance test (sub-project 1)
 
 Manual. Proves a Windows-only game installs and runs from native macOS Steam's Play button
-through `macproton`, before the menu-bar app (sub-project 3) automates Steam Play mode.
+through `neutron`, before the menu-bar app (sub-project 3) automates Steam Play mode.
 
 **Warning:** in Steam Play mode, Steam unmounts installed games that have no mapping for the
 active platform: their files are deleted and redownloaded later. Step 2 hides every installed
@@ -2413,8 +2413,8 @@ game from Steam first. Do not skip it.
 
 ```sh
 make build
-.build/release/macproton install-runtime
-.build/release/macproton import-gptk "/Volumes/<GPTK volume>"   # optional, enables d3dmetal
+.build/release/neutron install-runtime
+.build/release/neutron import-gptk "/Volumes/<GPTK volume>"   # optional, enables d3dmetal
 ```
 
 ## 2. Hide installed games from Steam
@@ -2423,23 +2423,23 @@ Quit Steam (Steam > Quit Steam), then:
 
 ```sh
 S="$HOME/Library/Application Support/Steam"
-mkdir -p "$HOME/macproton-hidden-manifests"
-mv "$S"/steamapps/appmanifest_*.acf "$HOME/macproton-hidden-manifests/"
+mkdir -p "$HOME/neutron-hidden-manifests"
+mv "$S"/steamapps/appmanifest_*.acf "$HOME/neutron-hidden-manifests/"
 ```
 
 ## 3. Enable Steam Play mode by hand
 
 ```sh
 echo '@sSteamCmdForcePlatformType linux' > "$S/Steam.AppBundle/Steam/Contents/MacOS/steam_dev.cfg"
-open -a Steam --env "STEAM_EXTRA_COMPAT_TOOLS_PATHS=$HOME/Library/Application Support/MacProton/compatibilitytools.d/macproton"
+open -a Steam --env "STEAM_EXTRA_COMPAT_TOOLS_PATHS=$HOME/Library/Application Support/Neutron/compatibilitytools.d/neutron"
 ```
 
-Check: `grep macproton "$S/logs/compat_log.txt"` shows `Registering tool macproton` and
-`Loaded manifest for tool macproton`, and no `Ignoring tool macproton`.
+Check: `grep neutron "$S/logs/compat_log.txt"` shows `Registering tool neutron` and
+`Loaded manifest for tool neutron`, and no `Ignoring tool neutron`.
 
 ## 4. Pick the acceptance game
 
-A free, Windows-only D3D11 game. In its Steam Properties > Compatibility, force "MacProton",
+A free, Windows-only D3D11 game. In its Steam Properties > Compatibility, force "Neutron",
 then install it. Check it does not need the Steam API (that needs sub-project 2's bridge):
 
 ```sh
@@ -2453,11 +2453,11 @@ If `steam_api64.dll` is listed, uninstall and pick another game. Record the choi
 | Run | Launch options | Pass when |
 |---|---|---|
 | A | (none; d3dmetal if GPTK imported, else dxmt) | Main menu renders; Steam shows the game as running |
-| B | `MACPROTON_GRAPHICS=dxmt %command%` | Same |
-| C | `MACPROTON_LOG=1 %command%` | `~/Library/Logs/MacProton/steam-<appid>.log` has the environment and Wine output |
+| B | `NEUTRON_GRAPHICS=dxmt %command%` | Same |
+| C | `NEUTRON_LOG=1 %command%` | `~/Library/Logs/Neutron/steam-<appid>.log` has the environment and Wine output |
 | D | (none), then press Stop in Steam | Game closes; Steam stops showing it as running |
 
-After each run, `~/Library/Logs/MacProton/launcher.log` has a `verb=waitforexitandrun` line
+After each run, `~/Library/Logs/Neutron/launcher.log` has a `verb=waitforexitandrun` line
 with the expected backend.
 
 ## 6. Revert
@@ -2466,8 +2466,8 @@ with the expected backend.
 2. Restore everything:
    ```sh
    rm "$S/Steam.AppBundle/Steam/Contents/MacOS/steam_dev.cfg"
-   mv "$HOME/macproton-hidden-manifests"/appmanifest_*.acf "$S/steamapps/"
-   rmdir "$HOME/macproton-hidden-manifests"
+   mv "$HOME/neutron-hidden-manifests"/appmanifest_*.acf "$S/steamapps/"
+   rmdir "$HOME/neutron-hidden-manifests"
    open -a Steam
    ```
 3. Check `$S/logs/content_log.txt` shows no download for the restored games.
@@ -2480,8 +2480,8 @@ with the expected backend.
 
 - [ ] **Step 2: Install into the default tool folder**
 
-Run: `swift build -c release && .build/release/macproton install-runtime`
-Expected: `Installed runtime-v4.7.3 into /Users/<you>/Library/Application Support/MacProton/compatibilitytools.d/macproton/`
+Run: `swift build -c release && .build/release/neutron install-runtime`
+Expected: `Installed runtime-v4.7.3 into /Users/<you>/Library/Application Support/Neutron/compatibilitytools.d/neutron/`
 
 - [ ] **Step 3: Carry out doc steps 2–6 with the user**
 
@@ -2495,5 +2495,5 @@ Add a row to the doc's Results table. Update the spec's §8 item 4 with the chos
 
 ```bash
 git add docs/testing/acceptance-runtime.md docs/superpowers/specs
-git commit -m "test: Steam acceptance run for the macproton runtime"
+git commit -m "test: Steam acceptance run for the neutron runtime"
 ```

@@ -4,7 +4,7 @@
 - **Status:** Approved 2026-09-28; amended the same day (see "Amendment") and on 2026-10-12 for Proton 11 parity (see
   "Amendment 2", which replaces the sections it lists)
 - Superseded in part by `2026-10-04-macneutron-arm64-release-design.md` (the Rosetta runtime, GPTK, DXVK and the x86_64 DXMT build were removed in 0.1.0).
-- **Builds on:** `2026-09-27-macproton-runtime-design.md` (architecture, runtime, launcher) and `2026-09-27-macneutron-app-design.md` (app, Steam Play mode).
+- **Builds on:** `2026-09-27-neutron-runtime-design.md` (architecture, runtime, launcher) and `2026-09-27-macneutron-app-design.md` (app, Steam Play mode).
 - **Scope:**
   - **In:** our own `steam.exe`; wiring the runtime's Steam client bridge into every prefix; launcher integration; getting `steam.exe` from the app into the tool folder; a developer probe; acceptance.
   - **Out:** building or patching `lsteamclient` (the runtime provides it, §2.8; since Amendment 2 it is built in-tree

@@ -1,9 +1,9 @@
-# MacProton — Architecture and Sub-project 1: Runtime
+# Neutron — Architecture and Sub-project 1: Runtime
 
 - **Date:** 2026-09-27
 - **Status:** Draft for review
 - Superseded in part by `2026-10-04-macneutron-arm64-release-design.md` (the Rosetta runtime, GPTK, DXVK and the x86_64 DXMT build were removed in 0.1.0).
-- **Scope of this spec:** overall v1 architecture (context for all sub-projects) and the full design of sub-project 1 (the `macproton` runtime). Sub-projects 2 (Steam API bridge) and 3 (Steam integration + menu-bar app) get their own specs.
+- **Scope of this spec:** overall v1 architecture (context for all sub-projects) and the full design of sub-project 1 (the `neutron` runtime). Sub-projects 2 (Steam API bridge) and 3 (Steam integration + menu-bar app) get their own specs.
 
 ## 1. Goal
 
@@ -40,12 +40,12 @@ Verified on macOS 27, Steam client build 1788652215, with throwaway probe tools.
 ## 3. v1 architecture
 
 ```
-MacProton.app (SwiftUI menu bar)  ──uses──>  MacProtonCore (Swift package; also ships the `macproton` CLI)
+Neutron.app (SwiftUI menu bar)  ──uses──>  NeutronCore (Swift package; also ships the `neutron` CLI)
                                                 ├─ SteamPlay : steam_dev.cfg, tool registration, per-app mappings
                                                 ├─ Sidecar   : fallback B (Windows depot download + non-Steam shortcuts)
                                                 └─ Runtime   : pinned Wine download, GPTK/D3DMetal import, updates
-~/Library/Application Support/MacProton/compatibilitytools.d/
-   ├─ macproton/      windows → linux   launcher, Wine, D3DMetal (imported) / DXMT, lsteamclient bridge
+~/Library/Application Support/Neutron/compatibilitytools.d/
+   ├─ neutron/      windows → linux   launcher, Wine, D3DMetal (imported) / DXMT, lsteamclient bridge
    └─ macos-native/   macos → linux     passthrough: shift; exec "$@"
 ```
 
@@ -53,7 +53,7 @@ MacProton.app (SwiftUI menu bar)  ──uses──>  MacProtonCore (Swift packag
 - **Enabling.** A login LaunchAgent runs `launchctl setenv STEAM_EXTRA_COMPAT_TOOLS_PATHS …` so Dock-launched Steam sees our tools. The app writes `steam_dev.cfg` into the Steam bundle.
 - **Mappings.**
   - Every owned app with a `macos` build → `macos-native`, including Mac+Linux apps, which would otherwise get Linux depots.
-  - Global mapping `"0"` → `macproton`, plus explicit mappings for Windows+Linux apps.
+  - Global mapping `"0"` → `neutron`, plus explicit mappings for Windows+Linux apps.
   - Mappings are refreshed from Steam's app cache before Steam starts. For games bought mid-session, users pick the tool in the game's Compatibility dropdown.
 - **Steam updates.** `steam_dev.cfg` is re-checked on every Steam launch. If Steam no longer honors it (compat log shows the client is not in Linux mode), the app switches to Sidecar.
 - **Mode is set-and-forget.** Turning it off unmounts Windows games, so turning it off is presented as uninstalling, with a warning.
@@ -65,21 +65,21 @@ MacProton.app (SwiftUI menu bar)  ──uses──>  MacProtonCore (Swift packag
 
 ## 4. Sub-project 1: Runtime components
 
-Tool directory `~/Library/Application Support/MacProton/compatibilitytools.d/macproton/`:
+Tool directory `~/Library/Application Support/Neutron/compatibilitytools.d/neutron/`:
 
 | Item | Purpose |
 |---|---|
-| `compatibilitytool.vdf` | Tool `macproton`, `from_oslist "windows"`, `to_oslist "linux"`. The tool name must not contain `arm64`, because Steam ignores those names |
+| `compatibilitytool.vdf` | Tool `neutron`, `from_oslist "windows"`, `to_oslist "linux"`. The tool name must not contain `arm64`, because Steam ignores those names |
 | `toolmanifest.vdf` | `version "2"`, `commandline "/proton %verb%"` |
-| `proton` | Shell stub: `exec "$(dirname "$0")/bin/macproton" launch "$@"` |
-| `bin/macproton` | arm64 Swift CLI from MacProtonCore (Apple Silicon only, so no universal binary). All launcher logic lives here, shared with the app |
+| `proton` | Shell stub: `exec "$(dirname "$0")/bin/neutron" launch "$@"` |
+| `bin/neutron` | arm64 Swift CLI from NeutronCore (Apple Silicon only, so no universal binary). All launcher logic lives here, shared with the app |
 | `Libraries/` | The winecx-gptk runtime tarball, unpacked: `Wine/{bin,lib}` (CrossOver 26.3 changes on Wine 11.17, x86_64, relocatable), `DXMT/{x64,x32}` (DXMT 0.80) and `DXVK/{x64,x32}` (DXVK-macOS 1.10.3). Pinned to release `runtime-v4.7.3`, SHA-256 `a4b5d63493f80698cce5cad8e7212d9a51c8292037b00c478f4652636fcfd331`, verified at install. Before the first public release we fork the pipeline to `github.com/chadouming/winecx-gptk` and publish binaries plus source (LGPL) |
 | `runtime-version` | The installed pin's version; also the prefix version (§5) |
-| GPTK overlay | `macproton import-gptk <volume \| redist \| redist/lib>` requires `external/{D3DMetal.framework,libd3dshared.dylib}` and `wine/x86_64-windows/{d3d10,d3d11,d3d12,dxgi}.dll`, and reads the version from the framework's `Info.plist` (`CFBundleShortVersionString`). Validation runs before anything is copied. It then keeps a pristine copy in `gptk/lib`, `ditto`s that over `Libraries/Wine/lib`, points `wine/x86_64-unix/{d3d10,d3d11,d3d12,dxgi}.so` at `../../external/libd3dshared.dylib`, and writes `gptk.json`. A runtime reinstall re-applies the overlay from `gptk/` |
+| GPTK overlay | `neutron import-gptk <volume \| redist \| redist/lib>` requires `external/{D3DMetal.framework,libd3dshared.dylib}` and `wine/x86_64-windows/{d3d10,d3d11,d3d12,dxgi}.dll`, and reads the version from the framework's `Info.plist` (`CFBundleShortVersionString`). Validation runs before anything is copied. It then keeps a pristine copy in `gptk/lib`, `ditto`s that over `Libraries/Wine/lib`, points `wine/x86_64-unix/{d3d10,d3d11,d3d12,dxgi}.so` at `../../external/libd3dshared.dylib`, and writes `gptk.json`. A runtime reinstall re-applies the overlay from `gptk/` |
 
 D3DMetal runs only on CrossOver-derived Wine, which is why upstream Wine is not an option.
 
-**Graphics backend.** `MACPROTON_GRAPHICS` is read from the environment and is settable per game through Steam launch options as `/usr/bin/env MACPROTON_GRAPHICS=dxmt %command%`. The `/usr/bin/env` prefix is required: macOS Steam runs launch options without a shell and treats their first word as the program to run, so the Linux-style `VAR=value %command%` fails with `OS Error 260` (verified 2026-09-27). An invalid value falls back to the default and is noted in the log.
+**Graphics backend.** `NEUTRON_GRAPHICS` is read from the environment and is settable per game through Steam launch options as `/usr/bin/env NEUTRON_GRAPHICS=dxmt %command%`. The `/usr/bin/env` prefix is required: macOS Steam runs launch options without a shell and treats their first word as the program to run, so the Linux-style `VAR=value %command%` fails with `OS Error 260` (verified 2026-09-27). An invalid value falls back to the default and is noted in the log.
 
 | Value | Default when | Covers | `WINEDLLOVERRIDES` | DLLs copied into the prefix |
 |---|---|---|---|---|
@@ -90,8 +90,8 @@ D3DMetal runs only on CrossOver-derived Wine, which is why upstream Wine is not 
 Every backend names all six D3D DLLs, so DLLs a previous backend left in the prefix cannot leak into a launch; a runtime DLL missing at deploy time is an error, never skipped. D3D9 goes through Wine's builtin `d3d9` (wined3d) on every backend: GPTK has no d3d9 forwarder and the pinned DXVK has no `d3d9.dll`. The prefix copies go into `system32` (x64) and `syswow64` (x32). User-supplied `WINEDLLOVERRIDES` are merged by DLL name, the user winning, with no name repeated.
 
 **Default environment:**
-- `ROSETTA_ADVERTISE_AVX=1`; `MACPROTON_NO_AVX=1` opts out.
-- `WINEMSYNC=1`, which the pinned build reads; `MACPROTON_NO_MSYNC=1` opts out.
+- `ROSETTA_ADVERTISE_AVX=1`; `NEUTRON_NO_AVX=1` opts out.
+- `WINEMSYNC=1`, which the pinned build reads; `NEUTRON_NO_MSYNC=1` opts out.
 - A value the user sets for any of these wins.
 
 **Deferred** (add when users ask):
@@ -113,7 +113,7 @@ Steam invokes `proton <verb> <exe> [args…]` with the variables listed in §2.4
 **Prefix lifecycle:**
 1. The prefix is `$STEAM_COMPAT_DATA_PATH/pfx`, with `$STEAM_COMPAT_DATA_PATH/version` holding the runtime version that last prepared it.
 2. If the prefix is missing, or `version` is older than the runtime, run `wineboot -u`, then write `version`.
-3. A lock file (`$STEAM_COMPAT_DATA_PATH/macproton.lock`, via `flock`) is held **only during prefix preparation**, never while the game runs, so concurrent launches cannot race `wineboot` and `runinprefix` still works during a session.
+3. A lock file (`$STEAM_COMPAT_DATA_PATH/neutron.lock`, via `flock`) is held **only during prefix preparation**, never while the game runs, so concurrent launches cannot race `wineboot` and `runinprefix` still works during a session.
 4. Upgrades only touch Wine's own files. `drive_c/users` is never modified.
    Creating or upgrading a prefix also sets `HKCU\Software\Wine\WineDbg` `ShowCrashDialog=0`, so a crashing game exits (with its backtrace in the output) instead of waiting behind Wine's crash window while Steam shows it running.
 5. There is no `destroyprefix` verb. **Correction, observed 2026-09-27:** after uninstalling a game (via `app_uninstall` from Steam's console), macOS Steam left `compatdata/<appid>` in place (590 MB for a Unity game). Removing prefixes of uninstalled games moves to sub-project 3's app. Whether uninstalling through Steam's UI behaves differently is untested.
@@ -137,15 +137,15 @@ Every failure is logged. Launch-blocking failures also post a macOS notification
 | Situation | Behaviour |
 |---|---|
 | Rosetta missing | Notification with the install command (`softwareupdate --install-rosetta --agree-to-license`); exit 1 |
-| Runtime missing or incomplete (`wine`, `wineserver` or `runtime-version` absent) | Notification "Repair it with: macproton install-runtime"; exit 1. The SHA-256 is checked at install, not on every launch |
+| Runtime missing or incomplete (`wine`, `wineserver` or `runtime-version` absent) | Notification "Repair it with: neutron install-runtime"; exit 1. The SHA-256 is checked at install, not on every launch |
 | Runtime tarball fails its checksum, or lacks `Wine/bin/wine`/`wineserver` | Install aborts; the previously installed runtime is left untouched |
 | GPTK not imported | Use DXMT; log it |
 | GPTK import fails validation | Reject with a message naming the missing or unknown files. Validation runs before any copy, so nothing is half-copied |
 | Prefix upgrade fails | Leave the prefix as is, log, exit 1. Never delete `drive_c` |
 
 **Logging:**
-- **Always on:** `~/Library/Logs/MacProton/launcher.log`, one line per launch (timestamp, verb, appid, backend, runtime and GPTK versions, exit code), rotated at 1 MB.
-- **Opt-in per game:** `/usr/bin/env MACPROTON_LOG=1 %command%` writes `~/Library/Logs/MacProton/steam-<appid>.log` with `WINEDEBUG=+err,+warn,+loaddll` and the full launch environment. Bug reports attach this file.
+- **Always on:** `~/Library/Logs/Neutron/launcher.log`, one line per launch (timestamp, verb, appid, backend, runtime and GPTK versions, exit code), rotated at 1 MB.
+- **Opt-in per game:** `/usr/bin/env NEUTRON_LOG=1 %command%` writes `~/Library/Logs/Neutron/steam-<appid>.log` with `WINEDEBUG=+err,+warn,+loaddll` and the full launch environment. Bug reports attach this file.
 
 ## 7. Sub-project 1: Testing
 
@@ -158,7 +158,7 @@ Every failure is logged. Launch-blocking failures also post a macOS notification
 - **Smoke** (`make smoke`, real Wine, run on a developer Mac, not CI):
   - `exitcode.exe` prints its arguments and exits with their count, which proves arguments with spaces survive Steam → stub → launcher → Wine.
   - `d3d11probe.exe` creates a D3D11 device and a swap chain and exits 0 on success.
-  Both are built with mingw-w64 from sources in `Tests/Smoke/`, and run through `macproton launch waitforexitandrun` with each backend. GitHub's macOS runners are not reliable for GPU work.
+  Both are built with mingw-w64 from sources in `Tests/Smoke/`, and run through `neutron launch waitforexitandrun` with each backend. GitHub's macOS runners are not reliable for GPU work.
 - **Acceptance** (manual, documented steps): enable Steam Play mode by hand (steam_dev.cfg, env var, mapping, as in §2), install a free Windows-only D3D11 game that does not require the Steam API, and launch it from Play with `d3dmetal` and with `dxmt`.
 
 ## 8. First plan tasks: verifications with decision rules

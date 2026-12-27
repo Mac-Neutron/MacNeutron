@@ -20,7 +20,7 @@ programs nothing builds (the maintainer's call). One DXMTRS commit a file or pai
 sh gates.
 
 **Spec:** `docs/superpowers/specs/2026-10-29-dxmtrs-design.md` §5, §7. Ledger:
-`~/Documents/MacProton/.superpowers/sdd/2026-11-16-dxmtrs-c-to-rust/progress.md` (the main checkout's ignored
+`~/Documents/Neutron/.superpowers/sdd/2026-11-16-dxmtrs-c-to-rust/progress.md` (the main checkout's ignored
 folder). Worktrees: `build/crs/dx` (DXMTRS, branch `c-rust`), `build/crs/mn` (MacNeutron, branch `c-rust-mn`);
 scratch, logs and reviews in `build/crs/s` (`review-{1-design,2-build,3-translator}.md`, folded; dispositions at the
 end, cited as R1-R3).
@@ -217,9 +217,9 @@ option with them); keep the `.hlsl`.
   thread-local this plan names. No em dashes. `~` for the home folder in anything committed.
 - Edits only in `build/crs/dx` and `build/crs/mn`; the other session's `build/c4b3c/*` worktrees and branches are
   not touched. Builds, installs, gates and any checkout in `build/wine-arm64-src/dxmt` run under
-  `/usr/bin/lockf -k ~/Documents/MacProton/build/pipeline.lock`, one job each, the checkout restored by the job's
+  `/usr/bin/lockf -k ~/Documents/Neutron/build/pipeline.lock`, one job each, the checkout restored by the job's
   trap. No `make` in a worktree. A job tests committed tips; a job script that has run is never edited.
-- **Every MacNeutron script runs with `BUILD_DIR=$HOME/Documents/MacProton/build` in the environment**, from this
+- **Every MacNeutron script runs with `BUILD_DIR=$HOME/Documents/Neutron/build` in the environment**, from this
   session and from any subagent it briefs: without it a worktree's script builds llvm-mingw into the worktree
   (it happened during review 1; ledger).
 - **The shared LLVM installs are not rebuilt by this plan before its pin.** `build_llvm` deletes an install or a
@@ -230,8 +230,8 @@ option with them); keep the `.hlsl`.
   the count, privacy scan, push.
 - Per task one lane; full gates once (Task 8). No gate while the maintainer is gaming; the Mac idle while
   `dxmt/check.sh` runs. Stop at 95% weekly usage.
-- Commands: `. build/c3/gates/env.sh; export MTLD3D_RUST=1.99.0 BUILD_DIR=$HOME/Documents/MacProton/build
-  CARGO_TARGET_DIR=$HOME/Documents/MacProton/build/crs/cargo`.
+- Commands: `. build/c3/gates/env.sh; export MTLD3D_RUST=1.99.0 BUILD_DIR=$HOME/Documents/Neutron/build
+  CARGO_TARGET_DIR=$HOME/Documents/Neutron/build/crs/cargo`.
 
 ## Order
 

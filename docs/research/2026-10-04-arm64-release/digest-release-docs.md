@@ -1,6 +1,6 @@
 # SP5 interface digest: release prerequisites and documentation
 
-Repo `/Users/chad/Documents/MacProton`, HEAD `92d8f83` (spec approved; `origin/main` tracking ref = `95f8883`, so HEAD
+Repo `/Users/chad/Documents/Neutron`, HEAD `92d8f83` (spec approved; `origin/main` tracking ref = `95f8883`, so HEAD
 is **not** contained in `origin/main` today). Spec: `docs/superpowers/specs/2026-10-04-macneutron-arm64-release-design.md`
 (§6, §7.2, §7.3, §13). Everything below was read locally; nothing contacted Apple. No `release/` or `tools/` directory
 exists yet; no root `LICENSE`; no git tags.
@@ -256,7 +256,7 @@ first is safe ("no Rosetta" ≠ `Rosetta 2`), the second must not name `import-g
 
 | File | Line 4 today |
 |---|---|
-| `2026-09-27-macproton-runtime-design.md` | `- **Status:** Draft for review` |
+| `2026-09-27-neutron-runtime-design.md` | `- **Status:** Draft for review` |
 | `2026-09-27-macneutron-app-design.md` | `- **Status:** Draft for review` |
 | `2026-09-28-macneutron-metalfx-design.md` | `- **Status:** Approved 2026-09-28; stopped at the feasibility gate (§9) … Not implemented.` |
 | `2026-09-28-macneutron-metalfx-upscaler-design.md` | `- **Status:** Draft for review` |

@@ -1,4 +1,4 @@
-Eight claims checked: 6 confirmed (some with corrections), 1 refuted and 1 partly refuted. The refuted one is the W4 design, which would livelock as written. Scratch work is in `/Users/chad/Documents/MacProton/build/arm64/skeptic/`: `wine/` is a wine-11.19 copy with W2–W4 applied, `patches/` holds the citi94 patches, `rwx12` is the 12.0-SDK probe, and `fex/` is a sparse checkout of FEX at 4ed80fd071.
+Eight claims checked: 6 confirmed (some with corrections), 1 refuted and 1 partly refuted. The refuted one is the W4 design, which would livelock as written. Scratch work is in `/Users/chad/Documents/Neutron/build/arm64/skeptic/`: `wine/` is a wine-11.19 copy with W2–W4 applied, `patches/` holds the citi94 patches, `rwx12` is the 12.0-SDK probe, and `fex/` is a sparse checkout of FEX at 4ed80fd071.
 
 ## Claim check
 
@@ -94,11 +94,11 @@ Eight claims checked: 6 confirmed (some with corrections), 1 refuted and 1 partl
 
 # Porting brief: native arm64 Wine 11.19 on macOS 27, unentitled, then x64 under FEX ARM64EC
 
-Copy of the original (uncorrected) brief: `/private/tmp/claude-501/-Users-chad-Documents-MacProton/4df1af36-0116-433f-917f-5078e899b9af/scratchpad/porting-brief.md`. Skeptic pass artifacts: `/Users/chad/Documents/MacProton/build/arm64/skeptic/`.
+Copy of the original (uncorrected) brief: `/private/tmp/claude-501/-Users-chad-Documents-Neutron/4df1af36-0116-433f-917f-5078e899b9af/scratchpad/porting-brief.md`. Skeptic pass artifacts: `/Users/chad/Documents/Neutron/build/arm64/skeptic/`.
 
 **Base pin:** wine-11.19 commit `455e3509b98a6919fd4ad1def4803e08c41c03b2` (VERIFIED). The crossover survey's `d417ce293c9a` is the annotated tag object for the same release, not a different base (VERIFIED with `git cat-file -t`).
 
-**Scratch tree:** `/Users/chad/Documents/MacProton/build/arm64/`. Line numbers refer to `src/wine-11.19` unless another tree is named.
+**Scratch tree:** `/Users/chad/Documents/Neutron/build/arm64/`. Line numbers refer to `src/wine-11.19` unless another tree is named.
 
 **Labels:** VERIFIED means read in source, or run or probed on this M5 Pro / macOS 27.0.1. INFERRED means reasoned but not yet run.
 

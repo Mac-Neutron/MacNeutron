@@ -1,6 +1,6 @@
 # Sub-project 5 map: the LAUNCH PATH (Rosetta runtime today, seams for wine.app)
 
-Read-only map, 2026-10-04, repo at `95f8883`. Paths are relative to `/Users/chad/Documents/MacProton` unless absolute.
+Read-only map, 2026-10-04, repo at `95f8883`. Paths are relative to `/Users/chad/Documents/Neutron` unless absolute.
 "(I)" marks an inference; everything else is read from the cited line or observed with `ls`/`file`/`cat`.
 Complements `docs/research/2026-10-02-native-arm64/stack-map.md:70-120`, which classified many of the same lines
 (DIES / NEUTRAL / ARM64 TWIN) before sub-projects 2-3 landed; this map updates it with what those sub-projects built.
@@ -26,7 +26,7 @@ those paths, plus Rosetta preflight, presenter injection, FEX registration, DXMT
 - macOS Steam's `CCompatManager` only applies compat tools when the platform is "linux"; the only non-patching lever
   is `steam_dev.cfg` containing `@sSteamCmdForcePlatformType linux`, read only from
   `~/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steam_dev.cfg`
-  (`~/.claude/projects/-Users-chad-Documents-MacProton/memory/macos-steam-compat-gate.md`, "Gate" and "Only
+  (`~/.claude/projects/-Users-chad-Documents-Neutron/memory/macos-steam-compat-gate.md`, "Gate" and "Only
   non-patching lever" bullets). Cost: unmapped Mac-only games get unmounted (same note, "Cost of Linux mode").
 - Written by `SteamPlayMode.devConfig = "@sSteamCmdForcePlatformType linux\n"` (`Sources/MacNeutronCore/SteamPlayMode.swift:18`),
   to `SteamLocation.steamDevConfig` = `<Steam>/Steam.AppBundle/Steam/Contents/MacOS/steam_dev.cfg`

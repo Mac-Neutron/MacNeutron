@@ -245,7 +245,7 @@ plan, to the maintainer.
   `<area>: sentence`.
 - **Usage stop rule** (memory, 2026-10-31): check weekly usage at every wake-up; at 95% used stop autonomous work (no
   new agents, running ones stopped, state in the ledgers); at 90%+ start only work that lands something already done.
-- **Names.** `$M` = `~/Documents/MacProton`, `$D` = `$M/build/wine-arm64-src/dxmt`, `$S` = `$M/build/c3`, `$B` =
+- **Names.** `$M` = `~/Documents/Neutron`, `$D` = `$M/build/wine-arm64-src/dxmt`, `$S` = `$M/build/c3`, `$B` =
   `$M/build`. DXMTRS integration worktree `$S/wt` (branch `c3a` from 5d240384), MacNeutron worktree `$S/wt-mn` (branch
   `c3a-mn` from 4c99f4f, `BUILD_DIR=$M/build` in the environment, never as a make argument: rule 6).
 - **Lanes** (C1). Each task runs in lane `$S/wt-<lane>` on branch `c3a-<lane>`, cut from the `c3a` tip when the task
@@ -355,7 +355,7 @@ lens on the translator tasks 1-6 and the parity fixes; Minors get no fix round (
       maintainer's go 'Start C3' (chat, 2026-11-07); binding fork B by default; release hold to C3d (C3-9); plan
       docs/superpowers/plans/2026-11-07-dxmtrs-c3-dxso-translator.md"; step ledger
       `.superpowers/sdd/2026-11-07-dxmtrs-c3-dxso-translator/progress.md` opened.
-- [ ] **Step 2:** `$S/xlate.sh <wt> <name> [--base]`: `set -eu`; `M=~/Documents/MacProton ROOT=$M UNIX_CPU= UNIX_LTO=`;
+- [ ] **Step 2:** `$S/xlate.sh <wt> <name> [--base]`: `set -eu`; `M=~/Documents/Neutron ROOT=$M UNIX_CPU= UNIX_LTO=`;
       `. $M/wine-arm64/lib.sh` (`die`, `toml_sections`, `translator_key`); `. $M/dxmt/pins` (`MTLD3D_RUST`);
       `PATH="$(BUILD_DIR=$M/build sh $M/dxmt/mtld3d-tools.sh):$PATH"` (a program that prints its folder, never
       sourced; as `wine-arm64/build.sh:525`); `. $M/dxmt/tools.sh`; `mkdir -p $S/bin/<name> $S/runs/<name>`;

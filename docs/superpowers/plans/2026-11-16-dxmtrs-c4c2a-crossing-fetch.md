@@ -32,7 +32,7 @@ one more gate chain than a single slice.
   owed). `src/dxmt/fakes` is test support and may change.
 - The default runtime (mtld3d) draws exactly what it draws today: its translator key, its imports and its
   conformance are gates. The only mtld3d lines touched are the index-format sites of Task 2.
-- Every build, gate and `$D` checkout runs under `/usr/bin/lockf -k ~/Documents/MacProton/build/pipeline.lock`;
+- Every build, gate and `$D` checkout runs under `/usr/bin/lockf -k ~/Documents/Neutron/build/pipeline.lock`;
   no make in a worktree. Job scripts live in `build/c4c/s2/gates`, each written (or copied from
   `build/c4c/s1/gates` and edited, `S=$B/c4c/s2` in `head.sh` first of all) **before** its first run; an s1
   script is never run as it is (its `head.sh` empties `s1/gates/$J`); a job that has run is never edited; jobs

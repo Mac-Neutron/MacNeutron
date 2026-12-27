@@ -33,7 +33,7 @@ runs after both are on DXMTRS `main` and MacNeutron `dxmtrs` carries step R's pi
 actually rebased onto, re-reads every path and line number named here (DXMTRS and MacNeutron) and ledgers each that
 moved.
 
-Paths: `<M>` = `~/Documents/MacProton`, `$B` = `<M>/build`, `$D` = `$B/wine-arm64-src/dxmt` (the build's
+Paths: `<M>` = `~/Documents/Neutron`, `$B` = `<M>/build`, `$D` = `$B/wine-arm64-src/dxmt` (the build's
 DXMTRS checkout), `$S` = `$B/step5a`, `$W` = `$B/eac-vm-work`, `$A` = `$B/wine-arm64/wine.app/Contents/Resources`,
 `$R` = `~/.rustup/toolchains`. Commands run from `<M>` unless a step says otherwise. Ledger:
 `.superpowers/sdd/2026-10-30-dxmtrs-step5a-core-seams/progress.md`.

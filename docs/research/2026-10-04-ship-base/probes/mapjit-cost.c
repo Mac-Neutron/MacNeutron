@@ -88,7 +88,7 @@ static void placement(void) {
     printf("MAP_JIT hint 0x10000000 (below 4 GB, unentitled): %p\n", low);
     p = mmap(0, PG, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_SHARED | MAP_ANON | MAP_JIT, -1, 0);
     printf("MAP_JIT|MAP_SHARED: %s\n", p == MAP_FAILED ? strerror(errno) : "ok");
-    char path[] = "/private/tmp/claude-501/-Users-chad-Documents-MacProton/4df1af36-0116-433f-917f-5078e899b9af/scratchpad/sp3/fileXXXXXX";
+    char path[] = "/private/tmp/claude-501/-Users-chad-Documents-Neutron/4df1af36-0116-433f-917f-5078e899b9af/scratchpad/sp3/fileXXXXXX";
     int fd = mkstemp(path); ftruncate(fd, PG); unlink(path);
     p = mmap(0, PG, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_JIT, fd, 0);
     printf("MAP_JIT on a file: %s\n", p == MAP_FAILED ? strerror(errno) : "ok");

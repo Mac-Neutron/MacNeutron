@@ -45,7 +45,7 @@ prefix pushable, the multisample refusals lifted by the last:
 **Spec:** `docs/superpowers/specs/2026-10-29-dxmtrs-design.md` §5 (C4; the C4b-3d line and 3d1-3d4's paragraphs).
 Maps: `build/c4b3d/map-3d5.md` (this slice; cited as M §n and its hazards as F.n), `build/c4b3d/map-3d4.md`,
 `build/c4b3d/map.md`. Reviews: `build/c4b3d/s5/review-{1-design,2-core,3-exec}.md` (folded; dispositions at the
-end, cited as R1-R3). Ledger: `~/Documents/MacProton/.superpowers/sdd/2026-11-16-dxmtrs-c4b3d5-msaa/progress.md`.
+end, cited as R1-R3). Ledger: `~/Documents/Neutron/.superpowers/sdd/2026-11-16-dxmtrs-c4b3d5-msaa/progress.md`.
 
 ## Global Constraints
 
@@ -75,12 +75,12 @@ end, cited as R1-R3). Ledger: `~/Documents/MacProton/.superpowers/sdd/2026-11-16
 - Edits only in the worktrees `build/c4b3c/dx` (branch `c4b3d`, base 5f9e5caa) and `build/c4b3c/mn` (branch
   `c4b3d-mn`, base 129c271), cargo target `build/c4b3c/cargo`; this slice's gate scripts in `build/c4b3d/s5/gates`
   (state names `c4b3d5-*`), logs and reviews in `build/c4b3d/s5`. Builds and GPU jobs under the pipeline lock
-  (`/usr/bin/lockf -k ~/Documents/MacProton/build/pipeline.lock`). No make in a worktree. A job tests
+  (`/usr/bin/lockf -k ~/Documents/Neutron/build/pipeline.lock`). No make in a worktree. A job tests
   **committed** tips (`DXTIP`/`MNTIP`); a job script that has run is never edited; each run of the per-task lane
   takes its own folder. After a restart of the Mac the builder VM is started by hand with the two image shares
   (`build/vm-work/images`, `build/p/eac-vm-work/images`).
 - Commands: `. build/c3/gates/env.sh; export MTLD3D_RUST=1.99.0
-  CARGO_TARGET_DIR=$HOME/Documents/MacProton/build/c4b3c/cargo`; crate tests as `tools/rust-check.sh`'s test leg
+  CARGO_TARGET_DIR=$HOME/Documents/Neutron/build/c4b3c/cargo`; crate tests as `tools/rust-check.sh`'s test leg
   runs them; mingw compilers at `build/dxmt-src/llvm-mingw-own/bin/`.
 - A refusal answers `D3DERR_NOTAVAILABLE`, logged once by name. rt tests use device handles no other test uses:
   **0x380-0x3bf** here, one a test (`/usr/bin/grep -rnE '0x3[89ab][0-9a-f]\b' src/d3d9/rt/src src/dxmt/fakes/src`

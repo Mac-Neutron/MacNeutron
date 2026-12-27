@@ -12,13 +12,13 @@
 
 ## Global Constraints
 
-- **No commits or pushes yet**: User requested committing & pushing all changes only after Project 2 (`vm/` Rust port) completes. Omit git commit steps; work directly on the uncommitted tree in `/Users/chad/Documents/MacProton/build/wine-arm64-src/dxmt`.
+- **No commits or pushes yet**: User requested committing & pushing all changes only after Project 2 (`vm/` Rust port) completes. Omit git commit steps; work directly on the uncommitted tree in `/Users/chad/Documents/Neutron/build/wine-arm64-src/dxmt`.
 - **Host-only native dylibs**: Do NOT modify `src/nvngx/` or guest VM images; deploy via `vm/dxmt-native/build.sh` to `/Users/chad/Library/Application Support/MacNeutron/vm/dxmt/`. Never touch `/Applications/MacNeutron.app`, user saves, or `dxmt-translator-key`.
 - **Zero wire ABI breaks**: `src/winemetal/wire` struct layouts and opcodes stay unchanged (only the cache-key mirror `AIRCONV_VERSION: u32 = 27` and its layout assertion update).
 - **Repo hygiene**: `./tools/audit.sh` clean (no `pub(crate)`, clean FFI/doc comments), `cargo +nightly-2026-10-30 fmt --all -- --check` clean, `cargo clippy --workspace --exclude mtld3d-tests --all-targets -- -D warnings` clean.
-- **Test invocations** (from `/Users/chad/Documents/MacProton/build/wine-arm64-src/dxmt`):
+- **Test invocations** (from `/Users/chad/Documents/Neutron/build/wine-arm64-src/dxmt`):
   - `dxmt-core` & `d3d12` (sandboxed): `cargo test -p <crate> --config 'target.aarch64-apple-darwin.rustflags=["-C","link-arg=-Wl,-undefined,dynamic_lookup"]'`
-  - `airconv`, `winemetal`, `winemetal --features native`, `clippy` (requires `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`, `TOOLCHAINS=com.apple.dt.toolchain.Metal.32023.921.5`, `AIRCONV_LLVM=/Users/chad/Documents/MacProton/build/wine-arm64-src/llvm23-arm64-nolto`, `AIRCONV_XCRUN=/usr/bin/xcrun`).
+  - `airconv`, `winemetal`, `winemetal --features native`, `clippy` (requires `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`, `TOOLCHAINS=com.apple.dt.toolchain.Metal.32023.921.5`, `AIRCONV_LLVM=/Users/chad/Documents/Neutron/build/wine-arm64-src/llvm23-arm64-nolto`, `AIRCONV_XCRUN=/usr/bin/xcrun`).
 
 ## Review Focus
 

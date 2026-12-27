@@ -3,7 +3,7 @@
 - **Date:** 2026-09-27
 - **Status:** Draft for review
 - Superseded in part by `2026-10-04-macneutron-arm64-release-design.md` (the Rosetta runtime, GPTK, DXVK and the x86_64 DXMT build were removed in 0.1.0).
-- **Builds on:** `2026-09-27-macproton-runtime-design.md` (overall architecture, runtime, and the verified Steam behaviour in its §2).
+- **Builds on:** `2026-09-27-neutron-runtime-design.md` (overall architecture, runtime, and the verified Steam behaviour in its §2).
 - **Scope:**
   - **In:** the MacNeutron rename; a SwiftUI menu-bar app with first-run setup; safe management of Steam Play mode; automatic protection of Mac games; per-game settings; cleanup of orphaned prefixes.
   - **Out:** the sidecar fallback (sub-project 3b); the Steam API bridge (sub-project 2); Developer ID signing and notarization; MetalFX/NVAPI enablement.
@@ -26,16 +26,16 @@ A user installs MacNeutron.app, walks through a three-step setup window, and fro
 
 ## 2. Rename
 
-MacProton → MacNeutron everywhere. Nothing has shipped, so there is no compatibility layer.
+Neutron → MacNeutron everywhere. Nothing has shipped, so there is no compatibility layer.
 
 | Old | New |
 |---|---|
-| Package `MacProton`, module `MacProtonCore`, CLI `macproton` | `MacNeutron`, `MacNeutronCore`, `macneutron` |
-| Steam tool `macproton` (display "MacProton") | `macneutron` (display "MacNeutron") |
+| Package `Neutron`, module `NeutronCore`, CLI `neutron` | `MacNeutron`, `MacNeutronCore`, `macneutron` |
+| Steam tool `neutron` (display "Neutron") | `macneutron` (display "MacNeutron") |
 | — (new) | Passthrough tool `macneutron-native` (display "macOS native") |
-| `~/Library/Application Support/MacProton/…` | `~/Library/Application Support/MacNeutron/…` |
-| `~/Library/Logs/MacProton`, `~/Library/Caches/MacProton` | `…/MacNeutron` |
-| `MACPROTON_GRAPHICS`, `_LOG`, `_NO_AVX`, `_NO_MSYNC` | `MACNEUTRON_*` |
+| `~/Library/Application Support/Neutron/…` | `~/Library/Application Support/MacNeutron/…` |
+| `~/Library/Logs/Neutron`, `~/Library/Caches/Neutron` | `…/MacNeutron` |
+| `NEUTRON_GRAPHICS`, `_LOG`, `_NO_AVX`, `_NO_MSYNC` | `MACNEUTRON_*` |
 
 The existing install on the developer's Mac is migrated by hand once: move the folder and reinstall the runtime. No migration code ships.
 

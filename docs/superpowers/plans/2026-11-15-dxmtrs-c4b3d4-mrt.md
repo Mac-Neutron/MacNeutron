@@ -39,7 +39,7 @@ refusal lifted by the last, so every commit is safe to run:
 **Spec:** `docs/superpowers/specs/2026-10-29-dxmtrs-design.md` §5 (C4; the C4b-3d line and 3d1-3d3's paragraphs).
 Maps: `build/c4b3d/map-3d4.md` (this slice; cited as M §n and its hazards as F.n), `build/c4b3d/map.md`,
 `build/c4b3d/map-3d3.md`. Reviews: `build/c4b3d/s4/review-{1-design,2-core,3-exec}.md` (folded; dispositions at
-the end, cited as R1-R3). Ledger: `~/Documents/MacProton/.superpowers/sdd/2026-11-15-dxmtrs-c4b3d4-mrt/progress.md`
+the end, cited as R1-R3). Ledger: `~/Documents/Neutron/.superpowers/sdd/2026-11-15-dxmtrs-c4b3d4-mrt/progress.md`
 (the main checkout's ignored folder).
 
 ## Global Constraints
@@ -74,12 +74,12 @@ the end, cited as R1-R3). Ledger: `~/Documents/MacProton/.superpowers/sdd/2026-1
 - Edits only in the worktrees `build/c4b3c/dx` (branch `c4b3d`, base 8bca6b74) and `build/c4b3c/mn` (branch
   `c4b3d-mn`, base fb23851), cargo target `build/c4b3c/cargo`; this slice's gate scripts in `build/c4b3d/s4/gates`
   (`head.sh` there; state names `c4b3d4-*`), logs and reviews in `build/c4b3d/s4`. Builds and GPU jobs under the
-  pipeline lock (`/usr/bin/lockf -k ~/Documents/MacProton/build/pipeline.lock`), `$D` and the main checkout
+  pipeline lock (`/usr/bin/lockf -k ~/Documents/Neutron/build/pipeline.lock`), `$D` and the main checkout
   restored by each job's trap. No make in a worktree. A job tests **committed** tips (`DXTIP`/`MNTIP` pin them; a
   later commit waits until the job that must test the old tip has begun); a job script that has run is never
   edited (a changed job is a new file); each run of the per-task lane takes its own folder (`JT=jt3` ...).
 - Commands: `. build/c3/gates/env.sh; export MTLD3D_RUST=1.99.0
-  CARGO_TARGET_DIR=$HOME/Documents/MacProton/build/c4b3c/cargo`; crate tests as `tools/rust-check.sh`'s test leg
+  CARGO_TARGET_DIR=$HOME/Documents/Neutron/build/c4b3c/cargo`; crate tests as `tools/rust-check.sh`'s test leg
   runs them (the `dynamic_lookup` rustflags for d3d9-rt and dxmt-core); mingw compilers at
   `build/dxmt-src/llvm-mingw-own/bin/`.
 - A refusal answers `D3DERR_NOTAVAILABLE`, logged once by name. rt tests use device handles no other test uses:
